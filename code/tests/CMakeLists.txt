@@ -16,7 +16,9 @@ add_executable(FrameworkTests
         ../framework/src/integrations/client/asset_downloader.cpp
         # The transport half of the client, for the admission handshake over loopback. It needs
         # nothing of FrameworkClient beyond itself.
-        ../framework/src/networking/network_client.cpp)
+        ../framework/src/networking/network_client.cpp
+        # Key name <-> code table; its Windows layout lookups sit behind _WIN32.
+        ../framework/src/utils/key_names.cpp)
 
 # The pattern table, the base-relocation helpers and the Epic manifest scan live in
 # FrameworkClient/FrameworkLoader, neither of which the tests link. Compile them and the

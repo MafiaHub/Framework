@@ -144,6 +144,15 @@ namespace Framework::Input::PhysicalKeys {
         case FW_KEY_F13: return 0x64;
         case FW_KEY_F14: return 0x65;
         case FW_KEY_F15: return 0x66;
+        case FW_KEY_F16: return 0x67;
+        case FW_KEY_F17: return 0x68;
+        case FW_KEY_F18: return 0x69;
+        case FW_KEY_F19: return 0x6A;
+        case FW_KEY_F20: return 0x6B;
+        case FW_KEY_F21: return 0x6C;
+        case FW_KEY_F22: return 0x6D;
+        case FW_KEY_F23: return 0x6E;
+        case FW_KEY_F24: return 0x76;
         case FW_KEY_KANA: return 0x70;
         case FW_KEY_CONVERT: return 0x79;
         case FW_KEY_NONCONVERT: return 0x7B;

@@ -128,7 +128,7 @@ namespace Framework::Utils::KeyNames {
                 for (char c = '0'; c <= '9'; ++c) {
                     t.emplace_back(std::string(1, c), c);
                 }
-                for (int i = 1; i <= 12; ++i) {
+                for (int i = 1; i <= 24; ++i) {
                     t.emplace_back("f" + std::to_string(i), FW_KEY_F1 + (i - 1));
                 }
                 for (int i = 0; i <= 9; ++i) {
