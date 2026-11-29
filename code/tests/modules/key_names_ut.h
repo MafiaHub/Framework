@@ -9,8 +9,11 @@
 #pragma once
 
 #include "input/input_keymap.h"
-#include "input/physical_keys.h"
 #include "utils/key_names.h"
+
+#ifdef _WIN32
+#include "input/physical_keys.h"
+#endif
 
 MODULE(key_names, {
     using namespace Framework::Utils;
@@ -25,12 +28,23 @@ MODULE(key_names, {
         UEQUALS(KeyNames::ToVirtualKey("f25"), -1);
     });
 
-    IT("gives f13 to f24 their physical scan codes", {
-        UEQUALS(Framework::Input::PhysicalKeys::ToScanCode(FW_KEY_F13), 0x64U);
-        UEQUALS(Framework::Input::PhysicalKeys::ToScanCode(FW_KEY_F16), 0x67U);
-        UEQUALS(Framework::Input::PhysicalKeys::ToScanCode(FW_KEY_F23), 0x6EU);
-        UEQUALS(Framework::Input::PhysicalKeys::ToScanCode(FW_KEY_F24), 0x76U);
+#ifdef _WIN32
+    IT("gives f13 to f24 their DirectInput codes", {
+        using Framework::Input::PhysicalKeys::ToDirectInputCode;
+        UEQUALS(ToDirectInputCode(FW_KEY_F13), 0x64U);
+        UEQUALS(ToDirectInputCode(FW_KEY_F14), 0x65U);
+        UEQUALS(ToDirectInputCode(FW_KEY_F15), 0x66U);
+        UEQUALS(ToDirectInputCode(FW_KEY_F16), 0x67U);
+        UEQUALS(ToDirectInputCode(FW_KEY_F17), 0x68U);
+        UEQUALS(ToDirectInputCode(FW_KEY_F18), 0x69U);
+        UEQUALS(ToDirectInputCode(FW_KEY_F19), 0x6AU);
+        UEQUALS(ToDirectInputCode(FW_KEY_F20), 0x6BU);
+        UEQUALS(ToDirectInputCode(FW_KEY_F21), 0x6CU);
+        UEQUALS(ToDirectInputCode(FW_KEY_F22), 0x6DU);
+        UEQUALS(ToDirectInputCode(FW_KEY_F23), 0x6EU);
+        UEQUALS(ToDirectInputCode(FW_KEY_F24), 0x76U);
     });
+#endif
 
     IT("names the side mouse buttons", {
         UEQUALS(KeyNames::ToVirtualKey("mouse4"), FW_KEY_XBUTTON1);

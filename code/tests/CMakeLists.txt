@@ -16,7 +16,9 @@ add_executable(FrameworkTests
         ../framework/src/integrations/client/asset_downloader.cpp
         # The transport half of the client, for the admission handshake over loopback. It needs
         # nothing of FrameworkClient beyond itself.
-        ../framework/src/networking/network_client.cpp)
+        ../framework/src/networking/network_client.cpp
+        # Key name <-> code table; its Windows layout lookups sit behind _WIN32.
+        ../framework/src/utils/key_names.cpp)
 
 # The pattern table, the base-relocation helpers and the Epic manifest scan live in
 # FrameworkClient/FrameworkLoader, neither of which the tests link. Compile them and the
@@ -28,8 +30,7 @@ if(WIN32)
         ../framework/src/utils/hooking/hooking.cpp
         ../framework/src/graphics/backend/d3d12.cpp
         ../framework/src/graphics/backend/d3d12_ui_compositor.cpp
-        ../framework/src/external/epic/manifest.cpp
-        ../framework/src/utils/key_names.cpp)
+        ../framework/src/external/epic/manifest.cpp)
     target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui)
 
     add_executable(FrameworkSentryTests sentry_ut.cpp)
