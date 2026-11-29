@@ -600,6 +600,10 @@ namespace Framework::Voice {
         PublishWorld();
     }
 
+    void VoiceClient::SetCaptureTap(CaptureTap tap) {
+        _captureTap = std::move(tap);
+    }
+
     void VoiceClient::PumpCapture() {
         if (!_source->IsRunning()) {
             _localLevel   = 0.0f;
@@ -633,6 +637,10 @@ namespace Framework::Voice {
                 _denoiser.Process(_frame.data());
             }
             _denoiserFed = denoise;
+
+            if (_captureTap) {
+                _captureTap(_frame.data(), static_cast<uint32_t>(_frame.size()));
+            }
 
             const float level = FrameLevel(_frame.data(), static_cast<uint32_t>(_frame.size()));
             heard             = std::max(heard, level);

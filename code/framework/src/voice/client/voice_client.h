@@ -21,6 +21,7 @@
 #include <mafianet/voice.h>
 
 #include <array>
+#include <functional>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -236,6 +237,13 @@ namespace Framework::Voice {
         void SetCaptureDevice(const std::string &name);
         std::string GetCaptureDevice() const;
 
+        // Every captured frame (kFrameSamples mono samples at kSampleRate, after noise suppression
+        // when it is on), whether or not it is sent, for an on-device consumer such as a keyword
+        // spotter. Called on the thread that ticks the client, from PumpCapture; keep it short and
+        // hand the samples to a worker. Null removes it. The client never sends what the tap sees.
+        using CaptureTap = std::function<void(const int16_t *samples, uint32_t count)>;
+        void SetCaptureTap(CaptureTap tap);
+
         // The raw key state. Gating conditions belong in SetPushToTalkBlocked: folded in here they
         // would extend the release delay rather than cut it. Ignored under voice activation.
         void SetPushToTalk(bool held);
@@ -432,6 +440,7 @@ namespace Framework::Voice {
         void StopDevices();
 
         void PumpCapture();
+        CaptureTap _captureTap;
         // Whichever gate the mode uses, closed at once.
         void CutGates();
         void CutPushToTalk();
