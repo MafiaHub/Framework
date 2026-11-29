@@ -35,6 +35,7 @@ void operator delete(void *block, std::size_t) noexcept {
 /* TEST CATEGORIES */
 #include "modules/asset_http_ut.h"
 #include "modules/bitops_ut.h"
+#include "modules/key_names_ut.h"
 #include "modules/cef_runtime_files_ut.h"
 #include "modules/client_package_ut.h"
 #include "modules/connection_admission_ut.h"
@@ -128,6 +129,7 @@ int main() {
 
     UNIT_MODULE(asset_http);
     UNIT_MODULE(bitops);
+    UNIT_MODULE(key_names);
     UNIT_MODULE(path);
     UNIT_MODULE(string_utils);
     UNIT_MODULE(system_graphics);

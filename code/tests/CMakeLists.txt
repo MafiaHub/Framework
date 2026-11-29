@@ -28,7 +28,8 @@ if(WIN32)
         ../framework/src/utils/hooking/hooking.cpp
         ../framework/src/graphics/backend/d3d12.cpp
         ../framework/src/graphics/backend/d3d12_ui_compositor.cpp
-        ../framework/src/external/epic/manifest.cpp)
+        ../framework/src/external/epic/manifest.cpp
+        ../framework/src/utils/key_names.cpp)
     target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui)
 
     add_executable(FrameworkSentryTests sentry_ut.cpp)
