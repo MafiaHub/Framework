@@ -245,4 +245,68 @@ MODULE(snapshot_buffer, {
         buffer.Sample(1300, out);
         EQUALS(out.position.x, 1000.0f);
     });
+    IT("hermite follows a straight constant-speed line exactly", {
+        SnapshotBufferConfig config;
+        config.hermite = true;
+        TransformSnapshotBuffer buffer {&config};
+        for (int i = 0; i < 5; ++i) {
+            TransformSnapshot s;
+            s.position = glm::vec3(static_cast<float>(i) * 10.0f, 0.0f, 0.0f);
+            s.velocity = glm::vec3(100.0f, 0.0f, 0.0f);
+            buffer.Push(s, static_cast<MafiaNet::Time>(1000 + i * 100));
+        }
+        TransformSnapshot out;
+        EQUALS(buffer.Sample(1150, out), true);
+        LESSER(std::abs(out.position.x - 15.0f), 0.001f);
+        EQUALS(buffer.Sample(1220, out), true);
+        LESSER(std::abs(out.position.x - 22.0f), 0.001f);
+    });
+
+    IT("hermite keeps velocity continuous across a sample on a turn", {
+        // A right-angle turn sampled every 100 ms: linear interpolation changes direction at once at the corner
+        // sample, hermite does not.
+        const glm::vec3 points[] {{0, 0, 0}, {10, 0, 0}, {20, 0, 0}, {20, 10, 0}, {20, 20, 0}};
+        const auto velocityAround = [&](bool hermite, MafiaNet::Time at) {
+            SnapshotBufferConfig config;
+            config.hermite = hermite;
+            TransformSnapshotBuffer buffer {&config};
+            for (int i = 0; i < 5; ++i) {
+                TransformSnapshot s;
+                s.position = points[i];
+                s.velocity = glm::vec3(100.0f, 0.0f, 0.0f);
+                buffer.Push(s, static_cast<MafiaNet::Time>(1000 + i * 100));
+            }
+            TransformSnapshot before, after, at0;
+            buffer.Sample(at - 2, before);
+            buffer.Sample(at, at0);
+            buffer.Sample(at + 2, after);
+            const glm::vec3 vin = (at0.position - before.position) / 2.0f, vout = (after.position - at0.position) / 2.0f;
+            return glm::length(vout - vin);
+        };
+        const float linearJump  = velocityAround(false, 1200);
+        const float hermiteJump = velocityAround(true, 1200);
+        GREATER(linearJump, 0.05f);
+        LESSER(hermiteJump, linearJump * 0.25f);
+    });
+
+    IT("decaying extrapolation eases to a stop at the cap", {
+        SnapshotBufferConfig config;
+        config.maxExtrapolationMs   = 200.0f;
+        config.decayingExtrapolation = true;
+        TransformSnapshotBuffer buffer {&config};
+        TransformSnapshot a, b;
+        a.position = glm::vec3(0.0f);
+        a.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
+        b.position = glm::vec3(1.0f, 0.0f, 0.0f);
+        b.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
+        buffer.Push(a, 1000);
+        buffer.Push(b, 1100);
+        TransformSnapshot out;
+        buffer.Sample(1300, out); // at the cap: half the linear distance (0.1 s at full speed)
+        LESSER(std::abs(out.position.x - (1.0f + 10.0f * 0.1f)), 0.001f);
+        buffer.Sample(1500, out); // past the cap: held there
+        LESSER(std::abs(out.position.x - 2.0f), 0.001f);
+        buffer.Sample(1200, out); // halfway: 0.2 * (0.5 - 0.125) = 0.075 s of full speed
+        LESSER(std::abs(out.position.x - 1.75f), 0.001f);
+    });
 });
