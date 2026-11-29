@@ -260,6 +260,29 @@ MODULE(snapshot_buffer, {
         LESSER(std::abs(out.position.x - 15.0f), 0.001f);
         EQUALS(buffer.Sample(1220, out), true);
         LESSER(std::abs(out.position.x - 22.0f), 0.001f);
+        LESSER(glm::length(out.velocity - glm::vec3(100.0f, 0.0f, 0.0f)), 0.01f);
+    });
+
+    IT("hermite reports the curve's velocity, not the chord's", {
+        // Halfway into the segment before a right-angle turn the curve has left the chord (it dips
+        // slightly to -y before rising into the turn), so its slope is not the chord's (100, 0, 0).
+        const glm::vec3 points[] {{0, 0, 0}, {10, 0, 0}, {20, 0, 0}, {20, 10, 0}, {20, 20, 0}};
+        SnapshotBufferConfig config;
+        config.hermite = true;
+        TransformSnapshotBuffer buffer {&config};
+        for (int i = 0; i < 5; ++i) {
+            TransformSnapshot s;
+            s.position = points[i];
+            s.velocity = glm::vec3(100.0f, 0.0f, 0.0f);
+            buffer.Push(s, static_cast<MafiaNet::Time>(1000 + i * 100));
+        }
+        TransformSnapshot out, before, after;
+        buffer.Sample(1150, out);
+        buffer.Sample(1149, before);
+        buffer.Sample(1151, after);
+        LESSER(glm::length(out.velocity - glm::vec3(112.5f, -12.5f, 0.0f)), 0.01f);
+        // And it is the derivative of the positions it hands out.
+        LESSER(glm::length(out.velocity - (after.position - before.position) * 500.0f), 0.1f);
     });
 
     IT("hermite keeps velocity continuous across a sample on a turn", {
