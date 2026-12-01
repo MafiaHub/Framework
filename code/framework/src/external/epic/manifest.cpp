@@ -36,7 +36,8 @@ namespace Framework::External::Epic {
     }
 
     // installations.jsonl is append-only: a header line, then one record per change of an install, so the
-    // last record of an installationId is its state. A record still downloading has "complete": false.
+    // last record of an installationId is its state. A record still downloading has "complete": false, an
+    // uninstall writes "deleted": true, and an add-on installed into a game carries "parentInstallationId".
     std::vector<InstalledApp> EnumerateLoggedInstalls() {
         std::vector<InstalledApp> apps;
         const auto path = GetInstallationsLog();
@@ -57,7 +58,7 @@ namespace Framework::External::Epic {
                 }
                 const auto id = doc.value("installationId", std::string {});
                 InstalledApp app;
-                if (doc.value("complete", false)) {
+                if (doc.value("complete", false) && !doc.value("deleted", false) && doc.value("parentInstallationId", nlohmann::json {}).is_null()) {
                     app.appName          = doc.value("artifactId", std::string {});
                     app.installLocation  = doc.value("dir", std::string {});
                     app.launchExecutable = doc.value("launchExecutable", std::string {});

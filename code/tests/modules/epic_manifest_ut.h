@@ -63,14 +63,29 @@ MODULE(epic_manifest, {
         log.flush();
         EQUALS(FindInstalledApp("Title.exe").IsValid(), false);
 
-        record["complete"] = true;
-        log << record.dump() << '\n';
-        log.close();
+        record["complete"]             = true;
+        record["parentInstallationId"] = nullptr;
+        nlohmann::json addOn           = record;
+        addOn["installationId"]        = "ID2";
+        addOn["artifactId"]            = "addon1";
+        addOn["parentInstallationId"]  = "ID1";
+        log << record.dump() << '\n' << addOn.dump() << '\n';
+        log.flush();
         const auto app = FindInstalledApp("", "app1");
         EQUALS(app.installLocation, install.string());
         EQUALS(app.catalogNamespace, std::string("ns1"));
         EQUALS(app.catalogItemId, std::string("item1"));
         EQUALS(FindInstalledApp("C:\\x\\title.EXE").appName, std::string("app1"));
+        EQUALS(FindInstalledApp("", "addon1").IsValid(), false);
+
+        record["deleted"] = true;
+        log << record.dump() << '\n';
+        log.close();
+        EQUALS(FindInstalledApp("", "app1").IsValid(), false);
+
+        record.erase("deleted");
+        std::ofstream(GetInstallationsLog(), std::ios::binary | std::ios::app) << record.dump() << '\n';
+        EQUALS(FindInstalledApp("", "app1").IsValid(), true);
 
         std::filesystem::remove_all(install);
         EQUALS(FindInstalledApp("", "app1").IsValid(), false);
