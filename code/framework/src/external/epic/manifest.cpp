@@ -79,7 +79,7 @@ namespace Framework::External::Epic {
         }
         for (auto &[id, app] : latest) {
             std::error_code ec;
-            if (app.IsValid() && std::filesystem::is_directory(app.installLocation, ec)) {
+            if (app.IsValid() && std::filesystem::is_directory(Utils::StringUtils::Utf8ToWide(app.installLocation), ec)) {
                 apps.push_back(std::move(app));
             }
         }

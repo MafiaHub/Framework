@@ -49,15 +49,25 @@ MODULE(epic_manifest, {
     });
 
     IT("finds a title the eglv2 launcher logged, by its last complete record", {
-        const char *previousLocal    = std::getenv("LOCALAPPDATA");
-        const std::string savedLocal = previousLocal ? previousLocal : "";
-        const auto localAppData      = programData / "Local";
-        const auto install           = programData / "Games" / "Title";
+        // Restored on every exit, an EQUALS failure's break included, before the module deletes the folder.
+        struct LocalAppDataRestore {
+            std::string saved;
+            ~LocalAppDataRestore() {
+                _putenv_s("LOCALAPPDATA", saved.c_str());
+            }
+        };
+        const char *previousLocal = std::getenv("LOCALAPPDATA");
+        const LocalAppDataRestore restoreLocal {previousLocal ? previousLocal : ""};
+        const auto localAppData = programData / "Local";
+        const auto install      = programData / "Games" / "Title";
         std::filesystem::create_directories(localAppData / "com.epicgames.eglv2");
         std::filesystem::create_directories(install);
         _putenv_s("LOCALAPPDATA", localAppData.string().c_str());
 
-        nlohmann::json record = {{"installationId", "ID1"}, {"complete", false}, {"dir", install.string()}, {"artifactId", "app1"}, {"namespace", "ns1"}, {"itemId", "item1"}, {"launchExecutable", "Title.exe"}};
+        // The log is UTF-8; a temp folder outside the code page must not make dump() throw.
+        const auto installU8 = install.u8string();
+        const std::string installUtf8(installU8.begin(), installU8.end());
+        nlohmann::json record = {{"installationId", "ID1"}, {"complete", false}, {"dir", installUtf8}, {"artifactId", "app1"}, {"namespace", "ns1"}, {"itemId", "item1"}, {"launchExecutable", "Title.exe"}};
         std::ofstream log(GetInstallationsLog(), std::ios::binary);
         log << R"({"version":1,"entries":0})" << '\n' << record.dump() << '\n' << "not json" << '\n';
         log.flush();
@@ -72,7 +82,7 @@ MODULE(epic_manifest, {
         log << record.dump() << '\n' << addOn.dump() << '\n';
         log.flush();
         const auto app = FindInstalledApp("", "app1");
-        EQUALS(app.installLocation, install.string());
+        EQUALS(app.installLocation, installUtf8);
         EQUALS(app.catalogNamespace, std::string("ns1"));
         EQUALS(app.catalogItemId, std::string("item1"));
         EQUALS(FindInstalledApp("C:\\x\\title.EXE").appName, std::string("app1"));
@@ -89,7 +99,6 @@ MODULE(epic_manifest, {
 
         std::filesystem::remove_all(install);
         EQUALS(FindInstalledApp("", "app1").IsValid(), false);
-        _putenv_s("LOCALAPPDATA", savedLocal.c_str());
     });
 
     _putenv_s("PROGRAMDATA", savedProgram.c_str());
