@@ -35,58 +35,55 @@ namespace Framework::External::Epic {
         return base.empty() ? std::string {} : base + "\\com.epicgames.eglv2\\installations.jsonl";
     }
 
-    namespace {
-        // installations.jsonl is append-only: a header line, then one record per change of an install, so the
-        // last record of an installationId is its state. A record still downloading has "complete": false.
-        void AppendLoggedInstalls(std::vector<InstalledApp> &apps) {
-            const auto path = GetInstallationsLog();
-            if (path.empty()) {
-                return;
-            }
-            std::ifstream f(path, std::ios::binary);
-            if (!f) {
-                return;
-            }
-            std::vector<std::pair<std::string, InstalledApp>> latest;
-            std::string line;
-            while (std::getline(f, line)) {
-                try {
-                    const auto doc = nlohmann::json::parse(line);
-                    if (!doc.is_object() || !doc.contains("installationId")) {
-                        continue;
-                    }
-                    const auto id = doc.value("installationId", std::string {});
-                    InstalledApp app;
-                    if (doc.value("complete", false)) {
-                        app.appName          = doc.value("artifactId", std::string {});
-                        app.installLocation  = doc.value("dir", std::string {});
-                        app.launchExecutable = doc.value("launchExecutable", std::string {});
-                        app.catalogNamespace = doc.value("namespace", std::string {});
-                        app.catalogItemId    = doc.value("itemId", std::string {});
-                    }
-                    const auto it = std::ranges::find(latest, id, &std::pair<std::string, InstalledApp>::first);
-                    if (it != latest.end()) {
-                        it->second = std::move(app);
-                    }
-                    else {
-                        latest.emplace_back(id, std::move(app));
-                    }
+    // installations.jsonl is append-only: a header line, then one record per change of an install, so the
+    // last record of an installationId is its state. A record still downloading has "complete": false.
+    std::vector<InstalledApp> EnumerateLoggedInstalls() {
+        std::vector<InstalledApp> apps;
+        const auto path = GetInstallationsLog();
+        if (path.empty()) {
+            return apps;
+        }
+        std::ifstream f(path, std::ios::binary);
+        if (!f) {
+            return apps;
+        }
+        std::vector<std::pair<std::string, InstalledApp>> latest;
+        std::string line;
+        while (std::getline(f, line)) {
+            try {
+                const auto doc = nlohmann::json::parse(line);
+                if (!doc.is_object() || !doc.contains("installationId")) {
+                    continue;
                 }
-                catch (const std::exception &) {
-                    continue; // skip a bad line
+                const auto id = doc.value("installationId", std::string {});
+                InstalledApp app;
+                if (doc.value("complete", false)) {
+                    app.appName          = doc.value("artifactId", std::string {});
+                    app.installLocation  = doc.value("dir", std::string {});
+                    app.launchExecutable = doc.value("launchExecutable", std::string {});
+                    app.catalogNamespace = doc.value("namespace", std::string {});
+                    app.catalogItemId    = doc.value("itemId", std::string {});
+                }
+                const auto it = std::ranges::find(latest, id, &std::pair<std::string, InstalledApp>::first);
+                if (it != latest.end()) {
+                    it->second = std::move(app);
+                }
+                else {
+                    latest.emplace_back(id, std::move(app));
                 }
             }
-            for (auto &[id, app] : latest) {
-                std::error_code ec;
-                const bool known = std::ranges::any_of(apps, [&](const InstalledApp &other) {
-                    return other.appName == app.appName;
-                });
-                if (app.IsValid() && !known && std::filesystem::is_directory(app.installLocation, ec)) {
-                    apps.push_back(std::move(app));
-                }
+            catch (const std::exception &) {
+                continue; // skip a bad line
             }
         }
-    } // namespace
+        for (auto &[id, app] : latest) {
+            std::error_code ec;
+            if (app.IsValid() && std::filesystem::is_directory(app.installLocation, ec)) {
+                apps.push_back(std::move(app));
+            }
+        }
+        return apps;
+    }
 
     ManifestsDirStatus EnsureManifestsDir() {
         const std::filesystem::path dir = GetManifestsDir();
@@ -151,7 +148,14 @@ namespace Framework::External::Epic {
             }
         }
 
-        AppendLoggedInstalls(apps);
+        // A title the old launcher also recorded keeps its .item entry.
+        for (auto &logged : EnumerateLoggedInstalls()) {
+            if (std::ranges::none_of(apps, [&](const InstalledApp &app) {
+                    return app.appName == logged.appName;
+                })) {
+                apps.push_back(std::move(logged));
+            }
+        }
         return apps;
     }
 

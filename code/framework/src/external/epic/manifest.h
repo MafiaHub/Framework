@@ -49,6 +49,9 @@ namespace Framework::External::Epic {
     // never as .item manifests.
     std::string GetInstallationsLog();
 
+    // The finished installs in that log whose folder still exists. Empty without the eglv2 launcher.
+    std::vector<InstalledApp> EnumerateLoggedInstalls();
+
     // Every installed title the Epic launcher knows about, from the .item manifests and the eglv2 log.
     // Empty if Epic isn't installed or neither could be read.
     std::vector<InstalledApp> EnumerateInstalledApps();
