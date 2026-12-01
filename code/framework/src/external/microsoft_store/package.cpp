@@ -19,7 +19,9 @@ namespace Framework::External::MicrosoftStore {
         // (Microsoft.Windows.Appx.PackageManager.Commands) marshals Invoke-CommandInDesktopPackage
         // through.
         constexpr CLSID CLSID_DesktopAppXActivator = {0x168eb462, 0x775f, 0x42ae, {0x91, 0x11, 0xd7, 0x14, 0xb2, 0x30, 0x6c, 0x2e}};
-        constexpr IID IID_IDesktopAppXActivator    = {0xf158268a, 0xd5a5, 0x45ce, {0x99, 0xcf, 0x00, 0xd6, 0xc3, 0xf3, 0xfc, 0x0a}};
+        // Windows 11 answers to the first IID, Windows 10 only to the second; both start with the same two methods.
+        constexpr IID IID_IDesktopAppXActivator      = {0xf158268a, 0xd5a5, 0x45ce, {0x99, 0xcf, 0x00, 0xd6, 0xc3, 0xf3, 0xfc, 0x0a}};
+        constexpr IID IID_IDesktopAppXActivatorWin10 = {0x72e3a5b0, 0x8fea, 0x485c, {0x9f, 0x8b, 0x82, 0x2b, 0x16, 0xdb, 0xa1, 0x7f}};
 
         // DESKTOPAPPXACTIVATEOPTIONS
         constexpr DWORD DAXAO_NONPACKAGED_EXE = 0x2;
@@ -76,6 +78,9 @@ namespace Framework::External::MicrosoftStore {
 
         IDesktopAppXActivator *activator = nullptr;
         error                            = CoCreateInstance(CLSID_DesktopAppXActivator, nullptr, CLSCTX_INPROC_SERVER, IID_IDesktopAppXActivator, reinterpret_cast<void **>(&activator));
+        if (error == E_NOINTERFACE) {
+            error = CoCreateInstance(CLSID_DesktopAppXActivator, nullptr, CLSCTX_INPROC_SERVER, IID_IDesktopAppXActivatorWin10, reinterpret_cast<void **>(&activator));
+        }
 
         HANDLE process = nullptr;
         if (SUCCEEDED(error)) {
