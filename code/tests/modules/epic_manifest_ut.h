@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <process.h>
 #include <string>
 
@@ -45,6 +46,35 @@ MODULE(epic_manifest, {
         EQUALS(EnsureManifestsDir() == ManifestsDirStatus::Created, true);
         EQUALS(std::filesystem::is_directory(GetManifestsDir()), true);
         EQUALS(EnsureManifestsDir() == ManifestsDirStatus::Present, true);
+    });
+
+    IT("finds a title the eglv2 launcher logged, by its last complete record", {
+        const char *previousLocal    = std::getenv("LOCALAPPDATA");
+        const std::string savedLocal = previousLocal ? previousLocal : "";
+        const auto localAppData      = programData / "Local";
+        const auto install           = programData / "Games" / "Title";
+        std::filesystem::create_directories(localAppData / "com.epicgames.eglv2");
+        std::filesystem::create_directories(install);
+        _putenv_s("LOCALAPPDATA", localAppData.string().c_str());
+
+        nlohmann::json record = {{"installationId", "ID1"}, {"complete", false}, {"dir", install.string()}, {"artifactId", "app1"}, {"namespace", "ns1"}, {"itemId", "item1"}, {"launchExecutable", "Title.exe"}};
+        std::ofstream log(GetInstallationsLog(), std::ios::binary);
+        log << R"({"version":1,"entries":0})" << '\n' << record.dump() << '\n' << "not json" << '\n';
+        log.flush();
+        EQUALS(FindInstalledApp("Title.exe").IsValid(), false);
+
+        record["complete"] = true;
+        log << record.dump() << '\n';
+        log.close();
+        const auto app = FindInstalledApp("", "app1");
+        EQUALS(app.installLocation, install.string());
+        EQUALS(app.catalogNamespace, std::string("ns1"));
+        EQUALS(app.catalogItemId, std::string("item1"));
+        EQUALS(FindInstalledApp("C:\\x\\title.EXE").appName, std::string("app1"));
+
+        std::filesystem::remove_all(install);
+        EQUALS(FindInstalledApp("", "app1").IsValid(), false);
+        _putenv_s("LOCALAPPDATA", savedLocal.c_str());
     });
 
     _putenv_s("PROGRAMDATA", savedProgram.c_str());
