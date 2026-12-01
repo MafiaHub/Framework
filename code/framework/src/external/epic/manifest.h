@@ -44,8 +44,16 @@ namespace Framework::External::Epic {
     // Creates it when the launcher's data directory is there but the manifests directory isn't.
     ManifestsDirStatus EnsureManifestsDir();
 
-    // Every installed title the Epic launcher knows about. Empty if Epic isn't installed or
-    // no manifests could be read.
+    // The per-user install log of the Epic Games Launcher 2.x (eglv2),
+    // %LOCALAPPDATA%\com.epicgames.eglv2\installations.jsonl. That launcher records installs only there,
+    // never as .item manifests.
+    std::string GetInstallationsLog();
+
+    // The finished installs in that log whose folder still exists. Empty without the eglv2 launcher.
+    std::vector<InstalledApp> EnumerateLoggedInstalls();
+
+    // Every installed title the Epic launcher knows about, from the .item manifests and the eglv2 log.
+    // Empty if Epic isn't installed or neither could be read.
     std::vector<InstalledApp> EnumerateInstalledApps();
 
     // Find an installed title. When `appName` is non-empty, matches on the Epic catalog id;

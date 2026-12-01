@@ -27,6 +27,65 @@ namespace Framework::External::Epic {
         return base + "\\Epic\\EpicGamesLauncher\\Data\\Manifests";
     }
 
+    std::string GetInstallationsLog() {
+        std::string base;
+        if (const char *local = std::getenv("LOCALAPPDATA"); local && *local) {
+            base = local;
+        }
+        return base.empty() ? std::string {} : base + "\\com.epicgames.eglv2\\installations.jsonl";
+    }
+
+    // installations.jsonl is append-only: a header line, then one record per change of an install, so the
+    // last record of an installationId is its state. A record still downloading has "complete": false, an
+    // uninstall writes "deleted": true, and an add-on installed into a game carries "parentInstallationId".
+    std::vector<InstalledApp> EnumerateLoggedInstalls() {
+        std::vector<InstalledApp> apps;
+        const auto path = GetInstallationsLog();
+        if (path.empty()) {
+            return apps;
+        }
+        std::ifstream f(path, std::ios::binary);
+        if (!f) {
+            return apps;
+        }
+        std::vector<std::pair<std::string, InstalledApp>> latest;
+        std::string line;
+        while (std::getline(f, line)) {
+            try {
+                const auto doc = nlohmann::json::parse(line);
+                if (!doc.is_object() || !doc.contains("installationId")) {
+                    continue;
+                }
+                const auto id = doc.value("installationId", std::string {});
+                InstalledApp app;
+                if (doc.value("complete", false) && !doc.value("deleted", false) && doc.value("parentInstallationId", nlohmann::json {}).is_null()) {
+                    app.appName          = doc.value("artifactId", std::string {});
+                    app.installLocation  = doc.value("dir", std::string {});
+                    app.launchExecutable = doc.value("launchExecutable", std::string {});
+                    app.catalogNamespace = doc.value("namespace", std::string {});
+                    app.catalogItemId    = doc.value("itemId", std::string {});
+                }
+                const auto it = std::ranges::find(latest, id, &std::pair<std::string, InstalledApp>::first);
+                if (it != latest.end()) {
+                    it->second = std::move(app);
+                }
+                else {
+                    latest.emplace_back(id, std::move(app));
+                }
+            }
+            catch (const std::exception &) {
+                continue; // skip a bad line
+            }
+        }
+        for (auto &[id, app] : latest) {
+            std::error_code ec;
+            if (app.IsValid() && std::filesystem::is_directory(Utils::StringUtils::Utf8ToWide(app.installLocation), ec)) {
+                apps.push_back(std::move(app));
+            }
+        }
+        return apps;
+    }
+
     ManifestsDirStatus EnsureManifestsDir() {
         const std::filesystem::path dir = GetManifestsDir();
 
@@ -53,10 +112,6 @@ namespace Framework::External::Epic {
         // parse — nlohmann::value() throws on a wrong-typed key or a non-object document.
         std::error_code ec;
         std::filesystem::directory_iterator it(GetManifestsDir(), ec);
-        if (ec) {
-            return apps; // Epic not installed / manifests dir unreadable
-        }
-
         for (const std::filesystem::directory_iterator end; it != end; it.increment(ec)) {
             if (ec) {
                 break;
@@ -94,6 +149,14 @@ namespace Framework::External::Epic {
             }
         }
 
+        // A title the old launcher also recorded keeps its .item entry.
+        for (auto &logged : EnumerateLoggedInstalls()) {
+            if (std::ranges::none_of(apps, [&](const InstalledApp &app) {
+                    return app.appName == logged.appName;
+                })) {
+                apps.push_back(std::move(logged));
+            }
+        }
         return apps;
     }
 
