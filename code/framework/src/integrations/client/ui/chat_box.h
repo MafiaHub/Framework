@@ -62,6 +62,9 @@ namespace Framework::Integrations::Client::UI {
             float height = 0.0f; // last rendered height, including spacing, while input is open
         };
 
+        // Line::time of a message added before ImGui had a context; Render gives it the time it is first drawn.
+        static constexpr double kUnstamped = -1.0;
+
         void Submit();
 
         // Up/Down recall of sent lines (ImGui CallbackHistory).
