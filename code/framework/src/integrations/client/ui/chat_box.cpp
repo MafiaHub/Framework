@@ -231,7 +231,9 @@ namespace Framework::Integrations::Client::UI {
             flags |= ImGuiWindowFlags_NoInputs; // log-only: clicks pass through to the game
         }
 
-        if (_theme.font || _theme.fontSize > 0.0f) {
+        // Decided once: a submit handler may call SetTheme before the matching pop.
+        const bool pushFont = _theme.font || _theme.fontSize > 0.0f;
+        if (pushFont) {
             ImGui::PushFont(_theme.font, _theme.fontSize);
         }
         if (ImGui::Begin("##fw_chat", nullptr, flags)) {
@@ -260,7 +262,15 @@ namespace Framework::Integrations::Client::UI {
             ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, FromRgba(_theme.scrollbar));
             ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, FromRgba(_theme.scrollbarHover));
             // Chat uses keyboard scrolling; the cursor stays hidden while typing.
-            ImGui::BeginChild("##fw_chat_log", ImVec2(0.0f, -footer), false, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse | (typing ? 0 : ImGuiWindowFlags_NoScrollbar));
+            // The scrollbar's width is kept out of the text in every state, so opening the input
+            // never rewraps a line: idle, or with nothing to scroll, the log is narrowed by it
+            // instead. Whether the backlog overflows comes from last frame's line heights.
+            float backlog = 0.0f;
+            for (const auto &m : _messages) {
+                backlog += m.height;
+            }
+            const bool scrollbar = typing && backlog > layout.log.y1 - layout.log.y0;
+            ImGui::BeginChild("##fw_chat_log", ImVec2(scrollbar ? 0.0f : -_theme.scrollbarSize, -footer), false, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse | (scrollbar ? ImGuiWindowFlags_AlwaysVerticalScrollbar : ImGuiWindowFlags_NoScrollbar));
             float scrollDelta = 0.0f;
             if (typing) {
                 const float page       = ImGui::GetContentRegionAvail().y;
@@ -344,7 +354,7 @@ namespace Framework::Integrations::Client::UI {
             }
         }
         ImGui::End();
-        if (_theme.font || _theme.fontSize > 0.0f) {
+        if (pushFont) {
             ImGui::PopFont();
         }
 
