@@ -87,7 +87,8 @@ namespace Framework::Integrations::Client::UI {
         if (localtime_s(&lt, &t) == 0) {
             std::snprintf(stamp, sizeof(stamp), "%02d:%02d", lt.tm_hour, lt.tm_min);
         }
-        _messages.push_back({author, text, color, stamp, ImGui::GetTime()});
+        // A message can arrive before the renderer creates the ImGui context (the connect handshake); Render stamps it.
+        _messages.push_back({author, text, color, stamp, ImGui::GetCurrentContext() ? ImGui::GetTime() : kUnstamped});
         while (_messages.size() > kMaxMessages) {
             if (_inputActive) {
                 _removedHeight += _messages.front().height;
@@ -187,6 +188,11 @@ namespace Framework::Integrations::Client::UI {
         }
         const bool typing = _inputActive;
         const double now  = ImGui::GetTime();
+        for (auto &m : _messages) {
+            if (m.time == kUnstamped) {
+                m.time = now;
+            }
+        }
 
         // When idle, suppress the whole window once every line has faded.
         if (!typing) {
