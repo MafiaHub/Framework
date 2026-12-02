@@ -13,6 +13,8 @@
 #include <functional>
 #include <string>
 
+struct ImDrawList;
+struct ImFont;
 struct ImGuiInputTextCallbackData;
 
 namespace Framework::Integrations::Client::UI {
@@ -20,6 +22,53 @@ namespace Framework::Integrations::Client::UI {
     // supplies the send path via SetSubmitHandler and drives Render/OpenInput/session itself.
     class ChatBox final {
       public:
+        // Screen-space rectangles of one frame's layout, handed to Theme::drawPanel.
+        struct Rect {
+            float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        };
+        struct PanelLayout {
+            Rect window;
+            Rect log;   // the scrolling backlog; its scrollbar runs down the right edge while typing
+            Rect input; // the input row's frame, reserved while idle too
+            bool typing = false;
+        };
+
+        // Look of the overlay. Colors are 0xRRGGBBAA taken as written (alpha 0 is transparent,
+        // unlike AddMessage's color). The defaults are the stock look.
+        struct Theme {
+            float width    = 440.0f;
+            float height   = 264.0f;
+            float margin   = 18.0f;
+            float paddingX = 14.0f;
+            float paddingY = 12.0f;
+
+            uint32_t author = 0x5CA8FFFF; // sender handle
+            uint32_t text   = 0xE0E3EDFF; // message body
+            uint32_t notice = 0xFAD673FF; // server/system line
+            uint32_t stamp  = 0xFFFFFF57; // timestamp
+
+            uint32_t inputBg        = 0xFFFFFF10;
+            uint32_t inputBgActive  = 0xFFFFFF1E; // hovered or focused
+            uint32_t inputText      = 0xEBEDF2FF;
+            uint32_t scrollbar      = 0xFFFFFF26;
+            uint32_t scrollbarHover = 0xFFFFFF46;
+            float scrollbarSize     = 9.0f; // shown only while typing
+            float inputRounding     = 5.0f;
+            std::string inputHint   = "Press Enter to send, Up/Down for history, Esc to cancel";
+
+            // nullptr = the current font; fontSize 0 = its current size.
+            ImFont *font   = nullptr;
+            float fontSize = 0.0f;
+
+            // Draws the panel behind the text; empty = the stock slab.
+            std::function<void(ImDrawList *, const PanelLayout &)> drawPanel;
+        };
+
+        // Call on the thread that calls Render: the theme is read there without a lock.
+        void SetTheme(Theme theme) {
+            _theme = std::move(theme);
+        }
+
         // author empty = notice line; color packed 0xRRGGBBAA on the body (0 = theme default).
         void AddMessage(const std::string &author, const std::string &text, uint32_t color = 0);
 
@@ -72,6 +121,7 @@ namespace Framework::Integrations::Client::UI {
         int TextEditCallback(ImGuiInputTextCallbackData *data);
 
         std::function<void(const std::string &)> _submit;
+        Theme _theme;
 
         std::deque<Line> _messages;
         char _inputBuf[256]  = "";
