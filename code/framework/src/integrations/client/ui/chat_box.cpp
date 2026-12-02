@@ -20,14 +20,7 @@ namespace Framework::Integrations::Client::UI {
         constexpr double kFadeDelay = 12.0;
         constexpr double kFadeFade  = 2.0;
 
-        constexpr float kWidth  = 440.0f;
-        constexpr float kHeight = 264.0f;
-        constexpr float kMargin = 18.0f;
-
-        const ImVec4 kColAccent = ImVec4(0.36f, 0.66f, 1.00f, 1.0f);  // sender handle
-        const ImVec4 kColText   = ImVec4(0.88f, 0.89f, 0.93f, 1.0f);  // message body
-        const ImVec4 kColNotice = ImVec4(0.98f, 0.84f, 0.45f, 1.0f);  // server/system line
-        const ImVec4 kColStamp  = ImVec4(1.00f, 1.00f, 1.00f, 0.34f); // timestamp
+        constexpr float kInputPadY = 6.0f; // the input frame's vertical padding
 
         ImVec4 WithAlpha(ImVec4 c, float a) {
             c.w *= a;
@@ -44,32 +37,47 @@ namespace Framework::Integrations::Client::UI {
             return ImVec4(r, g, b, a);
         }
 
+        // A theme color: 0xRRGGBBAA exactly as written.
+        ImVec4 FromRgba(uint32_t c) {
+            return ImVec4(static_cast<float>((c >> 24) & 0xFF) / 255.0f, static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f, static_cast<float>(c & 0xFF) / 255.0f);
+        }
+
+        void DrawStockPanel(ImDrawList *dl, const ChatBox::PanelLayout &layout) {
+            const bool typing = layout.typing;
+            const ImVec2 p0(layout.window.x0, layout.window.y0);
+            const ImVec2 p1(layout.window.x1, layout.window.y1);
+            const int a8 = typing ? 239 : 117;
+            dl->AddRectFilled(p0, p1, IM_COL32(18, 19, 26, a8), 8.0f);
+            dl->AddRect(p0, p1, IM_COL32(255, 255, 255, typing ? 40 : 18), 8.0f, 0, 1.0f);
+            dl->AddRectFilled(p0, ImVec2(p0.x + 3.0f, p1.y), IM_COL32(92, 168, 255, a8), 8.0f, ImDrawFlags_RoundCornersLeft);
+        }
+
         // "HH:MM  name: body" (stamp dim, name accented, body in color or theme); empty author = a
         // notice line. alpha drives the idle fade.
-        void DrawLine(const std::string &author, const std::string &text, uint32_t color, const std::string &stamp, float alpha) {
+        void DrawLine(const ChatBox::Theme &theme, const std::string &author, const std::string &text, uint32_t color, const std::string &stamp, float alpha) {
             if (!stamp.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(kColStamp, alpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(FromRgba(theme.stamp), alpha));
                 ImGui::TextUnformatted(stamp.c_str());
                 ImGui::PopStyleColor();
                 ImGui::SameLine(0.0f, 8.0f);
             }
 
             if (!author.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(kColAccent, alpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(FromRgba(theme.author), alpha));
                 ImGui::TextUnformatted(author.c_str());
                 ImGui::PopStyleColor();
                 ImGui::SameLine(0.0f, 0.0f);
-                ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(kColText, alpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(FromRgba(theme.text), alpha));
                 ImGui::TextUnformatted(": ");
                 ImGui::PopStyleColor();
                 ImGui::SameLine(0.0f, 0.0f);
-                const ImVec4 body = (color != 0) ? FromPacked(color) : kColText;
+                const ImVec4 body = (color != 0) ? FromPacked(color) : FromRgba(theme.text);
                 ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(body, alpha));
                 ImGui::TextWrapped("%s", text.c_str());
                 ImGui::PopStyleColor();
             }
             else {
-                const ImVec4 body = (color != 0) ? FromPacked(color) : kColNotice;
+                const ImVec4 body = (color != 0) ? FromPacked(color) : FromRgba(theme.notice);
                 ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(body, alpha));
                 ImGui::TextWrapped("%s", text.c_str());
                 ImGui::PopStyleColor();
@@ -208,16 +216,14 @@ namespace Framework::Integrations::Client::UI {
             }
         }
 
-        const float panelAlpha = typing ? 0.94f : 0.46f;
-
-        ImGui::SetNextWindowPos(ImVec2(kMargin, kMargin), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(kWidth, kHeight), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ImVec2(_theme.margin, _theme.margin), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(_theme.width, _theme.height), ImGuiCond_Always);
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(_theme.paddingX, _theme.paddingY));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 5.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 9.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, _theme.scrollbarSize);
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, _theme.scrollbarSize * 0.5f);
 
         ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing
                                  | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBackground;
@@ -225,25 +231,46 @@ namespace Framework::Integrations::Client::UI {
             flags |= ImGuiWindowFlags_NoInputs; // log-only: clicks pass through to the game
         }
 
+        // Decided once: a submit handler may call SetTheme before the matching pop.
+        const bool pushFont = _theme.font || _theme.fontSize > 0.0f;
+        if (pushFont) {
+            ImGui::PushFont(_theme.font, _theme.fontSize);
+        }
         if (ImGui::Begin("##fw_chat", nullptr, flags)) {
-            // Rounded translucent slab with a soft border and an accent left edge, drawn first so it
-            // sits behind the text. (Default window bg is disabled above.)
             ImDrawList *dl  = ImGui::GetWindowDrawList();
             const ImVec2 p0 = ImGui::GetWindowPos();
             const ImVec2 p1 = ImVec2(p0.x + ImGui::GetWindowSize().x, p0.y + ImGui::GetWindowSize().y);
-            const int a8    = static_cast<int>(panelAlpha * 255.0f);
-            dl->AddRectFilled(p0, p1, IM_COL32(18, 19, 26, a8), 8.0f);
-            dl->AddRect(p0, p1, IM_COL32(255, 255, 255, typing ? 40 : 18), 8.0f, 0, 1.0f);
-            dl->AddRectFilled(p0, ImVec2(p0.x + 3.0f, p1.y), IM_COL32(92, 168, 255, a8), 8.0f, ImDrawFlags_RoundCornersLeft);
 
-            const float footer = typing ? (ImGui::GetTextLineHeight() + 12.0f + ImGui::GetStyle().ItemSpacing.y * 2.0f) : 0.0f;
+            // Reserved while idle too, so opening the input does not move the lines above it.
+            const float inputHeight = ImGui::GetTextLineHeight() + kInputPadY * 2.0f;
+            const float footer      = inputHeight + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+
+            PanelLayout layout;
+            layout.window = {p0.x, p0.y, p1.x, p1.y};
+            layout.log    = {p0.x + _theme.paddingX, p0.y + _theme.paddingY, p1.x - _theme.paddingX, p1.y - _theme.paddingY - footer};
+            layout.input  = {layout.log.x0, p1.y - _theme.paddingY - inputHeight, layout.log.x1, p1.y - _theme.paddingY};
+            layout.typing = typing;
+            if (_theme.drawPanel) {
+                _theme.drawPanel(dl, layout);
+            }
+            else {
+                DrawStockPanel(dl, layout);
+            }
 
             ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
-            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, IM_COL32(255, 255, 255, 38));
-            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, IM_COL32(255, 255, 255, 70));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, FromRgba(_theme.scrollbar));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, FromRgba(_theme.scrollbarHover));
             // Chat uses keyboard scrolling; the cursor stays hidden while typing.
-            ImGui::BeginChild("##fw_chat_log", ImVec2(0.0f, -footer), false, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+            // The scrollbar's width is kept out of the text in every state, so opening the input
+            // never rewraps a line: idle, or with nothing to scroll, the log is narrowed by it
+            // instead. Whether the backlog overflows comes from last frame's line heights.
+            float backlog = 0.0f;
+            for (const auto &m : _messages) {
+                backlog += m.height;
+            }
+            const bool scrollbar = typing && backlog > layout.log.y1 - layout.log.y0;
+            ImGui::BeginChild("##fw_chat_log", ImVec2(scrollbar ? 0.0f : -_theme.scrollbarSize, -footer), false, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse | (scrollbar ? ImGuiWindowFlags_AlwaysVerticalScrollbar : ImGuiWindowFlags_NoScrollbar));
             float scrollDelta = 0.0f;
             if (typing) {
                 const float page       = ImGui::GetContentRegionAvail().y;
@@ -258,6 +285,19 @@ namespace Framework::Integrations::Client::UI {
 
             const float scrollY = ImGui::GetScrollY();
             const bool atBottom = scrollY >= ImGui::GetScrollMaxY() - 1.0f;
+            // Lines sit on the bottom of the log, the newest nearest the input, idle or typing alike.
+            // Heights are last frame's; a new line settles a frame later.
+            float shown = 0.0f;
+            for (const auto &m : _messages) {
+                if (typing || now - m.time <= kFadeDelay + kFadeFade) {
+                    shown += m.height;
+                }
+            }
+            // A Dummy, not SetCursorPos: moving the cursor with no item after it (an empty log) is
+            // an error since ImGui 1.89.
+            if (const float gap = ImGui::GetContentRegionAvail().y - shown; gap > 0.0f) {
+                ImGui::Dummy(ImVec2(0.0f, std::max(0.0f, gap - ImGui::GetStyle().ItemSpacing.y)));
+            }
             for (auto &m : _messages) {
                 float alpha = 1.0f;
                 if (!typing) {
@@ -270,10 +310,8 @@ namespace Framework::Integrations::Client::UI {
                     }
                 }
                 const float lineStart = ImGui::GetCursorPosY();
-                DrawLine(m.author, m.text, m.color, m.stamp, alpha);
-                if (typing) {
-                    m.height = ImGui::GetCursorPosY() - lineStart;
-                }
+                DrawLine(_theme, m.author, m.text, m.color, m.stamp, alpha);
+                m.height = ImGui::GetCursorPosY() - lineStart;
             }
             // Explicit scrolling wins over following new messages, even when starting at the bottom.
             if (scrollDelta != 0.0f) {
@@ -296,15 +334,15 @@ namespace Framework::Integrations::Client::UI {
                     ImGui::SetKeyboardFocusHere();
                     _focusInput = false;
                 }
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 6.0f));
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(255, 255, 255, 16));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(255, 255, 255, 26));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(255, 255, 255, 30));
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(235, 237, 242, 255));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, _theme.inputRounding);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, kInputPadY));
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, FromRgba(_theme.inputBg));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, FromRgba(_theme.inputBgActive));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, FromRgba(_theme.inputBgActive));
+                ImGui::PushStyleColor(ImGuiCol_Text, FromRgba(_theme.inputText));
                 ImGui::PushItemWidth(-1.0f);
                 const ImGuiInputTextFlags inputFlags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory;
-                if (ImGui::InputTextWithHint("##fw_chat_input", "Press Enter to send, Up/Down for history, Esc to cancel", _inputBuf, sizeof(_inputBuf), inputFlags, &ChatBox::TextEditCallbackStub, this)) {
+                if (ImGui::InputTextWithHint("##fw_chat_input", _theme.inputHint.c_str(), _inputBuf, sizeof(_inputBuf), inputFlags, &ChatBox::TextEditCallbackStub, this)) {
                     CloseInput(true);
                 }
                 ImGui::PopItemWidth();
@@ -316,6 +354,9 @@ namespace Framework::Integrations::Client::UI {
             }
         }
         ImGui::End();
+        if (pushFont) {
+            ImGui::PopFont();
+        }
 
         ImGui::PopStyleVar(5);
     }
