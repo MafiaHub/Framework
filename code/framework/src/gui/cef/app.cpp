@@ -88,6 +88,10 @@ namespace Framework::GUI::CEF {
         // HUD, menus) that never receive a real "user activation", so the default autoplay policy
         // would silently block all sound (Web Audio / <audio>). This opts the embedded browser out.
         commandLine->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        // A hidden view is reported hidden (View::RequestBeginFrame), which would otherwise slow its
+        // timers to one a second and lower its renderer's priority. Hidden UI still runs scripts.
+        commandLine->AppendSwitch("disable-background-timer-throttling");
+        commandLine->AppendSwitch("disable-renderer-backgrounding");
         // No internal begin-frame scheduler: rendering uses external begin frames.
     }
 
