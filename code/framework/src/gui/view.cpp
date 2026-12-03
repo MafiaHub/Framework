@@ -159,12 +159,30 @@ namespace Framework::GUI {
     }
 
     void View::RequestBeginFrame() {
-        // Animating off screen costs a full-viewport composite and memcpy per tick on the pump
-        // thread. Offscreen opts back in: with external begin frame, no begin frame is no paint.
-        if (!_browser || (!IsOnScreen() && !_offscreen)) {
+        if (!_browser) {
             return;
         }
-        _browser->GetHost()->SendExternalBeginFrame();
+
+        // Chromium keeps the frames of only five browsers. A hidden view still holds its slot until
+        // it is told it is hidden, and once five are held every new <select> popup is evicted as it
+        // opens and stays a white box (CEF 156, chromiumembedded/cef#4316). Only a view its owner
+        // hid: while compositing is suppressed no popup can open, so those pages stay visible.
+        const bool hidden = !_shouldDisplay && !_offscreen;
+        if (hidden != _cefHidden) {
+            _cefHidden = hidden;
+            _browser->GetHost()->WasHidden(hidden);
+            if (!hidden) {
+                // WasShown locks the frame first; resizing re-embeds it, so the shown view is not
+                // evicted the same way
+                _browser->GetHost()->WasResized();
+            }
+        }
+
+        // Animating off screen costs a full-viewport composite and memcpy per tick on the pump
+        // thread. Offscreen opts back in: with external begin frame, no begin frame is no paint.
+        if (IsOnScreen() || _offscreen) {
+            _browser->GetHost()->SendExternalBeginFrame();
+        }
     }
 
     void View::CheckNavigationStarted() {

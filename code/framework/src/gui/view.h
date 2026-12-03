@@ -81,6 +81,9 @@ namespace Framework::GUI {
         bool _alwaysComposite = false;
         bool _audioMuted      = false;
 
+        // What CEF was last told by WasHidden; kept in step with Display by RequestBeginFrame
+        bool _cefHidden = false;
+
         // 0x0 views fill the viewport and track it across resizes
         bool _autoResize = false;
 
