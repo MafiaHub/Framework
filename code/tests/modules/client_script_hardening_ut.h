@@ -9,6 +9,8 @@
 #pragma once
 
 #include "integrations/client/scripting/builtins/session_setting.h"
+#include "integrations/client/scripting/builtins/web_limits.h"
+#include "integrations/client/ui/nametag_notes.h"
 #include "scripting/builtins/builtins.h"
 #include "scripting/builtins/console.h"
 #include "scripting/builtins/events.h"
@@ -24,6 +26,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -331,5 +334,64 @@ MODULE(client_script_hardening, {
         )JS"),
             true);
         engine.Shutdown();
+    });
+
+    IT("keeps a script's web views inside their stacking band and a sane size", {
+        namespace WebLimits = Framework::Integrations::Client::Scripting::Builtins::WebLimits;
+        EQUALS(WebLimits::ClampZIndex(0), 0);
+        EQUALS(WebLimits::ClampZIndex(-5), -5);
+        EQUALS(WebLimits::ClampZIndex(WebLimits::kMaxZIndex), WebLimits::kMaxZIndex);
+        // Above the band is where the mod puts what a server must not cover.
+        EQUALS(WebLimits::ClampZIndex(WebLimits::kMaxZIndex + 1), WebLimits::kMaxZIndex);
+        EQUALS(WebLimits::ClampZIndex(2147483647), WebLimits::kMaxZIndex);
+        EQUALS(WebLimits::ClampZIndex(-2147483647 - 1), -WebLimits::kMaxZIndex);
+
+        // 0 means "fill the viewport" and stays 0.
+        EQUALS(WebLimits::ClampDimension(0), 0);
+        EQUALS(WebLimits::ClampDimension(1920), 1920);
+        EQUALS(WebLimits::ClampDimension(1000000), WebLimits::kMaxDimension);
+        EQUALS(WebLimits::ClampDimension(-40), 0);
+    });
+
+    IT("bounds what one console call writes to the log", {
+        using Framework::Scripting::Builtins::Console;
+        STREQUALS(Console::ClampMessage("short").c_str(), "short");
+        const std::string exact(Console::kMaxMessageLength, 'a');
+        EQUALS(Console::ClampMessage(exact) == exact, true);
+        // A megabyte per call, a call per tick, is a full disk by the evening.
+        const std::string clamped = Console::ClampMessage(std::string(1024 * 1024, 'a'));
+        EQUALS(clamped.size() < Console::kMaxMessageLength + 64, true);
+        EQUALS(clamped.compare(0, Console::kMaxMessageLength, exact) == 0, true);
+        EQUALS(clamped.ends_with("bytes dropped)"), true);
+    });
+
+    IT("keeps nametag notes bounded in number and in time", {
+        namespace Nametags = Framework::Integrations::Client::UI::Nametags;
+        Nametags::NoteStore store;
+
+        // A duration that is no number, or no finite one, must not reach the clock arithmetic.
+        store.Set(1, "nan", std::numeric_limits<float>::quiet_NaN(), 0);
+        store.Set(2, "inf", std::numeric_limits<float>::infinity(), 0);
+        store.Set(3, "huge", 1e30f, 0);
+        store.Set(4, "negative", -5.0f, 0);
+        store.Expire();
+        EQUALS(store.Find(1) != nullptr && !store.Find(1)->timed, true);
+        EQUALS(store.Find(2) != nullptr && !store.Find(2)->timed, true);
+        EQUALS(store.Find(3) != nullptr && store.Find(3)->timed, true);
+        EQUALS(store.Find(4) != nullptr && !store.Find(4)->timed, true);
+
+        // One note per entity, and no more entities than a world holds.
+        store.ClearAll();
+        for (uint64_t id = 1; id <= Nametags::NoteStore::kMaxNotes + 50; ++id) {
+            store.Set(id, "note", 0.0f, 0);
+        }
+        EQUALS(store.Find(Nametags::NoteStore::kMaxNotes) != nullptr, true);
+        EQUALS(store.Find(Nametags::NoteStore::kMaxNotes + 1) == nullptr, true);
+        // A note that is already there can still be rewritten or cleared.
+        store.Set(1, "rewritten", 0.0f, 7);
+        EQUALS(store.Find(1) != nullptr && store.Find(1)->color == 7u, true);
+        store.Set(2, "", 0.0f, 0);
+        store.Set(Nametags::NoteStore::kMaxNotes + 1, "fits now", 0.0f, 0);
+        EQUALS(store.Find(Nametags::NoteStore::kMaxNotes + 1) != nullptr, true);
     });
 });
