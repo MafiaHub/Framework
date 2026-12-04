@@ -306,8 +306,12 @@ MODULE(server_config, {
 
         const std::string written = (root / "server.json").string();
         EQUALS(Framework::Integrations::Server::WriteConfigFile(written, "{\"package-secret\": \"abc\"}"), true);
-        std::ifstream file(written, std::ios::binary);
-        const std::string onDisk((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::string onDisk;
+        {
+            // Closed before the directory is removed: Windows does not delete an open file.
+            std::ifstream file(written, std::ios::binary);
+            onDisk.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        }
         STREQUALS(onDisk.c_str(), "{\"package-secret\": \"abc\"}");
 
         // Nowhere to write it: the caller must not act as if it were stored.
