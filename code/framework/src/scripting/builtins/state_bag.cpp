@@ -342,7 +342,7 @@ namespace Framework::Scripting::Builtins {
                 }
                 v8::Local<v8::Array> out            = v8::Array::New(isolate, static_cast<int>(keys.size()));
                 for (size_t i = 0; i < keys.size(); ++i) {
-                    out->Set(context, static_cast<uint32_t>(i), v8pp::to_v8(isolate, keys[i])).Check();
+                    out->CreateDataProperty(context, static_cast<uint32_t>(i), v8pp::to_v8(isolate, keys[i])).Check();
                 }
                 info.GetReturnValue().Set(out);
             },
@@ -405,13 +405,21 @@ namespace Framework::Scripting::Builtins {
                 // name, so an empty one would survive every resource stop and keep calling a handler
                 // whose resource is gone. Events.on refuses the same case.
                 std::string resourceName;
+                // A resource that is stopping has already had its subscriptions dropped: one made
+                // now, from a handler its teardown runs, would be left for nothing to remove.
+                bool ownerStopped = false;
                 if (auto *module = CoreModules::GetScriptingModule()) {
                     if (auto *resources = module->GetResourceManager()) {
                         resourceName = resources->ResolveResourceContext(isolate, handler);
+                        ownerStopped = !resourceName.empty() && !resources->AcceptsHandlersFrom(resourceName);
                     }
                 }
                 if (resourceName.empty()) {
                     isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "StateBag.onChange: must be called from within a resource")));
+                    return;
+                }
+                if (ownerStopped) {
+                    isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "StateBag.onChange: resource '" + resourceName + "' is not running")));
                     return;
                 }
 

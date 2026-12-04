@@ -100,7 +100,7 @@ namespace Framework::Integrations::Client {
             if (!payloadStr.empty()) {
                 v8::Local<v8::String> jsonStr;
                 if (!v8::String::NewFromUtf8(isolate, payloadStr.c_str()).ToLocal(&jsonStr)) {
-                    Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to create V8 string from event payload: {}", payloadStr);
+                    Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to create V8 string from event payload ({} bytes)", payloadStr.size());
                     return;
                 }
 
@@ -112,7 +112,7 @@ namespace Framework::Integrations::Client {
                         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to parse event payload JSON: {}", *errorMsg ? *errorMsg : "unknown error");
                     }
                     else {
-                        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to parse event payload JSON: {}", payloadStr);
+                        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to parse event payload JSON ({} bytes)", payloadStr.size());
                     }
                     return;
                 }
@@ -148,9 +148,9 @@ namespace Framework::Integrations::Client {
                 return;
             }
             v8::Local<v8::Object> obj = v8::Object::New(isolate);
-            obj->Set(context, v8::String::NewFromUtf8Literal(isolate, "author"), authorStr).Check();
-            obj->Set(context, v8::String::NewFromUtf8Literal(isolate, "text"), textStr).Check();
-            obj->Set(context, v8::String::NewFromUtf8Literal(isolate, "color"), v8::Uint32::NewFromUnsigned(isolate, msg.color)).Check();
+            obj->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "author"), authorStr).Check();
+            obj->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "text"), textStr).Check();
+            obj->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "color"), v8::Uint32::NewFromUnsigned(isolate, msg.color)).Check();
 
             std::vector<v8::Local<v8::Value>> args {obj};
             Framework::Scripting::Builtins::Events &events = resourceManager->GetEvents();
@@ -337,6 +337,11 @@ namespace Framework::Integrations::Client {
             return false;
         }
         if (_webManager && _webManager->IsAnyViewFocused()) {
+            return false;
+        }
+        // An ImGui field the mod draws (a console, a login) has the keyboard: what is typed there
+        // is not for a script's key binds to see.
+        if (External::ImGUI::Wrapper::WantsTextInput()) {
             return false;
         }
 #ifdef _WIN32
@@ -1020,6 +1025,12 @@ namespace Framework::Integrations::Client {
 
         // Let the system know where our scripts are stored
         SetAssetCachePath(cacheDir);
+
+        // And where this server's pages keep their browser storage: apart from every other
+        // server's, so one cannot read or plant what another's UI stores.
+        if (_webManager) {
+            _webManager->SetScriptViewProfile(std::to_string(_currentState.serverIDHash));
+        }
 
         // Pre-packaging builds left plaintext resource directories here, which discovery would
         // still pick up and run unverified. Only .fwpak containers belong in the cache.

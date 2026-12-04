@@ -15,9 +15,12 @@
 #include "include/cef_client.h"
 
 #include "display_handler.h"
+#include "guard_handler.h"
 #include "life_span_handler.h"
 #include "load_handler.h"
 #include "render_handler.h"
+
+#include <atomic>
 
 namespace Framework::GUI {
     class SDK;
@@ -30,6 +33,10 @@ namespace Framework::GUI::CEF {
         CefRefPtr<LifeSpanHandler> _lifeSpanHandler;
         CefRefPtr<LoadHandler> _loadHandler;
         CefRefPtr<DisplayHandler> _displayHandler;
+        // Answers for a restricted view (SetRestricted); a view of the mod's own keeps CEF's.
+        CefRefPtr<GuardHandler> _guardHandler = new GuardHandler();
+        // Read on CEF's threads.
+        std::atomic<bool> _restricted {false};
         SDK *_sdk = nullptr;
         OnViewEventCallback _onViewEvent;
 
@@ -54,6 +61,36 @@ namespace Framework::GUI::CEF {
 
         CefRefPtr<CefRequestHandler> GetRequestHandler() override {
             return _lifeSpanHandler;
+        }
+
+        CefRefPtr<CefPermissionHandler> GetPermissionHandler() override {
+            return _restricted.load() ? _guardHandler : nullptr;
+        }
+
+        CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override {
+            return _restricted.load() ? _guardHandler : nullptr;
+        }
+
+        CefRefPtr<CefDialogHandler> GetDialogHandler() override {
+            return _restricted.load() ? _guardHandler : nullptr;
+        }
+
+        CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override {
+            return _restricted.load() ? _guardHandler : nullptr;
+        }
+
+        CefRefPtr<CefDownloadHandler> GetDownloadHandler() override {
+            return _restricted.load() ? _guardHandler : nullptr;
+        }
+
+        // For a view whose page a server chose: what the page asks of the browser beyond showing
+        // itself is refused (GuardHandler), and so is every request to the player's own machine
+        // or network (LifeSpanHandler).
+        void SetRestricted(bool restricted) {
+            _restricted.store(restricted);
+            if (_lifeSpanHandler) {
+                _lifeSpanHandler->SetRestricted(restricted);
+            }
         }
 
         bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefProcessId sourceProcess, CefRefPtr<CefProcessMessage> message) override;

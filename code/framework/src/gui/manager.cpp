@@ -12,6 +12,7 @@
 #include <utils/path.h>
 #include <utils/process_shutdown.h>
 #include <utils/profiler.h>
+#include <utils/time.h>
 
 #include "gui/backend/view_d3d11.h"
 #include "gui/backend/view_d3d12.h"
@@ -23,6 +24,8 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -241,6 +244,11 @@ namespace Framework::GUI {
         settings.windowless_rendering_enabled = true;
         settings.multi_threaded_message_loop  = false;
         settings.no_sandbox                   = true;
+        // The process command line is the player's, not ours: left enabled, Chromium reads
+        // --remote-debugging-port from it and serves DevTools for every view, which hands any
+        // local process the pages and scripts a server sent. Switches CEF does need are added
+        // in App::OnBeforeCommandLineProcessing, which still runs.
+        settings.command_line_args_disabled = true;
         // ERROR by default. On a machine running VBS, Chromium also logs a failed
         // Hyper-V CPU counter every 15 seconds (CpuHealthTracker, which no switch
         // or feature disables), but FATAL alone hides a renderer that fails to
@@ -288,6 +296,7 @@ namespace Framework::GUI {
         }
         const std::filesystem::path &cacheRoot = cacheProfile->first;
         _cacheProfileLock                      = cacheProfile->second;
+        _cacheRoot                             = cacheRoot;
         CefString(&settings.root_cache_path)   = cacheRoot.wstring();
         CefString(&settings.cache_path)        = cacheRoot.wstring();
 
@@ -499,12 +508,76 @@ namespace Framework::GUI {
 
     void Manager::ProcessKeyboardEvent(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) const {
         std::scoped_lock lock(_renderMutex);
+        // Shift+Escape is the player's, whatever page has the keyboard (see IsScriptFocusHeld).
+        if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam == VK_ESCAPE && (::GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+            bool released = false;
+            for (auto &view : _views) {
+                if (view->IsGarbageCollected() && view->HasFocus()) {
+                    view->Focus(false);
+                    released = true;
+                }
+            }
+            if (released) {
+                _scriptFocusHeldUntilMs.store(Utils::Time::GetTime() + kScriptFocusHoldMs);
+                Framework::Logging::GetLogger("Web")->info("Shift+Escape: input taken back from script web views");
+                return;
+            }
+        }
+
+        // The keyboard has one reader: the topmost view that is shown and focused. Handed to every
+        // focused view, a transparent one that a server's script keeps focused underneath would
+        // read what the player types into the view above it.
+        GUI::View *target = nullptr;
         for (auto &view : _views) {
-            view->ProcessKeyboardEvent(hWnd, msg, wParam, lParam);
+            if (view->HasFocus() && view->ShouldDisplay() && (!target || view->GetZIndex() >= target->GetZIndex())) {
+                target = view.get();
+            }
+        }
+        if (target) {
+            target->ProcessKeyboardEvent(hWnd, msg, wParam, lParam);
         }
     }
 
     int Manager::CreateView(const std::string &url, int width, int height, int offsetX, int offsetY) {
+        return CreateViewIn(nullptr, url, width, height, offsetX, offsetY);
+    }
+
+    int Manager::CreateScriptView(const std::string &url, int width, int height, int offsetX, int offsetY) {
+        return CreateViewIn(_scriptViewContext, url, width, height, offsetX, offsetY);
+    }
+
+    void Manager::SetScriptViewProfile(const std::string &name) {
+        _scriptViewContext = nullptr;
+        if (!_cefInitialized || name.empty()) {
+            return;
+        }
+        // It becomes a directory name.
+        const bool plain = std::all_of(name.begin(), name.end(), [](unsigned char c) {
+            return std::isalnum(c) != 0 || c == '-' || c == '_';
+        });
+        if (!plain || name.size() > 64) {
+            Framework::Logging::GetLogger("Web")->warn("'{}' cannot name a browser profile; script views share the global one", name);
+            return;
+        }
+
+        // A child of root_cache_path, as CEF requires of a context that persists.
+        CefRequestContextSettings settings;
+        CefString(&settings.cache_path)      = (_cacheRoot / "servers" / name).wstring();
+        CefRefPtr<CefRequestContext> context = CefRequestContext::CreateContext(settings, nullptr);
+        // The global registrations do not reach a context of its own: without the resource
+        // scheme a script view could not load a single fw:// page.
+        if (!context || !context->RegisterSchemeHandlerFactory(Resources::kResourceScheme, "", _resourceRegistry)) {
+            Framework::Logging::GetLogger("Web")->warn("Could not set up browser profile '{}'; script views share the global one", name);
+            return;
+        }
+        for (const auto &[schema, domain] : _domainSchemeHandlers) {
+            context->RegisterSchemeHandlerFactory(schema, domain, _cefApp);
+        }
+        _scriptViewContext = context;
+        Framework::Logging::GetLogger("Web")->debug("Script views use browser profile '{}'", name);
+    }
+
+    int Manager::CreateViewIn(CefRefPtr<CefRequestContext> context, const std::string &url, int width, int height, int offsetX, int offsetY) {
         if (!_cefInitialized) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: CEF is not initialized");
             return -1;
@@ -535,6 +608,7 @@ namespace Framework::GUI {
             return -1;
         }
 
+        view->SetRequestContext(context);
         if (auto result = view->Init(url, width, height, offsetX, offsetY, _gpuAccelerated); !result) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: {}", result.GetError().message);
             return -1;
@@ -633,6 +707,10 @@ namespace Framework::GUI {
         }
     }
 
+    bool Manager::IsScriptFocusHeld() const {
+        return Utils::Time::GetTime() < _scriptFocusHeldUntilMs.load();
+    }
+
     bool Manager::IsAnyViewFocused() const {
         std::scoped_lock lock(_renderMutex);
         for (const auto &view : _views) {
@@ -696,6 +774,10 @@ namespace Framework::GUI {
     void Manager::RegisterSchemeHandlerFactory(const std::string &schema, const std::string &domain, Framework::GUI::CEF::SchemaHandlerFactoryCallback callback) {
         _cefApp->RegisterSchemeHandlerFactory(schema, domain, callback);
         CefRegisterSchemeHandlerFactory(schema, domain, _cefApp);
+        _domainSchemeHandlers.emplace_back(schema, domain);
+        if (_scriptViewContext) {
+            _scriptViewContext->RegisterSchemeHandlerFactory(schema, domain, _cefApp);
+        }
     }
 
     void Manager::RegisterResourceRoot(const std::string &host, std::shared_ptr<Resources::ResourceProvider> provider) {

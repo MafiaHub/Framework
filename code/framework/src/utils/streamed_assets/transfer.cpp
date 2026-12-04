@@ -276,8 +276,11 @@ namespace Framework::Utils::StreamedAssets {
         if (url.contains('?') || url.contains('#')) {
             return false;
         }
-        const auto rest      = url.substr(schemeEnd);
-        const auto authority = rest.substr(0, rest.find('/'));
+        const auto rest = url.substr(schemeEnd);
+        return IsPublicAuthority(rest.substr(0, rest.find('/')), serverHost);
+    }
+
+    bool IsPublicAuthority(std::string_view authority, std::string_view serverHost) {
         if (authority.empty() || authority.contains('@')) {
             return false;
         }
@@ -312,7 +315,7 @@ namespace Framework::Utils::StreamedAssets {
             return false;
         }
         std::string host = Lower(hostText);
-        if (host == Lower(serverHost)) {
+        if (!serverHost.empty() && host == Lower(serverHost)) {
             return true;
         }
         // Everything below accepts only what it can read: a form it does not know is refused, since

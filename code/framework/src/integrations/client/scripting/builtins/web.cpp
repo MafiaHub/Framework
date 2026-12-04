@@ -8,9 +8,12 @@
 
 #include "web.h"
 
+#include "web_limits.h"
+
 #include <core_modules.h>
 
 #include <gui/manager.h>
+#include <gui/resources/resource_path.h>
 #include <gui/view.h>
 
 #include <scripting/builtins/events.h>
@@ -193,7 +196,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         v8::Local<v8::Object> BuildViewEventPayload(v8::Isolate *isolate, v8::Local<v8::Context> context, int viewId, const Framework::GUI::ViewEventData &data) {
             v8::Local<v8::Object> payload = v8::Object::New(isolate);
             const auto set                = [&](const char *key, v8::Local<v8::Value> value) {
-                payload->Set(context, v8pp::to_v8(isolate, key), value).Check();
+                payload->CreateDataProperty(context, v8pp::to_v8(isolate, key), value).Check();
             };
             const auto setString = [&](const char *key, const std::string &value) {
                 set(key, v8pp::to_v8(isolate, value));
@@ -437,21 +440,38 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         const std::string url = v8pp::from_v8<std::string>(isolate, args[0]);
+        // A server chooses this string: only content, and never the player's own machine.
+        if (!Framework::GUI::Resources::IsScriptViewUrlAllowed(url)) {
+            ThrowError(isolate, "Web.createView: only fw:// and public https:// URLs can be loaded");
+            return;
+        }
 
         int width = 0, height = 0, x = 0, y = 0, zIndex = 0;
         bool visible = true, focus = false;
         if (args.Length() >= 2 && args[1]->IsObject()) {
             v8::Local<v8::Object> options = args[1].As<v8::Object>();
-            width                         = GetIntOption(isolate, context, options, "width", 0);
-            height                        = GetIntOption(isolate, context, options, "height", 0);
+            width                         = WebLimits::ClampDimension(GetIntOption(isolate, context, options, "width", 0));
+            height                        = WebLimits::ClampDimension(GetIntOption(isolate, context, options, "height", 0));
             x                             = GetIntOption(isolate, context, options, "x", 0);
             y                             = GetIntOption(isolate, context, options, "y", 0);
-            zIndex                        = GetIntOption(isolate, context, options, "zIndex", 0);
+            zIndex                        = WebLimits::ClampZIndex(GetIntOption(isolate, context, options, "zIndex", 0));
             visible                       = GetBoolOption(isolate, context, options, "visible", true);
             focus                         = GetBoolOption(isolate, context, options, "focus", false);
         }
 
-        const int id = gui->CreateView(url, width, height, x, y);
+        {
+            // Each view is a browser and a texture: one resource does not get to pile them up.
+            std::scoped_lock lock(_mutex);
+            const auto owned = std::count_if(_viewOwners.begin(), _viewOwners.end(), [&owner](const auto &entry) {
+                return entry.second == owner;
+            });
+            if (static_cast<std::size_t>(owned) >= WebLimits::kMaxViewsPerResource) {
+                ThrowError(isolate, "Web.createView: this resource already has the most views it may have");
+                return;
+            }
+        }
+
+        const int id = gui->CreateScriptView(url, width, height, x, y);
         if (id < 0) {
             ThrowError(isolate, "Web.createView: failed to create web view");
             return;
@@ -464,12 +484,14 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         if (auto *view = gui->GetView(id)) {
             view->SetGarbageCollected(true);
+            view->SetRestricted(true);
             // before LockToOrigin, so its originChange is queued too
             AttachViewEvents(view, id);
             view->LockToOrigin(url);
             view->SetZIndex(zIndex);
             view->Display(visible);
-            if (focus) {
+            // Not while the player has just taken input back with Shift+Escape.
+            if (focus && !gui->IsScriptFocusHeld()) {
                 view->Focus(true);
             }
         }
@@ -547,6 +569,14 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             args.GetReturnValue().Set(false);
             return;
         }
+        // The player took input back with Shift+Escape: a script does not take it again at once.
+        if (focused) {
+            auto *gui = CoreModules::GetWebManager();
+            if (gui && gui->IsScriptFocusHeld()) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+        }
         view->Focus(focused);
         args.GetReturnValue().Set(true);
     }
@@ -611,6 +641,11 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         const int id          = args[0]->Int32Value(isolate->GetCurrentContext()).FromMaybe(-1);
         const std::string url = v8pp::from_v8<std::string>(isolate, args[1]);
+        // As for createView. javascript: in particular would run in the page already shown.
+        if (!Framework::GUI::Resources::IsScriptViewUrlAllowed(url)) {
+            ThrowError(isolate, "Web.loadURL: only fw:// and public https:// URLs can be loaded");
+            return;
+        }
 
         auto *view = GetCallerView(isolate, id);
         if (!view) {
@@ -632,8 +667,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         const int id     = args[0]->Int32Value(context).FromMaybe(-1);
-        const int width  = args[1]->Int32Value(context).FromMaybe(0);
-        const int height = args[2]->Int32Value(context).FromMaybe(0);
+        const int width  = WebLimits::ClampDimension(args[1]->Int32Value(context).FromMaybe(0));
+        const int height = WebLimits::ClampDimension(args[2]->Int32Value(context).FromMaybe(0));
 
         auto *view = GetCallerView(isolate, id);
         if (!view || width <= 0 || height <= 0) {
@@ -838,8 +873,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         v8::Local<v8::Object> result = v8::Object::New(isolate);
-        result->Set(context, v8pp::to_v8(isolate, "width"), v8pp::to_v8(isolate, width)).Check();
-        result->Set(context, v8pp::to_v8(isolate, "height"), v8pp::to_v8(isolate, height)).Check();
+        result->CreateDataProperty(context, v8pp::to_v8(isolate, "width"), v8pp::to_v8(isolate, width)).Check();
+        result->CreateDataProperty(context, v8pp::to_v8(isolate, "height"), v8pp::to_v8(isolate, height)).Check();
         args.GetReturnValue().Set(result);
     }
 

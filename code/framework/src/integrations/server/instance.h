@@ -222,6 +222,17 @@ namespace Framework::Integrations::Server {
     // the command line. Each layer only touches the keys it actually carries.
     // The resource package key: stable for the same mod slug and secret, so it needs no storage.
     Framework::Utils::Crypto::Key DerivePackageKey(const InstanceOptions &opts);
+    // Gives a config document that is about to be written for the first time a random
+    // package-secret, unless it already carries one or a server token. False when it was left as is.
+    bool SeedPackageSecret(nlohmann::json &document);
+    // Whether serving |serveDir| over HTTP would hand out part of one of |privatePaths|: one that is
+    // the directory itself, lies inside it or contains it. |outExposed| is the first such path.
+    bool ServeDirectoryExposes(const std::string &serveDir, const std::vector<std::string> &privatePaths, std::string &outExposed);
+    // What the static HTTP route must never reach: the resources where each reader of a relative
+    // resourcesPath looks for them, the staged packages and the config file.
+    std::vector<std::string> PrivateServerPaths(const InstanceOptions &opts);
+    // Writes |contents| to |path|. True only once the file holds exactly that.
+    bool WriteConfigFile(const std::string &path, const std::string &contents);
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);

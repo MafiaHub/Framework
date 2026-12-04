@@ -437,7 +437,7 @@ MODULE(resource_package, {
         writeFile(root / "dist" / "client.js", "client bytes");
         writeFile(root / "dist" / "server.js", "SECRET server bytes");
         writeFile(root / "dist" / "server.js.map", "server map");
-        writeFile(root / "dist" / "shared.js", "shared bytes");
+        writeFile(root / "dist" / "style.css", "style bytes");
 
         nlohmann::json manifestJson = {
             {"name", "demo"},
@@ -464,11 +464,237 @@ MODULE(resource_package, {
 
         EQUALS(vfs.Contains("/resources/ut_fallback/dist/client.js"), true);
         EQUALS(vfs.Contains("/resources/ut_fallback/package.json"), true);
-        EQUALS(vfs.Contains("/resources/ut_fallback/dist/shared.js"), true);
+        EQUALS(vfs.Contains("/resources/ut_fallback/dist/style.css"), true);
         EQUALS(vfs.Contains("/resources/ut_fallback/dist/server.js"), false);
         EQUALS(vfs.Contains("/resources/ut_fallback/dist/server.js.map"), false);
 
         vfs.Unmount("ut_fallback.zip");
+        std::filesystem::remove_all(root);
+    });
+
+    IT("recognises a server script however the manifest spells its path", {
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_spelling";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "server.js.map", "SECRET server map");
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        const auto packageWith = [&](nlohmann::json mafiahub, Framework::Scripting::PackagedResource &out) {
+            nlohmann::json manifestJson = {{"name", "demo"}, {"version", "1.0.0"}, {"mafiahub", std::move(mafiahub)}};
+            Framework::Scripting::PackageManifest manifest;
+            if (!manifest.ParseJson(manifestJson)) {
+                return false;
+            }
+            std::string error;
+            return Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, out, error);
+        };
+
+        // Under a glob.
+        Framework::Scripting::PackagedResource globbed;
+        EQUALS(packageWith({{"clientScripts", nlohmann::json::array({"./dist/client.js"})},
+                            {"serverScripts", nlohmann::json::array({"./dist/server.js"})},
+                            {"files", nlohmann::json::array({"dist/**"})}},
+                   globbed),
+            true);
+        // package.json and the client script, once.
+        UEQUALS(globbed.fileCount, 2u);
+        EQUALS(!globbed.blob.contains("SECRET"), true);
+
+        // Under the scan.
+        Framework::Scripting::PackagedResource scanned;
+        EQUALS(packageWith({{"client", "dist/client.js"}, {"server", "dist/../dist/server.js"}}, scanned), true);
+        UEQUALS(scanned.fileCount, 2u);
+        EQUALS(!scanned.blob.contains("SECRET"), true);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("keeps source maps and sources out of what a files wildcard ships", {
+        // What a bundler leaves beside its output rebuilds the original source.
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_glob_maps";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "client.js.map", "SECRET client map");
+        writeFile(root / "dist" / "ui" / "style.css", "body{}");
+        writeFile(root / "dist" / "ui" / "style.css.map", "SECRET style map");
+        writeFile(root / "dist" / "client.ts", "SECRET typescript");
+        writeFile(root / "dist" / "ui" / "App.tsx", "SECRET component");
+        writeFile(root / "dist" / "tsconfig.tsbuildinfo", "SECRET build info");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub", {{"clientScripts", nlohmann::json::array({"dist/client.js"})}, {"files", nlohmann::json::array({"dist/**"})}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+        // package.json, dist/client.js, dist/ui/style.css
+        UEQUALS(packaged.fileCount, 3u);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("ships a source map the manifest names exactly, but never the server's", {
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_named_map";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "client.js.map", "client map");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "server.js.map", "SECRET server map");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub",
+             {{"clientScripts", nlohmann::json::array({"dist/client.js"})},
+              {"serverScripts", nlohmann::json::array({"dist/server.js"})},
+              // The wildcard comes first: the exact name after it still counts.
+              {"files", nlohmann::json::array({"dist/**", "dist/client.js.map", "dist/server.js.map"})}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+
+        std::string zip;
+        EQUALS(Framework::Utils::Package::Open(packaged.blob, &key, zip, error), true);
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.MountMemory(std::move(zip), "ut_named_map.zip", "/resources/ut_named_map", error), true);
+        EQUALS(vfs.Contains("/resources/ut_named_map/dist/client.js.map"), true);
+        EQUALS(vfs.Contains("/resources/ut_named_map/dist/server.js.map"), false);
+        EQUALS(vfs.Contains("/resources/ut_named_map/dist/server.js"), false);
+
+        vfs.Unmount("ut_named_map.zip");
+        std::filesystem::remove_all(root);
+    });
+
+    IT("strips a source map embedded in a shipped script or stylesheet", {
+        // An inline map carries the original sources and no file name gives it away.
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_inline_map";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "client.js", "run();\n//# sourceMappingURL=data:application/json;base64,U0VDUkVU\n");
+        writeFile(root / "legacy.js", "old();\n  //@ sourceMappingURL=data:application/json;base64,U0VDUkVU");
+        writeFile(root / "ui" / "style.css", "body{}\n/*# sourceMappingURL=data:application/json;base64,U0VDUkVU */\n");
+        // A reference to a map file gives nothing away, and a marker inside code is code.
+        writeFile(root / "ui" / "kept.js", "const marker = \"//# sourceMappingURL=data:x\";\n//# sourceMappingURL=kept.js.map\n");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub", {{"clientScripts", nlohmann::json::array({"client.js", "legacy.js"})}, {"files", nlohmann::json::array({"ui/**"})}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+
+        std::string zip;
+        EQUALS(Framework::Utils::Package::Open(packaged.blob, &key, zip, error), true);
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.MountMemory(std::move(zip), "ut_inline_map.zip", "/resources/ut_inline_map", error), true);
+
+        std::string contents;
+        EQUALS(vfs.Read("/resources/ut_inline_map/client.js", contents), true);
+        STREQUALS(contents.c_str(), "run();\n");
+        EQUALS(vfs.Read("/resources/ut_inline_map/legacy.js", contents), true);
+        STREQUALS(contents.c_str(), "old();\n");
+        EQUALS(vfs.Read("/resources/ut_inline_map/ui/style.css", contents), true);
+        STREQUALS(contents.c_str(), "body{}\n");
+        EQUALS(vfs.Read("/resources/ut_inline_map/ui/kept.js", contents), true);
+        STREQUALS(contents.c_str(), "const marker = \"//# sourceMappingURL=data:x\";\n//# sourceMappingURL=kept.js.map\n");
+
+        vfs.Unmount("ut_inline_map.zip");
+        std::filesystem::remove_all(root);
+    });
+
+    IT("refuses to scan undeclared code out of a directory a server script lives in", {
+        // Without mafiahub.files the scan cannot tell a server bundle's chunk from a client one.
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_fallback_ambiguous";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "lib" / "economy.js", "SECRET server chunk");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub", {{"server", "dist/server.js"}, {"client", "dist/client.js"}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), false);
+        // Names the file and the way out.
+        EQUALS(error.contains("dist/lib/economy.js"), true);
+        EQUALS(error.contains("mafiahub.files"), true);
+        EQUALS(packaged.blob.empty(), true);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("scans undeclared code when no server script shares the directory", {
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_fallback_split";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "client" / "main.js", "client bytes");
+        writeFile(root / "client" / "chunk.js", "chunk bytes");
+        writeFile(root / "server" / "main.js", "SECRET server bytes");
+        writeFile(root / "server" / "economy.js", "SECRET server chunk");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub", {{"server", "server/main.js"}, {"client", "client/main.js"}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+        // package.json, client/main.js, client/chunk.js
+        UEQUALS(packaged.fileCount, 3u);
+        EQUALS(!packaged.blob.contains("SECRET"), true);
+
         std::filesystem::remove_all(root);
     });
 
@@ -500,6 +726,45 @@ MODULE(resource_package, {
         // package.json, dist/client.js, ui/index.html -- and nothing else.
         UEQUALS(packaged.fileCount, 3u);
         EQUALS(!packaged.blob.contains("SECRET"), true);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("never ships a server script that a files glob matches", {
+        // The glob an author writes for a bundler's output directory covers the server bundle too.
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_glob_server";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "chunk.js", "chunk bytes");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "server.js.map", "SECRET server map");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub",
+             {{"clientScripts", nlohmann::json::array({"dist/client.js"})},
+              {"serverScripts", nlohmann::json::array({"dist/server.js"})},
+              {"files", nlohmann::json::array({"dist/**"})}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+
+        // package.json, dist/client.js, dist/chunk.js -- the glob still ships what is not the server's.
+        UEQUALS(packaged.fileCount, 3u);
+
+        std::string zip;
+        EQUALS(Framework::Utils::Package::Open(packaged.blob, &key, zip, error), true);
+        EQUALS(!zip.contains("server.js"), true);
 
         std::filesystem::remove_all(root);
     });

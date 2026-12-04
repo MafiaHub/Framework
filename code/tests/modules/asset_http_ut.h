@@ -364,6 +364,33 @@ namespace AssetHttpTest {
 } // namespace AssetHttpTest
 
 MODULE(asset_http, {
+    IT("fetches a file only onto a volume that keeps its reserve afterwards", {
+        using Framework::Integrations::Client::AssetDownloader;
+        const auto dir = std::filesystem::temp_directory_path() / "fw_ut_room";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+
+        AssetDownloader::Job job;
+        job.fileName = "big.pak";
+        job.path     = (dir / "big.pak").string();
+        job.sha256   = std::string(64, 'a');
+        job.size     = 10ull * 1024 * 1024;
+
+        EQUALS(AssetDownloader::HasRoomFor(job, job.size + AssetDownloader::kDiskReserve), true);
+        EQUALS(AssetDownloader::HasRoomFor(job, job.size + AssetDownloader::kDiskReserve - 1), false);
+        EQUALS(AssetDownloader::HasRoomFor(job, 0), false);
+
+        // What a partial already holds is not asked of the volume again.
+        {
+            std::ofstream partial(AssetDownloader::PartialPath(job), std::ios::binary | std::ios::trunc);
+            partial << std::string(4ull * 1024 * 1024, 'x');
+        }
+        EQUALS(AssetDownloader::HasRoomFor(job, 6ull * 1024 * 1024 + AssetDownloader::kDiskReserve), true);
+        EQUALS(AssetDownloader::HasRoomFor(job, 6ull * 1024 * 1024 + AssetDownloader::kDiskReserve - 1), false);
+
+        std::filesystem::remove_all(dir);
+    });
+
     IT("downloads published files into the cache and counts their bytes", {
         AssetHttpTest::Fixture fixture;
         NEQUALS(fixture.port, 0);

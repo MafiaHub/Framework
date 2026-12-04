@@ -13,6 +13,12 @@
 #include <cxxopts.hpp>
 #include <nlohmann/json.hpp>
 
+#include "utils/path.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -199,6 +205,119 @@ MODULE(server_config, {
         both.packageSecret = "secret";
         EQUALS(Framework::Integrations::Server::DerivePackageKey(both) != Framework::Integrations::Server::DerivePackageKey(withToken), true);
         EQUALS(Framework::Integrations::Server::DerivePackageKey(withToken) != Framework::Integrations::Server::DerivePackageKey(compiledDefaults()), true);
+    });
+
+    IT("gives a first-run config a random package secret", {
+        nlohmann::json first = {{"server-token", ""}, {"package-secret", ""}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(first), true);
+        const std::string secret = first["package-secret"].get<std::string>();
+        UEQUALS(secret.size(), Framework::Utils::Crypto::kKeySize * 2);
+
+        // Not derivable: another server's first run gets another one.
+        nlohmann::json second = {{"server-token", ""}, {"package-secret", ""}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(second), true);
+        EQUALS(second["package-secret"].get<std::string>() != secret, true);
+
+        // And it is what the key comes from once the document is applied.
+        auto seeded = compiledDefaults();
+        Framework::Integrations::Server::ApplyConfigDocument(first, seeded);
+        EQUALS(Framework::Integrations::Server::DerivePackageKey(seeded) != Framework::Integrations::Server::DerivePackageKey(compiledDefaults()), true);
+    });
+
+    IT("leaves a config that already has a secret or a server token alone", {
+        nlohmann::json withSecret = {{"server-token", ""}, {"package-secret", "mine"}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(withSecret), false);
+        STREQUALS(withSecret["package-secret"].get<std::string>().c_str(), "mine");
+
+        // The token already makes the key unguessable, and a mod may compile one in.
+        nlohmann::json withToken = {{"server-token", "token"}, {"package-secret", ""}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(withToken), false);
+        STREQUALS(withToken["package-secret"].get<std::string>().c_str(), "");
+    });
+
+    IT("sees a served directory that holds the resources, the staged packages or the config", {
+        const auto root = std::filesystem::temp_directory_path() / "fw_ut_serve_dir";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "resources" / "demo" / "ui");
+        std::filesystem::create_directories(root / ".packages");
+        std::filesystem::create_directories(root / "web");
+        std::filesystem::create_directories(root / "res");
+        const std::vector<std::string> privatePaths = {(root / "resources").string(), (root / ".packages").string(), (root / "server.json").string()};
+
+        using Framework::Integrations::Server::ServeDirectoryExposes;
+        std::string exposed;
+        // The server's own directory: everything is under it.
+        EQUALS(ServeDirectoryExposes(root.string(), privatePaths, exposed), true);
+        STREQUALS(exposed.c_str(), privatePaths[0].c_str());
+        // A private directory itself, however it is spelled.
+        EQUALS(ServeDirectoryExposes((root / "resources").string(), privatePaths, exposed), true);
+        EQUALS(ServeDirectoryExposes((root / "web" / ".." / ".packages").string(), privatePaths, exposed), true);
+        STREQUALS(exposed.c_str(), privatePaths[1].c_str());
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("lets a directory beside the private ones be served, not one inside them", {
+        const auto root = std::filesystem::temp_directory_path() / "fw_ut_serve_dir_ok";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "resources" / "demo" / "ui");
+        std::filesystem::create_directories(root / "web");
+        std::filesystem::create_directories(root / "res");
+        const std::vector<std::string> privatePaths = {(root / "resources").string(), (root / ".packages").string(), (root / "server.json").string()};
+
+        using Framework::Integrations::Server::ServeDirectoryExposes;
+        std::string exposed;
+        EQUALS(ServeDirectoryExposes("", privatePaths, exposed), false);
+        EQUALS(ServeDirectoryExposes((root / "web").string(), privatePaths, exposed), false);
+        // A name that is only a prefix of a private one.
+        EQUALS(ServeDirectoryExposes((root / "res").string(), privatePaths, exposed), false);
+        EQUALS(exposed.empty(), true);
+
+        // A resource's own folder is where its server scripts are; nothing tells which of its
+        // subfolders hold none.
+        EQUALS(ServeDirectoryExposes((root / "resources" / "demo").string(), privatePaths, exposed), true);
+        STREQUALS(exposed.c_str(), privatePaths[0].c_str());
+        EQUALS(ServeDirectoryExposes((root / "resources" / "demo" / "ui").string(), privatePaths, exposed), true);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("counts the resources as private wherever a relative path may be read from", {
+        auto opts          = compiledDefaults();
+        opts.resourcesPath = "resources";
+        opts.modConfigFile = "server.json";
+        const auto paths   = Framework::Integrations::Server::PrivateServerPaths(opts);
+        const auto has     = [&paths](const std::string &path) {
+            return std::find(paths.begin(), paths.end(), path) != paths.end();
+        };
+        // As the resource manager reads it: against the working directory.
+        EQUALS(has("resources"), true);
+        // As the package staging reads it: against the executable, with the packages beside it.
+        const std::filesystem::path besideExecutable = Framework::Utils::PathFromUtf8(Framework::Utils::GetAbsolutePathA("resources"));
+        EQUALS(has(Framework::Utils::PathToUtf8(besideExecutable)), true);
+        EQUALS(has(Framework::Utils::PathToUtf8(besideExecutable.parent_path() / ".packages")), true);
+        EQUALS(has("server.json"), true);
+    });
+
+    IT("says whether a config file really reached the disk", {
+        const auto root = std::filesystem::temp_directory_path() / "fw_ut_config_write";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+
+        const std::string written = (root / "server.json").string();
+        EQUALS(Framework::Integrations::Server::WriteConfigFile(written, "{\"package-secret\": \"abc\"}"), true);
+        std::string onDisk;
+        {
+            // Closed before the directory is removed: Windows does not delete an open file.
+            std::ifstream file(written, std::ios::binary);
+            onDisk.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        }
+        STREQUALS(onDisk.c_str(), "{\"package-secret\": \"abc\"}");
+
+        // Nowhere to write it: the caller must not act as if it were stored.
+        EQUALS(Framework::Integrations::Server::WriteConfigFile((root / "missing" / "server.json").string(), "{}"), false);
+
+        std::filesystem::remove_all(root);
     });
 
     IT("warns of a packet handler past 10 ms unless the document says otherwise", {

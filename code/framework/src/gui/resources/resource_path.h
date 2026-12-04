@@ -20,4 +20,18 @@ namespace Framework::GUI::Resources {
     // before any provider maps it onto a filesystem. Free of CEF so the tests
     // can drive it directly.
     bool NormalizeResourcePath(const std::string &urlPath, std::string &normalized);
+
+    // Whether a view a server's script creates may be pointed at |url|: the framework's own
+    // scheme, or https on a host that is not the player's machine or network. Everything else is
+    // refused: javascript: runs in the page already shown, file: reads the disk or a share, and
+    // the browser's internal pages are not content. Judged on the text as given, so anything a
+    // browser would first clean up (leading space, a tab inside the scheme) is refused too.
+    bool IsScriptViewUrlAllowed(const std::string &url);
+
+    // Whether a page in such a view may request |url|: an image, a script, a frame, a fetch, a
+    // socket. Wider than what the view itself may be pointed at (plain http and WebSockets are
+    // content too), but a host must still be public: a page a server chose does not get to talk
+    // to services on the player's machine or network. data:, blob: and about: name no host and
+    // pass; file: and the browser's internal schemes do not.
+    bool IsScriptViewRequestAllowed(const std::string &url);
 } // namespace Framework::GUI::Resources

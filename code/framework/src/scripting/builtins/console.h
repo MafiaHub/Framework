@@ -39,6 +39,11 @@ namespace Framework::Scripting::Builtins {
          */
         static void Register(v8::Isolate *isolate, v8::Local<v8::Context> context, ResourceManager *resourceManager);
 
+        // The most one call writes to the log. What a script prints is the server's to choose, and
+        // the log is a file on the player's disk.
+        static constexpr size_t kMaxMessageLength = 8192;
+        static std::string ClampMessage(std::string message);
+
         // Helper to format arguments as a string (public for testing)
         static std::string FormatArgs(v8::Isolate *isolate, const v8::FunctionCallbackInfo<v8::Value> &args);
 

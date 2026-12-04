@@ -300,6 +300,14 @@ namespace Framework::Integrations::Client {
         transfer->done.store(true);
     }
 
+    bool AssetDownloader::HasRoomFor(const Job &job, uint64_t availableBytes) {
+        std::error_code code;
+        const auto held        = std::filesystem::file_size(Utils::PathFromUtf8(PartialPath(job)), code);
+        const uint64_t present = code ? 0 : std::min<uint64_t>(held, job.size);
+        const uint64_t needed  = job.size - present;
+        return availableBytes >= needed && availableBytes - needed >= kDiskReserve;
+    }
+
     std::string AssetDownloader::PartialPath(const Job &job) {
         return job.path + "." + job.sha256.substr(0, 16) + ".part";
     }
@@ -359,6 +367,16 @@ namespace Framework::Integrations::Client {
         const uint32_t cutsBefore   = transfer.cuts.load(std::memory_order_relaxed);
         const uint64_t reusedBefore = transfer.reused.load(std::memory_order_relaxed);
         RetryState retries;
+        {
+            // Before anything is reserved: a chunked transfer takes the file's whole announced size
+            // at once, and the announcement is the server's.
+            std::error_code code;
+            const auto space = std::filesystem::space(Utils::PathFromUtf8(job.path).parent_path(), code);
+            if (!code && !HasRoomFor(job, space.available)) {
+                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Not downloading '{}' ({:.1f} MiB): the disk has {:.1f} MiB free and {:.0f} MiB are kept in reserve", job.fileName, MiB(job.size), MiB(space.available), MiB(kDiskReserve));
+                return false;
+            }
+        }
         std::vector<Chunk> chunks = FetchChunkList(transfer, source, job);
         for (;;) {
             const uint64_t before = transfer.bytes.load(std::memory_order_relaxed);

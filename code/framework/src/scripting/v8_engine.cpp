@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <fmt/format.h>
 
 using namespace Framework::Scripting::V8EngineCallbacks;
 
@@ -25,6 +26,23 @@ namespace Framework::Scripting {
 
     std::unique_ptr<v8::Platform> V8Engine::_platform = nullptr;
     bool V8Engine::_platformInitialized               = false;
+
+    namespace {
+        // The isolate's embedder slot that holds its engine, for the callbacks V8 gives only the
+        // isolate. Slot 3 is v8pp's (vendors/v8pp/CMakeLists.txt); the others are Node's on an
+        // isolate Node owns, which this one is not.
+        constexpr uint32_t kEngineSlot = 0;
+
+        int64_t SteadyNowMs() {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        constexpr size_t kMiB = 1024 * 1024;
+        // Room a script that reached the heap bound is given to unwind in, and how often at most.
+        constexpr size_t kHeapUnwindRoom  = 16 * kMiB;
+        constexpr size_t kHeapUnwindLimit = 128 * kMiB;
+        constexpr auto kWatchdogPeriod    = std::chrono::milliseconds(20);
+    } // namespace
 
     V8Engine::V8Engine(const V8EngineOptions &options): _options(options) {}
 
@@ -57,6 +75,10 @@ namespace Framework::Scripting {
 
     void V8Engine::SetModuleRootPath(const std::string &path) {
         _options.moduleRootPath = path;
+    }
+
+    std::string V8Engine::GetDefaultRequireDirectory() const {
+        return _options.moduleRootPath.empty() ? std::filesystem::current_path().string() : _options.moduleRootPath;
     }
 
     void V8Engine::ClearModuleCache() {
@@ -182,6 +204,9 @@ namespace Framework::Scripting {
             return;
         }
 
+        // It holds the isolate.
+        StopWatchdog();
+
         {
             v8::Locker locker(_isolate);
             v8::Isolate::Scope isolateScope(_isolate);
@@ -224,6 +249,11 @@ namespace Framework::Scripting {
         }
 
         // Use V8's default platform (NOT Node.js MultiIsolatePlatform)
+        // Flags are the process's and are fixed by Initialize.
+        if (_options.jitless) {
+            v8::V8::SetFlagsFromString("--jitless");
+        }
+
         _platform = v8::platform::NewDefaultPlatform();
         v8::V8::InitializePlatform(_platform.get());
         v8::V8::Initialize();
@@ -235,7 +265,10 @@ namespace Framework::Scripting {
     bool V8Engine::CreateIsolateAndContext() {
         // Create isolate with default allocator
         _createParams.array_buffer_allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
-        _isolate                             = v8::Isolate::New(_createParams);
+        if (_options.maxHeapSizeMb > 0) {
+            _createParams.constraints.ConfigureDefaultsFromHeapSize(0, _options.maxHeapSizeMb * kMiB);
+        }
+        _isolate = v8::Isolate::New(_createParams);
 
         if (!_isolate) {
             _lastError = "Failed to create V8 isolate";
@@ -246,6 +279,19 @@ namespace Framework::Scripting {
 
         // Install promise rejection callback
         _isolate->SetPromiseRejectCallback(PromiseRejectCallback);
+
+        _isolate->SetData(kEngineSlot, this);
+        _isolate->AddBeforeCallEnteredCallback(OnBeforeCallEntered);
+        _isolate->AddCallCompletedCallback(OnCallCompleted);
+        // A script at the bound is stopped where V8 would otherwise end the process, and the bound
+        // comes back once its garbage is collected.
+        _isolate->AddNearHeapLimitCallback(OnNearHeapLimit, this);
+        _isolate->AutomaticallyRestoreInitialHeapLimit();
+        // No compiler for WebAssembly either, whether or not the interpreter-only mode is on.
+        _isolate->SetAllowWasmCodeGenerationCallback([](v8::Local<v8::Context>, v8::Local<v8::String>) {
+            return false;
+        });
+        StartWatchdog();
 
         v8::Locker locker(_isolate);
         v8::Isolate::Scope isolateScope(_isolate);
@@ -260,6 +306,7 @@ namespace Framework::Scripting {
         v8::Local<v8::Context> context = v8::Context::New(_isolate);
         if (context.IsEmpty()) {
             _lastError = "Failed to create V8 context";
+            StopWatchdog();
             _isolate->Dispose();
             _isolate = nullptr;
             _promiseOwnerKey      = {};
@@ -289,6 +336,9 @@ namespace Framework::Scripting {
         (void)engineContext->Global()->SetPrivate(engineContext, engineKey, v8::External::New(_isolate, this)).FromMaybe(false);
         v8::Local<v8::Context> context = _context.Get(_isolate);
         v8::Local<v8::Object> global   = context->Global();
+
+        // Nothing to compile it with (see SetAllowWasmCodeGenerationCallback), so not offered.
+        (void)global->Delete(context, v8::String::NewFromUtf8Literal(_isolate, "WebAssembly")).FromMaybe(false);
 
         InstallTimerFunctions();
         InstallRequireFunction();
@@ -330,10 +380,9 @@ namespace Framework::Scripting {
         v8::Local<v8::Context> context = _context.Get(_isolate);
         v8::Local<v8::Object> global   = context->Global();
 
-        // Default require uses cwd as the reference directory
-        const std::string cwd                       = std::filesystem::current_path().string();
-        v8::Local<v8::String> requireDir            = v8::String::NewFromUtf8(_isolate, cwd.c_str(), v8::NewStringType::kNormal, static_cast<int>(cwd.size())).ToLocalChecked();
-        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, RequireCallback, requireDir);
+        // No directory of its own: the global require resolves from wherever modules are allowed to
+        // come from when it is called (GetDefaultRequireDirectory), which may be set after Init.
+        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, RequireCallback, v8::String::Empty(_isolate));
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "require"), requireTmpl->GetFunction(context).ToLocalChecked()).Check();
     }
 
@@ -470,6 +519,13 @@ namespace Framework::Scripting {
             if (vfs.Contains(candidate + "/index.js")) {
                 return candidate + "/index.js";
             }
+            return "";
+        }
+
+        // The module root is the mounted packages: nothing on the real disk is a module, whatever
+        // directory or absolute path the script came up with. Without this, "/resources" below
+        // would be read as a directory of the current drive.
+        if (Utils::Vfs::IsVirtualPath(_options.moduleRootPath)) {
             return "";
         }
 
@@ -740,11 +796,144 @@ namespace Framework::Scripting {
         v8::HandleScope handleScope(_isolate);
         v8::Context::Scope contextScope(GetContext());
 
-        _isolate->PerformMicrotaskCheckpoint();
+        // The microtasks run here are not a call V8 announces, so the budget is marked by hand.
+        const auto runMicrotasks = [this]() {
+            ArmBudget();
+            _isolate->PerformMicrotaskCheckpoint();
+            DisarmBudget();
+        };
+
+        runMicrotasks();
         DispatchRuntimeErrors();
         ProcessTimers();
-        _isolate->PerformMicrotaskCheckpoint();
+        runMicrotasks();
         DispatchRuntimeErrors();
+    }
+
+    V8Engine *V8Engine::FromIsolate(v8::Isolate *isolate) {
+        return static_cast<V8Engine *>(isolate->GetData(kEngineSlot));
+    }
+
+    void V8Engine::OnBeforeCallEntered(v8::Isolate *isolate) {
+        if (V8Engine *engine = FromIsolate(isolate)) {
+            engine->ArmBudget();
+        }
+    }
+
+    void V8Engine::OnCallCompleted(v8::Isolate *isolate) {
+        if (V8Engine *engine = FromIsolate(isolate)) {
+            engine->DisarmBudget();
+        }
+    }
+
+    void V8Engine::ArmBudget() {
+        // The outermost entry sets the clock; calls nested in it run on its time.
+        if (_enteredAtMs.load(std::memory_order_relaxed) == 0) {
+            _entrySequence.fetch_add(1, std::memory_order_relaxed);
+            _enteredAtMs.store(std::max<int64_t>(SteadyNowMs(), 1), std::memory_order_release);
+        }
+    }
+
+    void V8Engine::DisarmBudget() {
+        _enteredAtMs.store(0, std::memory_order_release);
+        if (!_stopping) {
+            return;
+        }
+
+        // Unwound: script may run again, and whoever caused the stop is reported.
+        _stopping = false;
+        _isolate->CancelTerminateExecution();
+        _stopRequested.store(false, std::memory_order_release);
+
+        const std::string message = _stoppingCause == StopCause::Heap ? fmt::format("Script was stopped: it reached the {} MiB heap bound", _options.maxHeapSizeMb) : fmt::format("Script was stopped: it ran for more than {} ms without returning", _options.scriptTimeBudgetMs);
+        if (_stoppingOwner.empty()) {
+            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("{}", message);
+        }
+        else {
+            _runtimeErrors.push_back({_stoppingOwner, message, {}, GetResourceGeneration(_stoppingOwner)});
+        }
+        _stoppingOwner.clear();
+        _stoppingCause = StopCause::None;
+    }
+
+    void V8Engine::OnStopInterrupt(v8::Isolate *isolate, void *data) {
+        auto *engine          = static_cast<V8Engine *>(data);
+        const StopCause cause = engine->_stopCause.load(std::memory_order_acquire);
+
+        // Asked for an entry that has since returned: this one is not the one that ran too long.
+        if (cause == StopCause::Time && engine->_stopForEntry.load(std::memory_order_acquire) != engine->_entrySequence.load(std::memory_order_relaxed)) {
+            engine->_stopRequested.store(false, std::memory_order_release);
+            return;
+        }
+
+        // While its frames are still there to read.
+        std::string owner;
+        if (engine->_resourceManager) {
+            owner = engine->_resourceManager->GetResourceContextFromStack(isolate);
+            if (owner.empty()) {
+                owner = engine->_resourceManager->GetCurrentResourceContext();
+            }
+        }
+        engine->_stopping      = true;
+        engine->_stoppingOwner = std::move(owner);
+        engine->_stoppingCause = cause;
+        isolate->TerminateExecution();
+    }
+
+    size_t V8Engine::OnNearHeapLimit(void *data, size_t currentLimit, size_t initialLimit) {
+        auto *engine = static_cast<V8Engine *>(data);
+        if (currentLimit >= initialLimit + kHeapUnwindLimit) {
+            // It kept allocating through the stop. Nothing left to give.
+            return currentLimit;
+        }
+        if (!engine->_stopRequested.exchange(true, std::memory_order_acq_rel)) {
+            engine->_stopCause.store(StopCause::Heap, std::memory_order_release);
+            engine->_isolate->RequestInterrupt(OnStopInterrupt, engine);
+        }
+        return currentLimit + kHeapUnwindRoom;
+    }
+
+    void V8Engine::StartWatchdog() {
+        if (_options.scriptTimeBudgetMs <= 0 || _watchdog.joinable()) {
+            return;
+        }
+        _watchdogStop = false;
+        _watchdog     = std::thread([this]() {
+            WatchdogLoop();
+        });
+    }
+
+    void V8Engine::StopWatchdog() {
+        if (!_watchdog.joinable()) {
+            return;
+        }
+        {
+            std::lock_guard lock(_watchdogMutex);
+            _watchdogStop = true;
+        }
+        _watchdogWake.notify_all();
+        _watchdog.join();
+    }
+
+    void V8Engine::WatchdogLoop() {
+        std::unique_lock lock(_watchdogMutex);
+        while (!_watchdogStop) {
+            _watchdogWake.wait_for(lock, kWatchdogPeriod);
+            if (_watchdogStop) {
+                break;
+            }
+            const int64_t enteredAt = _enteredAtMs.load(std::memory_order_acquire);
+            if (enteredAt == 0 || SteadyNowMs() - enteredAt < _options.scriptTimeBudgetMs) {
+                continue;
+            }
+            if (_stopRequested.exchange(true, std::memory_order_acq_rel)) {
+                continue;
+            }
+            _stopForEntry.store(_entrySequence.load(std::memory_order_relaxed), std::memory_order_release);
+            _stopCause.store(StopCause::Time, std::memory_order_release);
+            // Runs on the script thread at its next loop edge or call.
+            _isolate->RequestInterrupt(OnStopInterrupt, this);
+        }
     }
 
     bool V8Engine::ExecuteFile(std::string_view filepath) {

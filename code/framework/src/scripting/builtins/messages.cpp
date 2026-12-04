@@ -104,6 +104,10 @@ namespace Framework::Scripting::Builtins {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "Messages.handle: must be called from within a resource")));
             return;
         }
+        if (!manager->AcceptsHandlersFrom(resourceName)) {
+            isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "Messages.handle: resource '" + resourceName + "' is not running")));
+            return;
+        }
 
         {
             std::scoped_lock lock(_handlersMutex);
