@@ -141,6 +141,14 @@ jobs:
         run: |
           cmake --build build --target RunFrameworkTests
 
+      # FrameworkClient exists on Windows only and no test target depends on it: without this
+      # step, a change to the client's GUI, CEF or instance code is first compiled by whoever
+      # builds a mod next.
+      - name: Build the client library
+        if: runner.os == 'Windows'
+        run: |
+          cmake --build build --target FrameworkClient
+
   # The threading tests under ThreadSanitizer (-DFW_SANITIZE=thread). MafiaNet is built from source
   # with the same instrumentation, so a race across the library boundary shows both sides; the
   # pinned archive is not instrumented. A report in Framework code always fails the job.
