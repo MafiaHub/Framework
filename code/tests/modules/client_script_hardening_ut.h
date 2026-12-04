@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "integrations/client/scripting/builtins/session_setting.h"
 #include "scripting/builtins/console.h"
 #include "scripting/builtins/events.h"
 #include "scripting/builtins/exports.h"
@@ -271,5 +272,38 @@ MODULE(client_script_hardening, {
         }
         engine.Shutdown();
         vfs.Unmount("ghost.zip");
+    });
+
+    IT("puts a setting back to what it was before the session's scripts changed it", {
+        using Framework::Integrations::Client::Scripting::Builtins::SessionSetting;
+        SessionSetting<int> setting;
+        int value    = 3;
+        int restores = 0;
+        const auto restore = [&](int before) {
+            value = before;
+            ++restores;
+        };
+
+        // Untouched by script: nothing to put back.
+        setting.Restore(restore);
+        EQUALS(restores, 0);
+
+        // Changed twice: the value before the first change is the player's.
+        setting.Remember(value);
+        value = 10;
+        setting.Remember(value);
+        value = 20;
+        setting.Restore(restore);
+        EQUALS(value, 3);
+        EQUALS(restores, 1);
+
+        // Restored once, then the next session starts clean.
+        setting.Restore(restore);
+        EQUALS(restores, 1);
+
+        setting.Remember(value);
+        setting.Forget();
+        setting.Restore(restore);
+        EQUALS(restores, 1);
     });
 });
