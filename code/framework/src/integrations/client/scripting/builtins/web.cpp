@@ -11,6 +11,7 @@
 #include <core_modules.h>
 
 #include <gui/manager.h>
+#include <gui/resources/resource_path.h>
 #include <gui/view.h>
 
 #include <scripting/builtins/events.h>
@@ -437,6 +438,11 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         const std::string url = v8pp::from_v8<std::string>(isolate, args[0]);
+        // A server chooses this string: only content, and never the player's own machine.
+        if (!Framework::GUI::Resources::IsScriptViewUrlAllowed(url)) {
+            ThrowError(isolate, "Web.createView: only fw:// and public https:// URLs can be loaded");
+            return;
+        }
 
         int width = 0, height = 0, x = 0, y = 0, zIndex = 0;
         bool visible = true, focus = false;
@@ -611,6 +617,11 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         const int id          = args[0]->Int32Value(isolate->GetCurrentContext()).FromMaybe(-1);
         const std::string url = v8pp::from_v8<std::string>(isolate, args[1]);
+        // As for createView. javascript: in particular would run in the page already shown.
+        if (!Framework::GUI::Resources::IsScriptViewUrlAllowed(url)) {
+            ThrowError(isolate, "Web.loadURL: only fw:// and public https:// URLs can be loaded");
+            return;
+        }
 
         auto *view = GetCallerView(isolate, id);
         if (!view) {

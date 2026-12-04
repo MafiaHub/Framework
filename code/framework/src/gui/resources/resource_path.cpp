@@ -8,6 +8,10 @@
 
 #include "resource_path.h"
 
+#include <utils/streamed_assets/transfer.h>
+
+#include <string_view>
+
 #include <utility>
 
 namespace Framework::GUI::Resources {
@@ -118,5 +122,33 @@ namespace Framework::GUI::Resources {
 
         normalized = std::move(result);
         return true;
+    }
+    bool IsScriptViewUrlAllowed(const std::string &url) {
+        const auto hasScheme = [&url](std::string_view scheme) {
+            if (url.size() < scheme.size()) {
+                return false;
+            }
+            for (std::size_t index = 0; index < scheme.size(); ++index) {
+                const char c = url[index];
+                if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c) != scheme[index]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        // Up to the path, query or fragment, whichever comes first.
+        const auto authorityAfter = [&url](std::size_t schemeLength) {
+            const std::string_view rest = std::string_view(url).substr(schemeLength);
+            return rest.substr(0, rest.find_first_of("/?#"));
+        };
+
+        // kResourceScheme, spelled out: scheme.h is CEF's and this file stays free of it.
+        if (hasScheme("fw://")) {
+            return !authorityAfter(5).empty();
+        }
+        if (hasScheme("https://")) {
+            return Utils::StreamedAssets::IsPublicAuthority(authorityAfter(8), {});
+        }
+        return false;
     }
 } // namespace Framework::GUI::Resources

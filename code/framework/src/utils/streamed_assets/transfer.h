@@ -71,6 +71,13 @@ namespace Framework::Utils::StreamedAssets {
      */
     bool IsAllowedMirrorUrl(std::string_view url, std::string_view serverHost);
 
+    /**
+     * The host half of IsAllowedMirrorUrl, for any URL a server chooses: whether `authority`
+     * (`host`, `host:port` or `[v6]:port`, no credentials) names `serverHost` or a host that is not
+     * a loopback, private, link-local or unspecified address. An empty `serverHost` excuses none.
+     */
+    bool IsPublicAuthority(std::string_view authority, std::string_view serverHost);
+
     // A note beside a verified cache file (<path>.verified) with the size and write time it had when
     // its SHA-256 was last checked: a later check trusts the file as long as both still match.
     inline std::string VerifiedNotePath(std::string_view path) {
