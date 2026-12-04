@@ -21,6 +21,9 @@
 
 namespace Framework::Scripting {
     namespace {
+        // What a scan cannot tell apart from a server bundle's own chunks and settings.
+        const std::set<std::string> kCodeExtensions = {".js", ".mjs", ".cjs", ".json"};
+
         const std::set<std::string> kClientAssetExtensions = {
             ".js",
             ".mjs",
@@ -245,6 +248,7 @@ namespace Framework::Scripting {
             }
         }
         else {
+            const std::set<std::string> declared = selected;
             std::set<std::filesystem::path> scanned;
             for (const auto &script : config.GetShippedPaths()) {
                 const auto dir = (root / std::filesystem::path(script)).parent_path();
@@ -256,6 +260,12 @@ namespace Framework::Scripting {
                 }
 
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' declares no mafiahub.files; scanning '{}'. Declare files to control exactly what reaches clients.", resourceName, dir.generic_string());
+
+                // A server script in here means its chunks may be too, and nothing marks them as such.
+                const std::string dirPrefix  = ToRelativePosix(dir, root) + "/";
+                const bool holdsServerScript = std::ranges::any_of(excluded, [&dirPrefix](const std::string &path) {
+                    return path.starts_with(dirPrefix);
+                });
 
                 for (const auto &entry : std::filesystem::recursive_directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
                     if (ec) {
@@ -270,6 +280,10 @@ namespace Framework::Scripting {
                     const std::string relative = ToRelativePosix(entry.path(), root);
                     if (relative.empty() || excluded.contains(relative)) {
                         continue;
+                    }
+                    if (holdsServerScript && !declared.contains(relative) && kCodeExtensions.contains(ToLower(entry.path().extension().string()))) {
+                        outError = "'" + relative + "' sits in a directory a server script lives in and no mafiahub.files says whether clients may have it; declare mafiahub.files";
+                        return false;
                     }
                     selected.insert(relative);
                 }

@@ -437,7 +437,7 @@ MODULE(resource_package, {
         writeFile(root / "dist" / "client.js", "client bytes");
         writeFile(root / "dist" / "server.js", "SECRET server bytes");
         writeFile(root / "dist" / "server.js.map", "server map");
-        writeFile(root / "dist" / "shared.js", "shared bytes");
+        writeFile(root / "dist" / "style.css", "style bytes");
 
         nlohmann::json manifestJson = {
             {"name", "demo"},
@@ -464,11 +464,74 @@ MODULE(resource_package, {
 
         EQUALS(vfs.Contains("/resources/ut_fallback/dist/client.js"), true);
         EQUALS(vfs.Contains("/resources/ut_fallback/package.json"), true);
-        EQUALS(vfs.Contains("/resources/ut_fallback/dist/shared.js"), true);
+        EQUALS(vfs.Contains("/resources/ut_fallback/dist/style.css"), true);
         EQUALS(vfs.Contains("/resources/ut_fallback/dist/server.js"), false);
         EQUALS(vfs.Contains("/resources/ut_fallback/dist/server.js.map"), false);
 
         vfs.Unmount("ut_fallback.zip");
+        std::filesystem::remove_all(root);
+    });
+
+    IT("refuses to scan undeclared code out of a directory a server script lives in", {
+        // Without mafiahub.files the scan cannot tell a server bundle's chunk from a client one.
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_fallback_ambiguous";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "lib" / "economy.js", "SECRET server chunk");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub", {{"server", "dist/server.js"}, {"client", "dist/client.js"}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), false);
+        // Names the file and the way out.
+        EQUALS(error.contains("dist/lib/economy.js"), true);
+        EQUALS(error.contains("mafiahub.files"), true);
+        EQUALS(packaged.blob.empty(), true);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("scans undeclared code when no server script shares the directory", {
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_fallback_split";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "client" / "main.js", "client bytes");
+        writeFile(root / "client" / "chunk.js", "chunk bytes");
+        writeFile(root / "server" / "main.js", "SECRET server bytes");
+        writeFile(root / "server" / "economy.js", "SECRET server chunk");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub", {{"server", "server/main.js"}, {"client", "client/main.js"}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+        // package.json, client/main.js, client/chunk.js
+        UEQUALS(packaged.fileCount, 3u);
+        EQUALS(!packaged.blob.contains("SECRET"), true);
+
         std::filesystem::remove_all(root);
     });
 
