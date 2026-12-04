@@ -22,6 +22,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <vector>
 
 // What a script sent by a hostile server may try against the client runtime.
 namespace ClientScriptHardeningTest {
@@ -93,5 +94,84 @@ MODULE(client_script_hardening, {
         }
         engine.Shutdown();
         vfs.Unmount("proto-context.zip");
+    });
+
+    IT("offers no WebAssembly and compiles no code from strings", {
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("if (typeof WebAssembly !== 'undefined') throw Error('WebAssembly is exposed');"), true);
+        EQUALS(engine.Execute("{ let threw = false; try { eval('1'); } catch (e) { threw = true; } if (!threw) throw Error('eval ran'); }"), true);
+        EQUALS(engine.Execute("{ let threw = false; try { new Function('return 1')(); } catch (e) { threw = true; } if (!threw) throw Error('Function ran'); }"), true);
+        engine.Shutdown();
+    });
+
+    // One resource misbehaves in a timer, another keeps a counter running beside it.
+    const auto runBeside = [&](const std::string &name, const std::string &script, const Framework::Scripting::V8EngineOptions &options, std::vector<std::string> &stopped, bool &bystanderKeptRunning) {
+        if (!Mount(name, script) || !Mount("bystander", "globalThis.bystanderTicks = 0; setInterval(() => ++bystanderTicks, 1);")) {
+            return false;
+        }
+        Framework::Scripting::V8Engine engine(options);
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        if (engine.Init() != Framework::Scripting::ScriptingError::SCRIPTING_NONE) {
+            return false;
+        }
+        bool started = false;
+        {
+            Framework::Scripting::ResourceManager manager(&engine, ClientConfig());
+            RegisterShared(engine, manager);
+            manager.AddOnResourceError([&](const std::string &resource, const std::string &) {
+                stopped.push_back(resource);
+                engine.ClearResourceTimers(resource);
+            });
+            started = manager.DiscoverResources() == 2u && static_cast<bool>(manager.StartAll());
+            for (int i = 0; started && i < 6; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                engine.Tick();
+            }
+            // The engine still runs script after the stop.
+            bystanderKeptRunning = started && engine.Execute("globalThis.seen = bystanderTicks;");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            engine.Tick();
+            bystanderKeptRunning = bystanderKeptRunning && engine.Execute("if (bystanderTicks <= seen) throw Error('bystander stopped');");
+            manager.StopAll();
+        }
+        engine.Shutdown();
+        vfs.Unmount(name + ".zip");
+        vfs.Unmount("bystander.zip");
+        return started;
+    };
+
+    IT("stops a script that never returns, and only that resource", {
+        Framework::Scripting::V8EngineOptions options;
+        options.scriptTimeBudgetMs = 150;
+        std::vector<std::string> stopped;
+        bool bystanderKeptRunning = false;
+        EQUALS(runBeside("endless-loop", "setTimeout(() => { for (;;) {} }, 0);", options, stopped, bystanderKeptRunning), true);
+        UEQUALS(stopped.size(), 1u);
+        STREQUALS(stopped.empty() ? "" : stopped[0].c_str(), "endless-loop");
+        EQUALS(bystanderKeptRunning, true);
+    });
+
+    IT("stops a microtask that queues itself forever", {
+        Framework::Scripting::V8EngineOptions options;
+        options.scriptTimeBudgetMs = 150;
+        std::vector<std::string> stopped;
+        bool bystanderKeptRunning = false;
+        EQUALS(runBeside("endless-microtasks", "setTimeout(() => { const again = () => queueMicrotask(again); again(); }, 0);", options, stopped, bystanderKeptRunning), true);
+        UEQUALS(stopped.size(), 1u);
+        STREQUALS(stopped.empty() ? "" : stopped[0].c_str(), "endless-microtasks");
+        EQUALS(bystanderKeptRunning, true);
+    });
+
+    IT("stops a script that fills the heap instead of taking the process down", {
+        Framework::Scripting::V8EngineOptions options;
+        options.maxHeapSizeMb = 64;
+        std::vector<std::string> stopped;
+        bool bystanderKeptRunning = false;
+        EQUALS(runBeside("heap-filler", "setTimeout(() => { const kept = []; for (;;) { kept.push(new Array(4096).fill(kept.length)); } }, 0);", options, stopped, bystanderKeptRunning), true);
+        UEQUALS(stopped.size(), 1u);
+        STREQUALS(stopped.empty() ? "" : stopped[0].c_str(), "heap-filler");
+        EQUALS(bystanderKeptRunning, true);
     });
 });

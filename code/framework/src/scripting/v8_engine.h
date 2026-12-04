@@ -18,11 +18,15 @@
 #include <libplatform/libplatform.h>
 #include <v8.h>
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace Framework::Scripting {
@@ -41,6 +45,26 @@ namespace Framework::Scripting {
          * If set, require() cannot resolve paths outside this directory.
          */
         std::string moduleRootPath;
+
+        /**
+         * How long one entry into script may run before it is stopped and its resource reported
+         * as failed. Script runs on the game thread: past this the game is frozen. 0 never stops it.
+         */
+        int scriptTimeBudgetMs = 5000;
+
+        /**
+         * Upper bound of the script heap, in MiB. A script that reaches it is stopped and its
+         * resource reported as failed, where V8 on its own would end the process. 0 leaves V8's
+         * default bound.
+         */
+        size_t maxHeapSizeMb = 1024;
+
+        /**
+         * Run script in V8's interpreter only: no compiler writes executable memory, and
+         * WebAssembly is not offered. Slower, and the larger part of V8's attack surface is gone.
+         * Process-wide, taken from the first engine that is initialized.
+         */
+        bool jitless = true;
     };
 
     /**
@@ -154,6 +178,44 @@ namespace Framework::Scripting {
         std::vector<RuntimeError> _runtimeErrors;
         std::map<std::string, uint32_t> _resourceGenerations;
         void DispatchRuntimeErrors();
+
+        // Stopping script that does not come back (V8EngineOptions::scriptTimeBudgetMs) or that
+        // fills the heap (maxHeapSizeMb). Both end in an interrupt on the script thread, which
+        // names the resource from the stack and terminates execution; the resource is then reported
+        // through _runtimeErrors like any other failure.
+        enum class StopCause : int {
+            None,
+            Time,
+            Heap
+        };
+        void StartWatchdog();
+        void StopWatchdog();
+        void WatchdogLoop();
+        // Marks the start and the end of one entry into script. V8 calls them around every call
+        // the host makes; Tick does so around the microtasks it runs itself.
+        void ArmBudget();
+        void DisarmBudget();
+        static V8Engine *FromIsolate(v8::Isolate *isolate);
+        static void OnBeforeCallEntered(v8::Isolate *isolate);
+        static void OnCallCompleted(v8::Isolate *isolate);
+        static void OnStopInterrupt(v8::Isolate *isolate, void *data);
+        static size_t OnNearHeapLimit(void *data, size_t currentLimit, size_t initialLimit);
+
+        std::thread _watchdog;
+        std::mutex _watchdogMutex;
+        std::condition_variable _watchdogWake;
+        bool _watchdogStop = false;
+        // When the current entry began, 0 outside script; which entry it is.
+        std::atomic<int64_t> _enteredAtMs {0};
+        std::atomic<uint64_t> _entrySequence {0};
+        // One interrupt at a time, for this cause and (for Time) this entry.
+        std::atomic<bool> _stopRequested {false};
+        std::atomic<StopCause> _stopCause {StopCause::None};
+        std::atomic<uint64_t> _stopForEntry {0};
+        // Script thread only: execution was terminated and is unwinding.
+        bool _stopping = false;
+        std::string _stoppingOwner;
+        StopCause _stoppingCause = StopCause::None;
 
         V8EngineOptions _options;
 
