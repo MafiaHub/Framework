@@ -13,7 +13,12 @@
 #include <cxxopts.hpp>
 #include <nlohmann/json.hpp>
 
+#include "utils/path.h"
+
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -252,7 +257,7 @@ MODULE(server_config, {
         std::filesystem::remove_all(root);
     });
 
-    IT("lets a directory beside or inside the resources be served", {
+    IT("lets a directory beside the private ones be served, not one inside them", {
         const auto root = std::filesystem::temp_directory_path() / "fw_ut_serve_dir_ok";
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root / "resources" / "demo" / "ui");
@@ -266,9 +271,47 @@ MODULE(server_config, {
         EQUALS(ServeDirectoryExposes((root / "web").string(), privatePaths, exposed), false);
         // A name that is only a prefix of a private one.
         EQUALS(ServeDirectoryExposes((root / "res").string(), privatePaths, exposed), false);
-        // One resource's own web folder holds none of them.
-        EQUALS(ServeDirectoryExposes((root / "resources" / "demo" / "ui").string(), privatePaths, exposed), false);
         EQUALS(exposed.empty(), true);
+
+        // A resource's own folder is where its server scripts are; nothing tells which of its
+        // subfolders hold none.
+        EQUALS(ServeDirectoryExposes((root / "resources" / "demo").string(), privatePaths, exposed), true);
+        STREQUALS(exposed.c_str(), privatePaths[0].c_str());
+        EQUALS(ServeDirectoryExposes((root / "resources" / "demo" / "ui").string(), privatePaths, exposed), true);
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("counts the resources as private wherever a relative path may be read from", {
+        auto opts          = compiledDefaults();
+        opts.resourcesPath = "resources";
+        opts.modConfigFile = "server.json";
+        const auto paths   = Framework::Integrations::Server::PrivateServerPaths(opts);
+        const auto has     = [&paths](const std::string &path) {
+            return std::find(paths.begin(), paths.end(), path) != paths.end();
+        };
+        // As the resource manager reads it: against the working directory.
+        EQUALS(has("resources"), true);
+        // As the package staging reads it: against the executable, with the packages beside it.
+        const std::filesystem::path besideExecutable = Framework::Utils::PathFromUtf8(Framework::Utils::GetAbsolutePathA("resources"));
+        EQUALS(has(Framework::Utils::PathToUtf8(besideExecutable)), true);
+        EQUALS(has(Framework::Utils::PathToUtf8(besideExecutable.parent_path() / ".packages")), true);
+        EQUALS(has("server.json"), true);
+    });
+
+    IT("says whether a config file really reached the disk", {
+        const auto root = std::filesystem::temp_directory_path() / "fw_ut_config_write";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+
+        const std::string written = (root / "server.json").string();
+        EQUALS(Framework::Integrations::Server::WriteConfigFile(written, "{\"package-secret\": \"abc\"}"), true);
+        std::ifstream file(written, std::ios::binary);
+        const std::string onDisk((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        STREQUALS(onDisk.c_str(), "{\"package-secret\": \"abc\"}");
+
+        // Nowhere to write it: the caller must not act as if it were stored.
+        EQUALS(Framework::Integrations::Server::WriteConfigFile((root / "missing" / "server.json").string(), "{}"), false);
 
         std::filesystem::remove_all(root);
     });
