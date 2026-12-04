@@ -504,6 +504,45 @@ MODULE(resource_package, {
         std::filesystem::remove_all(root);
     });
 
+    IT("never ships a server script that a files glob matches", {
+        // The glob an author writes for a bundler's output directory covers the server bundle too.
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_glob_server";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "chunk.js", "chunk bytes");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "server.js.map", "SECRET server map");
+
+        nlohmann::json manifestJson = {
+            {"name", "demo"},
+            {"version", "1.0.0"},
+            {"mafiahub",
+             {{"clientScripts", nlohmann::json::array({"dist/client.js"})},
+              {"serverScripts", nlohmann::json::array({"dist/server.js"})},
+              {"files", nlohmann::json::array({"dist/**"})}}},
+        };
+        Framework::Scripting::PackageManifest manifest;
+        EQUALS(manifest.ParseJson(manifestJson), true);
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        Framework::Scripting::PackagedResource packaged;
+        std::string error;
+        EQUALS(Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, packaged, error), true);
+
+        // package.json, dist/client.js, dist/chunk.js -- the glob still ships what is not the server's.
+        UEQUALS(packaged.fileCount, 3u);
+
+        std::string zip;
+        EQUALS(Framework::Utils::Package::Open(packaged.blob, &key, zip, error), true);
+        EQUALS(!zip.contains("server.js"), true);
+
+        std::filesystem::remove_all(root);
+    });
+
     IT("mounts a verified package and refuses everything else", {
         auto &vfs = Framework::Utils::Vfs::Get();
 

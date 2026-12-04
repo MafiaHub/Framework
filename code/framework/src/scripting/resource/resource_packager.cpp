@@ -206,6 +206,18 @@ namespace Framework::Scripting {
             selected.insert(relative);
         }
 
+        // What only the server runs never ships, whatever a glob or the scan below reaches. A script
+        // declared for the client too is not the server's alone.
+        std::set<std::string> excluded;
+        for (const auto &script : config.serverScripts) {
+            const std::string relative = std::filesystem::path(script).generic_string();
+            if (selected.contains(relative)) {
+                continue;
+            }
+            excluded.insert(relative);
+            excluded.insert(relative + ".map");
+        }
+
         if (!config.files.empty()) {
             for (const auto &entry : std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, ec)) {
                 if (ec) {
@@ -219,23 +231,20 @@ namespace Framework::Scripting {
                     continue;
                 }
                 for (const auto &pattern : config.files) {
-                    if (MatchGlob(pattern, relative)) {
-                        selected.insert(relative);
-                        break;
+                    if (!MatchGlob(pattern, relative)) {
+                        continue;
                     }
+                    if (excluded.contains(relative)) {
+                        Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}': mafiahub.files pattern '{}' matches '{}', which belongs to a server script; not shipping it", resourceName, pattern, relative);
+                    }
+                    else {
+                        selected.insert(relative);
+                    }
+                    break;
                 }
             }
         }
         else {
-            // Scanning cannot tell a server bundle from a client one, so drop what a server
-            // script names.
-            std::set<std::string> excluded;
-            for (const auto &script : config.serverScripts) {
-                const std::string relative = std::filesystem::path(script).generic_string();
-                excluded.insert(relative);
-                excluded.insert(relative + ".map");
-            }
-
             std::set<std::filesystem::path> scanned;
             for (const auto &script : config.GetShippedPaths()) {
                 const auto dir = (root / std::filesystem::path(script)).parent_path();
