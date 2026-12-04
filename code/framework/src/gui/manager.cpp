@@ -241,6 +241,11 @@ namespace Framework::GUI {
         settings.windowless_rendering_enabled = true;
         settings.multi_threaded_message_loop  = false;
         settings.no_sandbox                   = true;
+        // The process command line is the player's, not ours: left enabled, Chromium reads
+        // --remote-debugging-port from it and serves DevTools for every view, which hands any
+        // local process the pages and scripts a server sent. Switches CEF does need are added
+        // in App::OnBeforeCommandLineProcessing, which still runs.
+        settings.command_line_args_disabled = true;
         // ERROR by default. On a machine running VBS, Chromium also logs a failed
         // Hyper-V CPU counter every 15 seconds (CpuHealthTracker, which no switch
         // or feature disables), but FATAL alone hides a renderer that fails to
