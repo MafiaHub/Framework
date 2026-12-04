@@ -100,7 +100,7 @@ namespace Framework::Integrations::Client {
             if (!payloadStr.empty()) {
                 v8::Local<v8::String> jsonStr;
                 if (!v8::String::NewFromUtf8(isolate, payloadStr.c_str()).ToLocal(&jsonStr)) {
-                    Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to create V8 string from event payload: {}", payloadStr);
+                    Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to create V8 string from event payload ({} bytes)", payloadStr.size());
                     return;
                 }
 
@@ -112,7 +112,7 @@ namespace Framework::Integrations::Client {
                         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to parse event payload JSON: {}", *errorMsg ? *errorMsg : "unknown error");
                     }
                     else {
-                        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to parse event payload JSON: {}", payloadStr);
+                        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Failed to parse event payload JSON ({} bytes)", payloadStr.size());
                     }
                     return;
                 }
