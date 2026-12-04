@@ -339,6 +339,11 @@ namespace Framework::Integrations::Client {
         if (_webManager && _webManager->IsAnyViewFocused()) {
             return false;
         }
+        // An ImGui field the mod draws (a console, a login) has the keyboard: what is typed there
+        // is not for a script's key binds to see.
+        if (External::ImGUI::Wrapper::WantsTextInput()) {
+            return false;
+        }
 #ifdef _WIN32
         const HWND foreground = ::GetForegroundWindow();
         if (const HWND window = _renderer ? _renderer->GetWindow() : nullptr) {
