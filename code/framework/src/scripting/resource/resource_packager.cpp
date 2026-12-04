@@ -24,6 +24,13 @@ namespace Framework::Scripting {
         // What a scan cannot tell apart from a server bundle's own chunks and settings.
         const std::set<std::string> kCodeExtensions = {".js", ".mjs", ".cjs", ".json"};
 
+        // What rebuilds the source a bundle was made from. A wildcard never ships these; a pattern
+        // that names the file exactly does.
+        const std::set<std::string> kSourceRecoveryExtensions = {".map", ".ts", ".tsx", ".mts", ".cts", ".jsx", ".tsbuildinfo"};
+
+        // Beside stylesheets, the files a source map may be embedded in.
+        const std::set<std::string> kScriptExtensions = {".js", ".mjs", ".cjs"};
+
         const std::set<std::string> kClientAssetExtensions = {
             ".js",
             ".mjs",
@@ -106,6 +113,43 @@ namespace Framework::Scripting {
                 ++s;
             }
             return s == path.size();
+        }
+
+        bool HasWildcard(const std::string &pattern) {
+            return pattern.find_first_of("*?") != std::string::npos;
+        }
+
+        // Removes every comment that embeds a source map as a data: URL, the original sources with
+        // it. Only one that opens its line: the same text inside code is code. A reference to a map
+        // file stays, it names a file and nothing more.
+        void StripInlineSourceMaps(std::string &contents, bool stylesheet) {
+            static const std::string kUrl = " sourceMappingURL=data:";
+            size_t from                   = 0;
+            while ((from = contents.find(kUrl, from)) != std::string::npos) {
+                // "//#" or the older "//@" for a script, "/*#" for a stylesheet.
+                const bool opened = from >= 3 && contents[from - 3] == '/' && (stylesheet ? contents[from - 2] == '*' && contents[from - 1] == '#' : contents[from - 2] == '/' && (contents[from - 1] == '#' || contents[from - 1] == '@'));
+                size_t lineStart  = opened ? from - 3 : from;
+                while (opened && lineStart > 0 && (contents[lineStart - 1] == ' ' || contents[lineStart - 1] == '\t')) {
+                    --lineStart;
+                }
+                if (!opened || (lineStart > 0 && contents[lineStart - 1] != '\n')) {
+                    from += kUrl.size();
+                    continue;
+                }
+
+                size_t end = contents.find('\n', from);
+                if (stylesheet) {
+                    const size_t close = contents.find("*/", from);
+                    if (close == std::string::npos) {
+                        from += kUrl.size();
+                        continue;
+                    }
+                    end = contents.find('\n', close);
+                }
+                end = end == std::string::npos ? contents.size() : end + 1;
+                contents.erase(lineStart, end - lineStart);
+                from = lineStart;
+            }
         }
 
         bool ReadFile(const std::filesystem::path &path, std::string &out) {
@@ -239,17 +283,29 @@ namespace Framework::Scripting {
                 if (relative.empty()) {
                     continue;
                 }
+                const bool recoversSource   = kSourceRecoveryExtensions.contains(ToLower(entry.path().extension().string()));
+                const std::string *heldBack = nullptr;
                 for (const auto &pattern : config.files) {
                     if (!MatchGlob(pattern, relative)) {
                         continue;
                     }
                     if (excluded.contains(relative)) {
                         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}': mafiahub.files pattern '{}' matches '{}', which belongs to a server script; not shipping it", resourceName, pattern, relative);
+                        heldBack = nullptr;
+                        break;
                     }
-                    else {
-                        selected.insert(relative);
+                    if (recoversSource && HasWildcard(pattern)) {
+                        // A later pattern may still name it.
+                        heldBack = &pattern;
+                        continue;
                     }
+                    selected.insert(relative);
+                    heldBack = nullptr;
                     break;
+                }
+                if (heldBack) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)
+                        ->warn("Resource '{}': not shipping '{}', which mafiahub.files pattern '{}' matches: it would give clients the original source. Name the file exactly in mafiahub.files to ship it.", resourceName, relative, *heldBack);
                 }
             }
         }
@@ -302,6 +358,10 @@ namespace Framework::Scripting {
             if (!ReadFile(root / relative, contents)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}': could not read '{}'; skipping", resourceName, relative);
                 continue;
+            }
+            const std::string extension = ToLower(std::filesystem::path(relative).extension().string());
+            if (kScriptExtensions.contains(extension) || extension == ".css") {
+                StripInlineSourceMaps(contents, extension == ".css");
             }
             if (relative == "package.json") {
                 std::string stripped;
