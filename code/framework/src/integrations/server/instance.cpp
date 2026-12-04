@@ -276,6 +276,16 @@ namespace Framework::Integrations::Server {
         // A pak takes minutes on a slow link and a receiver may stall for a while in between; the
         // transfer is given up only once a write has made no headway for this long.
         _webServer->SetWriteTimeout(kAssetWriteTimeout);
+        // The static route has no token: a directory holding the scripts, the staged packages or the
+        // config (the server token is in it) would hand them to anyone who asks by name.
+        {
+            const std::filesystem::path resources = Framework::Utils::PathFromUtf8(Framework::Utils::GetAbsolutePathA(_opts.resourcesPath));
+            std::string exposed;
+            if (ServeDirectoryExposes(_opts.httpServeDir, {Framework::Utils::PathToUtf8(resources), Framework::Utils::PathToUtf8(resources.parent_path() / ".packages"), _opts.modConfigFile}, exposed)) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Not serving '{}' over HTTP: it contains '{}'. Serve a directory that holds only public files.", _opts.httpServeDir, exposed);
+                _opts.httpServeDir.clear();
+            }
+        }
         if (_webServer->Init(_opts.bindHost, _opts.bindPort, _opts.httpServeDir) != HTTP::WebserverError::WEBSERVER_NONE) {
             return Error("Failed to start the HTTP server on TCP " + _opts.bindHost + ":" + std::to_string(_opts.bindPort));
         }
@@ -569,6 +579,27 @@ namespace Framework::Integrations::Server {
         }
         document["package-secret"] = Framework::Utils::Crypto::ToHex(secret.data(), secret.size());
         return true;
+    }
+
+    bool ServeDirectoryExposes(const std::string &serveDir, const std::vector<std::string> &privatePaths, std::string &outExposed) {
+        if (serveDir.empty()) {
+            return false;
+        }
+        // Resolved, so another spelling of the same directory or a link to it is seen through.
+        const auto resolve = [](const std::string &path) {
+            std::error_code ec;
+            const auto resolved = std::filesystem::weakly_canonical(Framework::Utils::PathFromUtf8(path), ec);
+            return ec ? std::filesystem::absolute(Framework::Utils::PathFromUtf8(path), ec).lexically_normal() : resolved;
+        };
+        const std::filesystem::path served = resolve(serveDir);
+        for (const auto &privatePath : privatePaths) {
+            const std::filesystem::path relative = resolve(privatePath).lexically_relative(served);
+            if (!relative.empty() && *relative.begin() != "..") {
+                outExposed = privatePath;
+                return true;
+            }
+        }
+        return false;
     }
 
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts) {

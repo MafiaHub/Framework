@@ -225,6 +225,9 @@ namespace Framework::Integrations::Server {
     // Gives a config document that is about to be written for the first time a random
     // package-secret, unless it already carries one or a server token. False when it was left as is.
     bool SeedPackageSecret(nlohmann::json &document);
+    // Whether serving |serveDir| over HTTP would hand out one of |privatePaths|: one that is the
+    // directory itself or lies inside it. |outExposed| is the first such path.
+    bool ServeDirectoryExposes(const std::string &serveDir, const std::vector<std::string> &privatePaths, std::string &outExposed);
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);

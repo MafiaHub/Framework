@@ -13,6 +13,7 @@
 #include <cxxopts.hpp>
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -227,6 +228,49 @@ MODULE(server_config, {
         nlohmann::json withToken = {{"server-token", "token"}, {"package-secret", ""}};
         EQUALS(Framework::Integrations::Server::SeedPackageSecret(withToken), false);
         STREQUALS(withToken["package-secret"].get<std::string>().c_str(), "");
+    });
+
+    IT("sees a served directory that holds the resources, the staged packages or the config", {
+        const auto root = std::filesystem::temp_directory_path() / "fw_ut_serve_dir";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "resources" / "demo" / "ui");
+        std::filesystem::create_directories(root / ".packages");
+        std::filesystem::create_directories(root / "web");
+        std::filesystem::create_directories(root / "res");
+        const std::vector<std::string> privatePaths = {(root / "resources").string(), (root / ".packages").string(), (root / "server.json").string()};
+
+        using Framework::Integrations::Server::ServeDirectoryExposes;
+        std::string exposed;
+        // The server's own directory: everything is under it.
+        EQUALS(ServeDirectoryExposes(root.string(), privatePaths, exposed), true);
+        STREQUALS(exposed.c_str(), privatePaths[0].c_str());
+        // A private directory itself, however it is spelled.
+        EQUALS(ServeDirectoryExposes((root / "resources").string(), privatePaths, exposed), true);
+        EQUALS(ServeDirectoryExposes((root / "web" / ".." / ".packages").string(), privatePaths, exposed), true);
+        STREQUALS(exposed.c_str(), privatePaths[1].c_str());
+
+        std::filesystem::remove_all(root);
+    });
+
+    IT("lets a directory beside or inside the resources be served", {
+        const auto root = std::filesystem::temp_directory_path() / "fw_ut_serve_dir_ok";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "resources" / "demo" / "ui");
+        std::filesystem::create_directories(root / "web");
+        std::filesystem::create_directories(root / "res");
+        const std::vector<std::string> privatePaths = {(root / "resources").string(), (root / ".packages").string(), (root / "server.json").string()};
+
+        using Framework::Integrations::Server::ServeDirectoryExposes;
+        std::string exposed;
+        EQUALS(ServeDirectoryExposes("", privatePaths, exposed), false);
+        EQUALS(ServeDirectoryExposes((root / "web").string(), privatePaths, exposed), false);
+        // A name that is only a prefix of a private one.
+        EQUALS(ServeDirectoryExposes((root / "res").string(), privatePaths, exposed), false);
+        // One resource's own web folder holds none of them.
+        EQUALS(ServeDirectoryExposes((root / "resources" / "demo" / "ui").string(), privatePaths, exposed), false);
+        EQUALS(exposed.empty(), true);
+
+        std::filesystem::remove_all(root);
     });
 
     IT("warns of a packet handler past 10 ms unless the document says otherwise", {
