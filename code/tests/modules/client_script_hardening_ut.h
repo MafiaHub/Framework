@@ -20,6 +20,8 @@
 #include "utils/vfs.h"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -173,5 +175,65 @@ MODULE(client_script_hardening, {
         UEQUALS(stopped.size(), 1u);
         STREQUALS(stopped.empty() ? "" : stopped[0].c_str(), "heap-filler");
         EQUALS(bystanderKeptRunning, true);
+    });
+
+    IT("resolves the global require from the module root and keeps the working directory to itself", {
+        {
+            Framework::Utils::Package::Writer writer;
+            writer.Add("package.json", "{\"name\":\"reqlib\",\"version\":\"1.0.0\",\"mafiahub\":{\"clientScripts\":[\"client.js\"]}}");
+            writer.Add("client.js", "");
+            writer.Add("helper.js", "module.exports = 7;");
+            std::string blob, zip, error;
+            EQUALS(writer.Build(nullptr, blob) && Framework::Utils::Package::Open(blob, nullptr, zip, error), true);
+            EQUALS(vfs.MountMemory(std::move(zip), "reqlib.zip", Framework::Utils::Vfs::ResourcePath("reqlib"), error), true);
+        }
+
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        // Set after Init, as the client does once it knows its cache.
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+
+        EQUALS(engine.Execute("if (globalThis.require('./reqlib/helper') !== 7) throw Error('not resolved from the module root');"), true);
+
+        // A miss says what was asked for, not where the game runs from: that path often holds the
+        // player's account name.
+        std::string cwd;
+        for (const char c : std::filesystem::current_path().string()) {
+            if (c == '\\' || c == '\'') {
+                cwd += '\\';
+            }
+            cwd += c;
+        }
+        EQUALS(engine.Execute("{ let message = ''; try { globalThis.require('./nowhere'); } catch (e) { message = e.message; } if (!message || message.includes('" + cwd + "')) throw Error('leaked: ' + message); }"), true);
+
+        engine.Shutdown();
+        vfs.Unmount("reqlib.zip");
+    });
+
+    IT("never resolves a module on the real disk while the module root is the mounted packages", {
+        // A real file a script could name by its absolute path.
+        const auto file = std::filesystem::temp_directory_path() / "fw_ut_real_module.js";
+        {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << "module.exports = 1;";
+        }
+
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        // From a real directory too: nothing a script holds may turn the lookup towards the disk.
+        STREQUALS(engine.ResolveModulePath(file.generic_string(), file.parent_path().generic_string()).c_str(), "");
+        STREQUALS(engine.ResolveModulePath("./fw_ut_real_module.js", file.parent_path().generic_string()).c_str(), "");
+        engine.Shutdown();
+
+        // With a real module root the same file resolves: the server-side and tooling case.
+        Framework::Scripting::V8Engine onDisk;
+        onDisk.SetModuleRootPath(file.parent_path().string());
+        EQUALS(onDisk.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(!onDisk.ResolveModulePath("./fw_ut_real_module.js", file.parent_path().string()).empty(), true);
+        onDisk.Shutdown();
+
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
     });
 });

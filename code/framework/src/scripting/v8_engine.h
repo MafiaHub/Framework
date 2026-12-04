@@ -103,6 +103,12 @@ namespace Framework::Scripting {
         void SetModuleRootPath(const std::string &path);
 
         /**
+         * Where the global require() resolves from: the module root, or the working directory
+         * when none is set.
+         */
+        std::string GetDefaultRequireDirectory() const;
+
+        /**
          * Clear cached modules and loader callback data.
          * Call this after stopping resources to avoid stale modules on reconnect.
          */

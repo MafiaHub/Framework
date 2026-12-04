@@ -77,6 +77,10 @@ namespace Framework::Scripting {
         _options.moduleRootPath = path;
     }
 
+    std::string V8Engine::GetDefaultRequireDirectory() const {
+        return _options.moduleRootPath.empty() ? std::filesystem::current_path().string() : _options.moduleRootPath;
+    }
+
     void V8Engine::ClearModuleCache() {
         // Must only be called after stopping resources.
         _moduleCache.clear();
@@ -376,10 +380,9 @@ namespace Framework::Scripting {
         v8::Local<v8::Context> context = _context.Get(_isolate);
         v8::Local<v8::Object> global   = context->Global();
 
-        // Default require uses cwd as the reference directory
-        const std::string cwd                       = std::filesystem::current_path().string();
-        v8::Local<v8::String> requireDir            = v8::String::NewFromUtf8(_isolate, cwd.c_str(), v8::NewStringType::kNormal, static_cast<int>(cwd.size())).ToLocalChecked();
-        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, RequireCallback, requireDir);
+        // No directory of its own: the global require resolves from wherever modules are allowed to
+        // come from when it is called (GetDefaultRequireDirectory), which may be set after Init.
+        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, RequireCallback, v8::String::Empty(_isolate));
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "require"), requireTmpl->GetFunction(context).ToLocalChecked()).Check();
     }
 
@@ -516,6 +519,13 @@ namespace Framework::Scripting {
             if (vfs.Contains(candidate + "/index.js")) {
                 return candidate + "/index.js";
             }
+            return "";
+        }
+
+        // The module root is the mounted packages: nothing on the real disk is a module, whatever
+        // directory or absolute path the script came up with. Without this, "/resources" below
+        // would be read as a directory of the current drive.
+        if (Utils::Vfs::IsVirtualPath(_options.moduleRootPath)) {
             return "";
         }
 
