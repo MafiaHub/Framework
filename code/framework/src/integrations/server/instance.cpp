@@ -553,6 +553,24 @@ namespace Framework::Integrations::Server {
         return key;
     }
 
+    bool SeedPackageSecret(nlohmann::json &document) {
+        const auto isSet = [&document](const char *key) {
+            const auto value = document.find(key);
+            return value != document.end() && value->is_string() && !value->get_ref<const std::string &>().empty();
+        };
+        if (isSet("package-secret") || isSet("server-token")) {
+            return false;
+        }
+
+        bool ok                                    = false;
+        const Framework::Utils::Crypto::Key secret = Framework::Utils::Crypto::GenerateKey(&ok);
+        if (!ok) {
+            return false;
+        }
+        document["package-secret"] = Framework::Utils::Crypto::ToHex(secret.data(), secret.size());
+        return true;
+    }
+
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts) {
         options.allow_unrecognised_options();
         options.add_options("MafiaHub Integrations server",
@@ -633,10 +651,16 @@ namespace Framework::Integrations::Server {
             // Write one instead of starting on invisible defaults. A generated file documents every
             // key the mod understands, which is the difference between a server operator being able
             // to see what is configurable and having to read the mod's source.
-            const nlohmann::json defaults = BuildDefaultConfigFile();
+            nlohmann::json defaults = BuildDefaultConfigFile();
+            // Only a secret that was written is used: one that could not be stored would change at
+            // every start, and with it every package hash the clients have cached.
+            const bool seeded = SeedPackageSecret(defaults);
             try {
                 configHandle.writeFile(defaults.dump(4));
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Wrote a default '{}'", _opts.modConfigFile);
+                if (seeded) {
+                    _opts.packageSecret = defaults["package-secret"].get<std::string>();
+                }
             }
             catch (const std::exception &ex) {
                 // Not fatal: the resolved defaults below are the same either way, the operator just

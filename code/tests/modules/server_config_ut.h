@@ -201,6 +201,34 @@ MODULE(server_config, {
         EQUALS(Framework::Integrations::Server::DerivePackageKey(withToken) != Framework::Integrations::Server::DerivePackageKey(compiledDefaults()), true);
     });
 
+    IT("gives a first-run config a random package secret", {
+        nlohmann::json first = {{"server-token", ""}, {"package-secret", ""}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(first), true);
+        const std::string secret = first["package-secret"].get<std::string>();
+        UEQUALS(secret.size(), Framework::Utils::Crypto::kKeySize * 2);
+
+        // Not derivable: another server's first run gets another one.
+        nlohmann::json second = {{"server-token", ""}, {"package-secret", ""}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(second), true);
+        EQUALS(second["package-secret"].get<std::string>() != secret, true);
+
+        // And it is what the key comes from once the document is applied.
+        auto seeded = compiledDefaults();
+        Framework::Integrations::Server::ApplyConfigDocument(first, seeded);
+        EQUALS(Framework::Integrations::Server::DerivePackageKey(seeded) != Framework::Integrations::Server::DerivePackageKey(compiledDefaults()), true);
+    });
+
+    IT("leaves a config that already has a secret or a server token alone", {
+        nlohmann::json withSecret = {{"server-token", ""}, {"package-secret", "mine"}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(withSecret), false);
+        STREQUALS(withSecret["package-secret"].get<std::string>().c_str(), "mine");
+
+        // The token already makes the key unguessable, and a mod may compile one in.
+        nlohmann::json withToken = {{"server-token", "token"}, {"package-secret", ""}};
+        EQUALS(Framework::Integrations::Server::SeedPackageSecret(withToken), false);
+        STREQUALS(withToken["package-secret"].get<std::string>().c_str(), "");
+    });
+
     IT("warns of a packet handler past 10 ms unless the document says otherwise", {
         EQUALS(resolve({}, {}).slowPacketHandlerWarnMs, 10);
         EQUALS(resolve({{"slow-packet-handler-ms", 0}}, {}).slowPacketHandlerWarnMs, 0);

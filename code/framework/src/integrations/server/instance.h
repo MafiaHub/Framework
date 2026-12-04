@@ -222,6 +222,9 @@ namespace Framework::Integrations::Server {
     // the command line. Each layer only touches the keys it actually carries.
     // The resource package key: stable for the same mod slug and secret, so it needs no storage.
     Framework::Utils::Crypto::Key DerivePackageKey(const InstanceOptions &opts);
+    // Gives a config document that is about to be written for the first time a random
+    // package-secret, unless it already carries one or a server token. False when it was left as is.
+    bool SeedPackageSecret(nlohmann::json &document);
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);
