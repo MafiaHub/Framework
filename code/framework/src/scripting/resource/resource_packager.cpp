@@ -200,8 +200,14 @@ namespace Framework::Scripting {
             selected.insert("package.json");
         }
 
+        // One spelling per file, the one the directory walks below produce: "./dist/a.js" and
+        // "dist/a.js" are the same script.
+        const auto normalize = [](const std::string &script) {
+            return std::filesystem::path(script).lexically_normal().generic_string();
+        };
+
         for (const auto &script : config.GetShippedPaths()) {
-            const std::string relative = std::filesystem::path(script).generic_string();
+            const std::string relative = normalize(script);
             if (!std::filesystem::exists(root / relative, ec)) {
                 outError = "script '" + relative + "' does not exist";
                 return false;
@@ -213,7 +219,7 @@ namespace Framework::Scripting {
         // declared for the client too is not the server's alone.
         std::set<std::string> excluded;
         for (const auto &script : config.serverScripts) {
-            const std::string relative = std::filesystem::path(script).generic_string();
+            const std::string relative = normalize(script);
             if (selected.contains(relative)) {
                 continue;
             }
@@ -251,7 +257,7 @@ namespace Framework::Scripting {
             const std::set<std::string> declared = selected;
             std::set<std::filesystem::path> scanned;
             for (const auto &script : config.GetShippedPaths()) {
-                const auto dir = (root / std::filesystem::path(script)).parent_path();
+                const auto dir = (root / normalize(script)).parent_path();
                 if (dir == root || !std::filesystem::exists(dir, ec)) {
                     continue;
                 }

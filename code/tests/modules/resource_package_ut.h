@@ -472,6 +472,48 @@ MODULE(resource_package, {
         std::filesystem::remove_all(root);
     });
 
+    IT("recognises a server script however the manifest spells its path", {
+        const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_spelling";
+        std::filesystem::remove_all(root);
+        writeFile(root / "package.json", "{\"name\":\"demo\"}");
+        writeFile(root / "dist" / "client.js", "client bytes");
+        writeFile(root / "dist" / "server.js", "SECRET server bytes");
+        writeFile(root / "dist" / "server.js.map", "SECRET server map");
+
+        bool ok = false;
+        const auto key = Framework::Utils::Crypto::GenerateKey(&ok);
+        EQUALS(ok, true);
+
+        const auto packageWith = [&](nlohmann::json mafiahub, Framework::Scripting::PackagedResource &out) {
+            nlohmann::json manifestJson = {{"name", "demo"}, {"version", "1.0.0"}, {"mafiahub", std::move(mafiahub)}};
+            Framework::Scripting::PackageManifest manifest;
+            if (!manifest.ParseJson(manifestJson)) {
+                return false;
+            }
+            std::string error;
+            return Framework::Scripting::ResourcePackager::Package("demo", root.string(), manifest, &key, out, error);
+        };
+
+        // Under a glob.
+        Framework::Scripting::PackagedResource globbed;
+        EQUALS(packageWith({{"clientScripts", nlohmann::json::array({"./dist/client.js"})},
+                            {"serverScripts", nlohmann::json::array({"./dist/server.js"})},
+                            {"files", nlohmann::json::array({"dist/**"})}},
+                   globbed),
+            true);
+        // package.json and the client script, once.
+        UEQUALS(globbed.fileCount, 2u);
+        EQUALS(!globbed.blob.contains("SECRET"), true);
+
+        // Under the scan.
+        Framework::Scripting::PackagedResource scanned;
+        EQUALS(packageWith({{"client", "dist/client.js"}, {"server", "dist/../dist/server.js"}}, scanned), true);
+        UEQUALS(scanned.fileCount, 2u);
+        EQUALS(!scanned.blob.contains("SECRET"), true);
+
+        std::filesystem::remove_all(root);
+    });
+
     IT("refuses to scan undeclared code out of a directory a server script lives in", {
         // Without mafiahub.files the scan cannot tell a server bundle's chunk from a client one.
         const auto root = std::filesystem::temp_directory_path() / "fwpak_ut_fallback_ambiguous";
