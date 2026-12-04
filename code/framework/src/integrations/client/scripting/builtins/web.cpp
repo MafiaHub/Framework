@@ -8,6 +8,8 @@
 
 #include "web.h"
 
+#include "web_limits.h"
+
 #include <core_modules.h>
 
 #include <gui/manager.h>
@@ -448,13 +450,25 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         bool visible = true, focus = false;
         if (args.Length() >= 2 && args[1]->IsObject()) {
             v8::Local<v8::Object> options = args[1].As<v8::Object>();
-            width                         = GetIntOption(isolate, context, options, "width", 0);
-            height                        = GetIntOption(isolate, context, options, "height", 0);
+            width                         = WebLimits::ClampDimension(GetIntOption(isolate, context, options, "width", 0));
+            height                        = WebLimits::ClampDimension(GetIntOption(isolate, context, options, "height", 0));
             x                             = GetIntOption(isolate, context, options, "x", 0);
             y                             = GetIntOption(isolate, context, options, "y", 0);
-            zIndex                        = GetIntOption(isolate, context, options, "zIndex", 0);
+            zIndex                        = WebLimits::ClampZIndex(GetIntOption(isolate, context, options, "zIndex", 0));
             visible                       = GetBoolOption(isolate, context, options, "visible", true);
             focus                         = GetBoolOption(isolate, context, options, "focus", false);
+        }
+
+        {
+            // Each view is a browser and a texture: one resource does not get to pile them up.
+            std::scoped_lock lock(_mutex);
+            const auto owned = std::count_if(_viewOwners.begin(), _viewOwners.end(), [&owner](const auto &entry) {
+                return entry.second == owner;
+            });
+            if (static_cast<std::size_t>(owned) >= WebLimits::kMaxViewsPerResource) {
+                ThrowError(isolate, "Web.createView: this resource already has the most views it may have");
+                return;
+            }
         }
 
         const int id = gui->CreateView(url, width, height, x, y);
@@ -476,7 +490,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             view->LockToOrigin(url);
             view->SetZIndex(zIndex);
             view->Display(visible);
-            if (focus) {
+            // Not while the player has just taken input back with Shift+Escape.
+            if (focus && !gui->IsScriptFocusHeld()) {
                 view->Focus(true);
             }
         }
@@ -553,6 +568,14 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         if (!view) {
             args.GetReturnValue().Set(false);
             return;
+        }
+        // The player took input back with Shift+Escape: a script does not take it again at once.
+        if (focused) {
+            auto *gui = CoreModules::GetWebManager();
+            if (gui && gui->IsScriptFocusHeld()) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
         }
         view->Focus(focused);
         args.GetReturnValue().Set(true);
@@ -644,8 +667,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         const int id     = args[0]->Int32Value(context).FromMaybe(-1);
-        const int width  = args[1]->Int32Value(context).FromMaybe(0);
-        const int height = args[2]->Int32Value(context).FromMaybe(0);
+        const int width  = WebLimits::ClampDimension(args[1]->Int32Value(context).FromMaybe(0));
+        const int height = WebLimits::ClampDimension(args[2]->Int32Value(context).FromMaybe(0));
 
         auto *view = GetCallerView(isolate, id);
         if (!view || width <= 0 || height <= 0) {

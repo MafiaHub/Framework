@@ -12,6 +12,7 @@
 #include <utils/path.h>
 #include <utils/process_shutdown.h>
 #include <utils/profiler.h>
+#include <utils/time.h>
 
 #include "gui/backend/view_d3d11.h"
 #include "gui/backend/view_d3d12.h"
@@ -504,6 +505,22 @@ namespace Framework::GUI {
 
     void Manager::ProcessKeyboardEvent(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) const {
         std::scoped_lock lock(_renderMutex);
+        // Shift+Escape is the player's, whatever page has the keyboard (see IsScriptFocusHeld).
+        if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam == VK_ESCAPE && (::GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+            bool released = false;
+            for (auto &view : _views) {
+                if (view->IsGarbageCollected() && view->HasFocus()) {
+                    view->Focus(false);
+                    released = true;
+                }
+            }
+            if (released) {
+                _scriptFocusHeldUntilMs.store(Utils::Time::GetTime() + kScriptFocusHoldMs);
+                Framework::Logging::GetLogger("Web")->info("Shift+Escape: input taken back from script web views");
+                return;
+            }
+        }
+
         // The keyboard has one reader: the topmost view that is shown and focused. Handed to every
         // focused view, a transparent one that a server's script keeps focused underneath would
         // read what the player types into the view above it.
@@ -645,6 +662,10 @@ namespace Framework::GUI {
                 ++it;
             }
         }
+    }
+
+    bool Manager::IsScriptFocusHeld() const {
+        return Utils::Time::GetTime() < _scriptFocusHeldUntilMs.load();
     }
 
     bool Manager::IsAnyViewFocused() const {

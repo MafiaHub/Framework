@@ -48,6 +48,9 @@ namespace Framework::GUI {
 
         // mutable so const readers can lock
         mutable std::recursive_mutex _renderMutex;
+        // Until when script views are kept without focus (IsScriptFocusHeld). Set from the
+        // keyboard path, which is const.
+        mutable std::atomic<int64_t> _scriptFocusHeldUntilMs {0};
 
         std::vector<std::unique_ptr<View>> _views;
 
@@ -98,6 +101,13 @@ namespace Framework::GUI {
 
         void CleanupViews();
         bool IsAnyViewFocused() const;
+
+        // The player's way out of a page a server's script keeps focused: Shift+Escape takes
+        // the keyboard and the mouse back from every script-created view, and for
+        // kScriptFocusHoldMs afterwards none of them may take focus again, so a script cannot
+        // simply focus its view anew before the player has opened the mod's own menu.
+        static constexpr int64_t kScriptFocusHoldMs = 10000;
+        bool IsScriptFocusHeld() const;
         bool IsAnyGCViewFocused() const;
         // Narrower than IsAnyViewFocused: a focused panel of buttons takes keys but types nothing.
         bool IsAnyViewTextInputFocused() const;
