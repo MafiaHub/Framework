@@ -336,12 +336,15 @@ namespace Framework::Scripting::Builtins {
         events->RegisterHandler(isolate, manager, eventName, handler, false, scope);
 
         // Return unsubscribe function - use CallbackContext for lifetime safety
-        v8::Local<v8::Object> data = v8::Object::New(isolate);
-        data->Set(context, v8pp::to_v8(isolate, "eventName"), args[0]).Check();
-        data->Set(context, v8pp::to_v8(isolate, "handler"), args[1]).Check();
-        data->Set(context, v8pp::to_v8(isolate, "resourceName"), v8pp::to_v8(isolate, resourceName)).Check();
-        data->Set(context, v8pp::to_v8(isolate, "context"), v8::External::New(isolate, ctx)).Check();
-        data->Set(context, v8pp::to_v8(isolate, "scope"), v8::Integer::New(isolate, static_cast<int>(scope))).Check();
+        // No prototype and own data properties only: an accessor a script puts on Object.prototype
+        // must neither swallow what is stored here nor answer for it when it is read back, least
+        // of all for the native pointer.
+        v8::Local<v8::Object> data = v8::Object::New(isolate, v8::Null(isolate), nullptr, nullptr, 0);
+        data->CreateDataProperty(context, v8pp::to_v8(isolate, "eventName"), args[0]).Check();
+        data->CreateDataProperty(context, v8pp::to_v8(isolate, "handler"), args[1]).Check();
+        data->CreateDataProperty(context, v8pp::to_v8(isolate, "resourceName"), v8pp::to_v8(isolate, resourceName)).Check();
+        data->CreateDataProperty(context, v8pp::to_v8(isolate, "context"), v8::External::New(isolate, ctx)).Check();
+        data->CreateDataProperty(context, v8pp::to_v8(isolate, "scope"), v8::Integer::New(isolate, static_cast<int>(scope))).Check();
 
         v8::Local<v8::Function> unsubscribe = v8::Function::New(
             context,
@@ -350,7 +353,10 @@ namespace Framework::Scripting::Builtins {
                 v8::Local<v8::Context> localCtx = iso->GetCurrentContext();
                 v8::Local<v8::Object> d         = info.Data().As<v8::Object>();
 
-                v8::Local<v8::Value> ctxVal  = d->Get(localCtx, v8pp::to_v8(iso, "context")).ToLocalChecked();
+                v8::Local<v8::Value> ctxVal = d->Get(localCtx, v8pp::to_v8(iso, "context")).ToLocalChecked();
+                if (!ctxVal->IsExternal()) {
+                    return;
+                }
                 CallbackContext *callbackCtx = static_cast<CallbackContext *>(ctxVal.As<v8::External>()->Value());
 
                 // Check if the Events instance is still valid before accessing
@@ -368,6 +374,9 @@ namespace Framework::Scripting::Builtins {
                 v8::Local<v8::Value> resVal   = d->Get(localCtx, v8pp::to_v8(iso, "resourceName")).ToLocalChecked();
                 v8::Local<v8::Value> scopeVal = d->Get(localCtx, v8pp::to_v8(iso, "scope")).ToLocalChecked();
 
+                if (!evtVal->IsString() || !hndVal->IsFunction() || !resVal->IsString()) {
+                    return;
+                }
                 std::string evt             = v8pp::from_v8<std::string>(iso, evtVal);
                 v8::Local<v8::Function> hnd = hndVal.As<v8::Function>();
                 std::string resName         = v8pp::from_v8<std::string>(iso, resVal);
