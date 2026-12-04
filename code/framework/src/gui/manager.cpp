@@ -504,8 +504,17 @@ namespace Framework::GUI {
 
     void Manager::ProcessKeyboardEvent(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) const {
         std::scoped_lock lock(_renderMutex);
+        // The keyboard has one reader: the topmost view that is shown and focused. Handed to every
+        // focused view, a transparent one that a server's script keeps focused underneath would
+        // read what the player types into the view above it.
+        GUI::View *target = nullptr;
         for (auto &view : _views) {
-            view->ProcessKeyboardEvent(hWnd, msg, wParam, lParam);
+            if (view->HasFocus() && view->ShouldDisplay() && (!target || view->GetZIndex() >= target->GetZIndex())) {
+                target = view.get();
+            }
+        }
+        if (target) {
+            target->ProcessKeyboardEvent(hWnd, msg, wParam, lParam);
         }
     }
 
