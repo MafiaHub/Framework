@@ -102,6 +102,11 @@ Every payload carries `viewId` in addition to the fields below.
   page whitelist: each view is locked to one origin, and that lock is what this
   event reports.
 
+`Web.createView` and `Web.loadURL` load `fw://` pages and `https://` pages on a
+public host, and throw for anything else: `http:`, `file:`, `javascript:`,
+`data:`, the browser's internal pages, and `https` on `localhost` or a private
+address.
+
 ## Examples
 
 ```js
