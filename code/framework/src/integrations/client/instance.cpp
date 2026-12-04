@@ -1026,6 +1026,12 @@ namespace Framework::Integrations::Client {
         // Let the system know where our scripts are stored
         SetAssetCachePath(cacheDir);
 
+        // And where this server's pages keep their browser storage: apart from every other
+        // server's, so one cannot read or plant what another's UI stores.
+        if (_webManager) {
+            _webManager->SetScriptViewProfile(std::to_string(_currentState.serverIDHash));
+        }
+
         // Pre-packaging builds left plaintext resource directories here, which discovery would
         // still pick up and run unverified. Only .fwpak containers belong in the cache.
         PurgeLegacyPlaintextCache(cacheDir);

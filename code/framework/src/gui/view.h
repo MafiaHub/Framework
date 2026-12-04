@@ -28,6 +28,7 @@
 #include "view_events.h"
 
 #include "include/cef_browser.h"
+#include "include/cef_request_context.h"
 
 #include "cef/client.h"
 #include "cef/display_handler.h"
@@ -52,6 +53,7 @@ namespace Framework::GUI {
 
       protected:
         CefRefPtr<CefBrowser> _browser;
+        CefRefPtr<CefRequestContext> _requestContext;
         CefRefPtr<CEF::Client> _cefClient;
         CefRefPtr<CEF::RenderHandler> _renderHandler;
         CefRefPtr<CEF::LifeSpanHandler> _lifeSpanHandler;
@@ -234,6 +236,12 @@ namespace Framework::GUI {
 
         bool IsGarbageCollected() const {
             return _garbageCollected;
+        }
+
+        // The browser storage the view lives in (cookies, localStorage, IndexedDB, cache). Null
+        // is the client's one global profile. Takes effect in Init.
+        void SetRequestContext(CefRefPtr<CefRequestContext> context) {
+            _requestContext = context;
         }
 
         // For a view whose page a server's script chose: the page gets no camera, microphone,

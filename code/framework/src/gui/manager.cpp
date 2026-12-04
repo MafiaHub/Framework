@@ -24,6 +24,8 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -294,6 +296,7 @@ namespace Framework::GUI {
         }
         const std::filesystem::path &cacheRoot = cacheProfile->first;
         _cacheProfileLock                      = cacheProfile->second;
+        _cacheRoot                             = cacheRoot;
         CefString(&settings.root_cache_path)   = cacheRoot.wstring();
         CefString(&settings.cache_path)        = cacheRoot.wstring();
 
@@ -536,6 +539,45 @@ namespace Framework::GUI {
     }
 
     int Manager::CreateView(const std::string &url, int width, int height, int offsetX, int offsetY) {
+        return CreateViewIn(nullptr, url, width, height, offsetX, offsetY);
+    }
+
+    int Manager::CreateScriptView(const std::string &url, int width, int height, int offsetX, int offsetY) {
+        return CreateViewIn(_scriptViewContext, url, width, height, offsetX, offsetY);
+    }
+
+    void Manager::SetScriptViewProfile(const std::string &name) {
+        _scriptViewContext = nullptr;
+        if (!_cefInitialized || name.empty()) {
+            return;
+        }
+        // It becomes a directory name.
+        const bool plain = std::all_of(name.begin(), name.end(), [](unsigned char c) {
+            return std::isalnum(c) != 0 || c == '-' || c == '_';
+        });
+        if (!plain || name.size() > 64) {
+            Framework::Logging::GetLogger("Web")->warn("'{}' cannot name a browser profile; script views share the global one", name);
+            return;
+        }
+
+        // A child of root_cache_path, as CEF requires of a context that persists.
+        CefRequestContextSettings settings;
+        CefString(&settings.cache_path)      = (_cacheRoot / "servers" / name).wstring();
+        CefRefPtr<CefRequestContext> context = CefRequestContext::CreateContext(settings, nullptr);
+        // The global registrations do not reach a context of its own: without the resource
+        // scheme a script view could not load a single fw:// page.
+        if (!context || !context->RegisterSchemeHandlerFactory(Resources::kResourceScheme, "", _resourceRegistry)) {
+            Framework::Logging::GetLogger("Web")->warn("Could not set up browser profile '{}'; script views share the global one", name);
+            return;
+        }
+        for (const auto &[schema, domain] : _domainSchemeHandlers) {
+            context->RegisterSchemeHandlerFactory(schema, domain, _cefApp);
+        }
+        _scriptViewContext = context;
+        Framework::Logging::GetLogger("Web")->debug("Script views use browser profile '{}'", name);
+    }
+
+    int Manager::CreateViewIn(CefRefPtr<CefRequestContext> context, const std::string &url, int width, int height, int offsetX, int offsetY) {
         if (!_cefInitialized) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: CEF is not initialized");
             return -1;
@@ -566,6 +608,7 @@ namespace Framework::GUI {
             return -1;
         }
 
+        view->SetRequestContext(context);
         if (auto result = view->Init(url, width, height, offsetX, offsetY, _gpuAccelerated); !result) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: {}", result.GetError().message);
             return -1;
@@ -731,6 +774,10 @@ namespace Framework::GUI {
     void Manager::RegisterSchemeHandlerFactory(const std::string &schema, const std::string &domain, Framework::GUI::CEF::SchemaHandlerFactoryCallback callback) {
         _cefApp->RegisterSchemeHandlerFactory(schema, domain, callback);
         CefRegisterSchemeHandlerFactory(schema, domain, _cefApp);
+        _domainSchemeHandlers.emplace_back(schema, domain);
+        if (_scriptViewContext) {
+            _scriptViewContext->RegisterSchemeHandlerFactory(schema, domain, _cefApp);
+        }
     }
 
     void Manager::RegisterResourceRoot(const std::string &host, std::shared_ptr<Resources::ResourceProvider> provider) {

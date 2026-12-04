@@ -471,7 +471,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             }
         }
 
-        const int id = gui->CreateView(url, width, height, x, y);
+        const int id = gui->CreateScriptView(url, width, height, x, y);
         if (id < 0) {
             ThrowError(isolate, "Web.createView: failed to create web view");
             return;
