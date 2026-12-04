@@ -236,6 +236,15 @@ namespace Framework::GUI {
             return _garbageCollected;
         }
 
+        // For a view whose page a server's script chose: the page gets no camera, microphone,
+        // dialogs, downloads or context menu, and may not request anything on the player's own
+        // machine or network (CEF::Client::SetRestricted). Call right after the view is created.
+        void SetRestricted(bool restricted) {
+            if (_cefClient) {
+                _cefClient->SetRestricted(restricted);
+            }
+        }
+
         inline void AddEventListener(const std::string &eventName, const EventCallback &proc) {
             if (!_sdk) {
                 return;

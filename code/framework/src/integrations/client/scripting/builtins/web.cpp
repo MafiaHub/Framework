@@ -470,6 +470,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         if (auto *view = gui->GetView(id)) {
             view->SetGarbageCollected(true);
+            view->SetRestricted(true);
             // before LockToOrigin, so its originChange is queued too
             AttachViewEvents(view, id);
             view->LockToOrigin(url);
