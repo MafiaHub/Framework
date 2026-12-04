@@ -275,6 +275,11 @@ namespace Framework::Scripting::Builtins {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, methodName + ": must be called from within a resource")));
             return;
         }
+        if (manager && !manager->AcceptsHandlersFrom(resourceName)) {
+            std::string methodName = std::string("Events.") + EventApiName(scope == HandlerScope::Client, once ? "once" : "on");
+            isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, methodName + ": resource '" + resourceName + "' is not running")));
+            return;
+        }
 
         EventHandler entry;
         entry.callback.Reset(isolate, handler);
@@ -330,6 +335,11 @@ namespace Framework::Scripting::Builtins {
 
         if (resourceName.empty()) {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, std::string("Events.") + api + ": must be called from within a resource")));
+            return;
+        }
+        // Here as well as in RegisterHandler: nothing below may run with its exception pending.
+        if (!manager->AcceptsHandlersFrom(resourceName)) {
+            isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, std::string("Events.") + api + ": resource '" + resourceName + "' is not running")));
             return;
         }
 

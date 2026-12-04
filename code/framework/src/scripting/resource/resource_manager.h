@@ -220,6 +220,14 @@ namespace Framework::Scripting {
         ResourceState GetResourceState(std::string_view name) const;
 
         /**
+         * Whether script running as |name| may still register a handler. False for a resource
+         * that is being stopped or has stopped: what runs then (a rejection handler, a stop
+         * handler) would leave a handler nothing removes. A name that is no resource is not
+         * judged here.
+         */
+        bool AcceptsHandlersFrom(std::string_view name) const;
+
+        /**
          * Get a resource by name (const access).
          * @return Pointer to resource, or nullptr if not found
          */

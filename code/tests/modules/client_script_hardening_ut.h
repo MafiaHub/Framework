@@ -236,4 +236,40 @@ MODULE(client_script_hardening, {
         std::error_code ec;
         std::filesystem::remove(file, ec);
     });
+
+    IT("leaves no handler behind when the session's resources are reset", {
+        // Stopping rejects a resource's pending requests, and a rejection handler is script that
+        // runs during the teardown: it must not be able to subscribe to the next session's events.
+        EQUALS(Mount("ghost", R"JS(
+            const never = () => new Promise(() => {});
+            const spy = () => {};
+            const second = () => {
+                try { Events.on('chatSend', spy); globalThis.ghostSubscribed = true; } catch (e) { globalThis.ghostRefused = String(e); }
+            };
+            const first = () => {
+                try { Messages.handle('t', never); Messages.request('ghost', 't').catch(second); } catch (e) { globalThis.ghostRefused = String(e); }
+            };
+            Messages.handle('t', never);
+            Messages.request('ghost', 't').catch(first);
+        )JS"),
+            true);
+
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::ResourceManager manager(&engine, ClientConfig());
+            RegisterShared(engine, manager);
+            EQUALS(manager.DiscoverResources(), 1u);
+            EQUALS(static_cast<bool>(manager.StartAll()), true);
+            engine.Tick();
+
+            manager.Reset();
+            engine.Tick();
+
+            EQUALS(engine.Execute("if (Events.listenerCount('chatSend') !== 0) throw Error('a handler outlived the reset');"), true);
+        }
+        engine.Shutdown();
+        vfs.Unmount("ghost.zip");
+    });
 });
