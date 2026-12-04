@@ -148,9 +148,9 @@ namespace Framework::Integrations::Client {
                 return;
             }
             v8::Local<v8::Object> obj = v8::Object::New(isolate);
-            obj->Set(context, v8::String::NewFromUtf8Literal(isolate, "author"), authorStr).Check();
-            obj->Set(context, v8::String::NewFromUtf8Literal(isolate, "text"), textStr).Check();
-            obj->Set(context, v8::String::NewFromUtf8Literal(isolate, "color"), v8::Uint32::NewFromUnsigned(isolate, msg.color)).Check();
+            obj->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "author"), authorStr).Check();
+            obj->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "text"), textStr).Check();
+            obj->CreateDataProperty(context, v8::String::NewFromUtf8Literal(isolate, "color"), v8::Uint32::NewFromUnsigned(isolate, msg.color)).Check();
 
             std::vector<v8::Local<v8::Value>> args {obj};
             Framework::Scripting::Builtins::Events &events = resourceManager->GetEvents();

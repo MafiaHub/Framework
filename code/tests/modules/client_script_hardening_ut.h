@@ -9,6 +9,7 @@
 #pragma once
 
 #include "integrations/client/scripting/builtins/session_setting.h"
+#include "scripting/builtins/builtins.h"
 #include "scripting/builtins/console.h"
 #include "scripting/builtins/events.h"
 #include "scripting/builtins/exports.h"
@@ -305,5 +306,30 @@ MODULE(client_script_hardening, {
         setting.Forget();
         setting.Restore(restore);
         EQUALS(restores, 1);
+    });
+
+    IT("builds its return values whatever setters a script put on the shared prototypes", {
+        // A value object is filled in natively; an inherited setter that throws must not be what
+        // the native code runs into.
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::EngineScope scope(&engine);
+            Framework::Scripting::Builtins::RegisterValueTypes(scope.Isolate(), scope.Context()->Global());
+        }
+        EQUALS(engine.Execute(R"JS(
+            for (const key of ['x', 'y', 'z', 'w', 'r', 'g', 'b', 'a']) {
+                Object.defineProperty(Object.prototype, key, { configurable: true, set(v) { throw Error('setter ran'); } });
+            }
+            const v2 = new Vector2(1, 2).toJSON();
+            const v3 = new Vector3(1, 2, 3).toJSON();
+            const v4 = new Vector4(1, 2, 3, 4).toJSON();
+            const q = new Quaternion(1, 0, 0, 0).toJSON();
+            const c = new Color(1, 2, 3, 4).toJSON();
+            if (v2.y !== 2 || v3.z !== 3 || v4.w !== 4 || q.w !== 1 || c.a !== 4) throw Error('values lost');
+        )JS"),
+            true);
+        engine.Shutdown();
     });
 });

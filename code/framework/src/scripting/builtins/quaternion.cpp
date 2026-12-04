@@ -100,10 +100,10 @@ namespace Framework::Scripting::Builtins {
             auto iso = info.GetIsolate();
             auto ctx = iso->GetCurrentContext();
             auto obj = v8::Object::New(iso);
-            obj->Set(ctx, v8pp::to_v8(iso, "w"), v8::Number::New(iso, self->getW())).Check();
-            obj->Set(ctx, v8pp::to_v8(iso, "x"), v8::Number::New(iso, self->getX())).Check();
-            obj->Set(ctx, v8pp::to_v8(iso, "y"), v8::Number::New(iso, self->getY())).Check();
-            obj->Set(ctx, v8pp::to_v8(iso, "z"), v8::Number::New(iso, self->getZ())).Check();
+            obj->CreateDataProperty(ctx, v8pp::to_v8(iso, "w"), v8::Number::New(iso, self->getW())).Check();
+            obj->CreateDataProperty(ctx, v8pp::to_v8(iso, "x"), v8::Number::New(iso, self->getX())).Check();
+            obj->CreateDataProperty(ctx, v8pp::to_v8(iso, "y"), v8::Number::New(iso, self->getY())).Check();
+            obj->CreateDataProperty(ctx, v8pp::to_v8(iso, "z"), v8::Number::New(iso, self->getZ())).Check();
             info.GetReturnValue().Set(obj);
         }));
 

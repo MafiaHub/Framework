@@ -194,7 +194,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         v8::Local<v8::Object> BuildViewEventPayload(v8::Isolate *isolate, v8::Local<v8::Context> context, int viewId, const Framework::GUI::ViewEventData &data) {
             v8::Local<v8::Object> payload = v8::Object::New(isolate);
             const auto set                = [&](const char *key, v8::Local<v8::Value> value) {
-                payload->Set(context, v8pp::to_v8(isolate, key), value).Check();
+                payload->CreateDataProperty(context, v8pp::to_v8(isolate, key), value).Check();
             };
             const auto setString = [&](const char *key, const std::string &value) {
                 set(key, v8pp::to_v8(isolate, value));
@@ -849,8 +849,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         v8::Local<v8::Object> result = v8::Object::New(isolate);
-        result->Set(context, v8pp::to_v8(isolate, "width"), v8pp::to_v8(isolate, width)).Check();
-        result->Set(context, v8pp::to_v8(isolate, "height"), v8pp::to_v8(isolate, height)).Check();
+        result->CreateDataProperty(context, v8pp::to_v8(isolate, "width"), v8pp::to_v8(isolate, width)).Check();
+        result->CreateDataProperty(context, v8pp::to_v8(isolate, "height"), v8pp::to_v8(isolate, height)).Check();
         args.GetReturnValue().Set(result);
     }
 

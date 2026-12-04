@@ -342,7 +342,7 @@ namespace Framework::Scripting::Builtins {
                 }
                 v8::Local<v8::Array> out            = v8::Array::New(isolate, static_cast<int>(keys.size()));
                 for (size_t i = 0; i < keys.size(); ++i) {
-                    out->Set(context, static_cast<uint32_t>(i), v8pp::to_v8(isolate, keys[i])).Check();
+                    out->CreateDataProperty(context, static_cast<uint32_t>(i), v8pp::to_v8(isolate, keys[i])).Check();
                 }
                 info.GetReturnValue().Set(out);
             },
