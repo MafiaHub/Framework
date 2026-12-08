@@ -33,13 +33,41 @@ namespace Framework::Graphics {
                     color.b <= 0.04045 ? color.b / 12.92 : pow((color.b + 0.055) / 1.055, 2.4));
             }
 
+            // SMPTE ST 2084, from absolute luminance (nits) to the PQ signal.
+            float3 ToPQ(float3 nits) {
+                const float m1 = 0.1593017578125;
+                const float m2 = 78.84375;
+                const float c1 = 0.8359375;
+                const float c2 = 18.8515625;
+                const float c3 = 18.6875;
+                float3 y = pow(saturate(nits / 10000.0), m1);
+                return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+            }
+
+            // BT.709 primaries to BT.2020 primaries, both linear (ITU-R BT.2087).
+            static const float3x3 kRec709ToRec2020 = {
+                0.6274040, 0.3292820, 0.0433136,
+                0.0690970, 0.9195400, 0.0113612,
+                0.0163916, 0.0880132, 0.8955950,
+            };
+
+            // Alpha is coverage, not a color channel. Decode the straight color
+            // and then premultiply again for ONE / INV_SRC_ALPHA blending.
             float4 PS(float4 position : SV_Position) : SV_Target {
                 float4 color = overlay.Load(int3(int2(position.xy), 0));
-                // Alpha is coverage, not a color channel. Decode the straight color
-                // and then premultiply again for ONE / INV_SRC_ALPHA blending.
                 if (color.a == 0)
                     return 0;
                 return float4(ToLinear(saturate(color.rgb / color.a)) * color.a * brightnessScale, color.a);
+            }
+
+            // HDR10 blends in the PQ signal, as SDR blends in the sRGB one: opaque UI
+            // lands exactly, and edges and translucency mix perceptually.
+            float4 PSHDR10(float4 position : SV_Position) : SV_Target {
+                float4 color = overlay.Load(int3(int2(position.xy), 0));
+                if (color.a == 0)
+                    return 0;
+                float3 nits = mul(kRec709ToRec2020, ToLinear(saturate(color.rgb / color.a))) * (80.0 * brightnessScale);
+                return float4(ToPQ(nits) * color.a, color.a);
             }
         )";
 
@@ -56,9 +84,10 @@ namespace Framework::Graphics {
         // Build a replacement transactionally so a failed allocation can be retried.
         D3D12UICompositor replacement;
         replacement._rootSignature = _rootSignature;
-        replacement._pipeline      = _pipeline;
+        replacement._scRGBPipeline = _scRGBPipeline;
+        replacement._hdr10Pipeline = _hdr10Pipeline;
         HRESULT result;
-        if (!replacement._pipeline) {
+        if (!replacement._scRGBPipeline || !replacement._hdr10Pipeline) {
             D3D12_DESCRIPTOR_RANGE range {};
             range.RangeType      = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             range.NumDescriptors = 1;
@@ -74,10 +103,11 @@ namespace Framework::Graphics {
             rootDesc.NumParameters = 2;
             rootDesc.pParameters   = parameters;
 
-            Microsoft::WRL::ComPtr<ID3DBlob> root, vs, ps;
+            Microsoft::WRL::ComPtr<ID3DBlob> root, vs, ps, psHDR10;
             if (FAILED(result = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &root, nullptr)) || FAILED(result = device->CreateRootSignature(0, root->GetBufferPointer(), root->GetBufferSize(), IID_PPV_ARGS(&replacement._rootSignature)))
                 || FAILED(result = D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, "VS", "vs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs, nullptr))
-                || FAILED(result = D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps, nullptr))) {
+                || FAILED(result = D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps, nullptr))
+                || FAILED(result = D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, "PSHDR10", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &psHDR10, nullptr))) {
                 return result;
             }
 
@@ -108,7 +138,12 @@ namespace Framework::Graphics {
             blend.DestBlendAlpha                                    = D3D12_BLEND_INV_SRC_ALPHA;
             blend.BlendOpAlpha                                      = D3D12_BLEND_OP_ADD;
             blend.RenderTargetWriteMask                             = D3D12_COLOR_WRITE_ENABLE_ALL;
-            if (FAILED(result = device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&replacement._pipeline)))) {
+            if (FAILED(result = device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&replacement._scRGBPipeline)))) {
+                return result;
+            }
+            pipeline.PS            = {psHDR10->GetBufferPointer(), psHDR10->GetBufferSize()};
+            pipeline.RTVFormats[0] = DXGI_FORMAT_R10G10B10A2_UNORM;
+            if (FAILED(result = device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&replacement._hdr10Pipeline)))) {
                 return result;
             }
         }
@@ -161,13 +196,13 @@ namespace Framework::Graphics {
         commands->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     }
 
-    void D3D12UICompositor::Composite(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE target, float brightnessScale) {
+    void D3D12UICompositor::Composite(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE target, Output output, float brightnessScale) {
         TransitionResource(commands, _surface.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         commands->OMSetRenderTargets(1, &target, FALSE, nullptr);
         auto *heap = _srvHeap.Get();
         commands->SetDescriptorHeaps(1, &heap);
         commands->SetGraphicsRootSignature(_rootSignature.Get());
-        commands->SetPipelineState(_pipeline.Get());
+        commands->SetPipelineState(output == Output::HDR10 ? _hdr10Pipeline.Get() : _scRGBPipeline.Get());
         commands->SetGraphicsRootDescriptorTable(0, _srvHeap->GetGPUDescriptorHandleForHeapStart());
         commands->SetGraphicsRoot32BitConstants(1, 1, &brightnessScale, 0);
         const D3D12_VIEWPORT viewport {0, 0, static_cast<float>(_width), static_cast<float>(_height), 0, 1};

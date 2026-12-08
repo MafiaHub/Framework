@@ -42,7 +42,7 @@ namespace Framework::GUI {
             }
             state->CommandList->RSSetScissorRects(1, &scissor);
             const float rect[4] {(image.x - data->DisplayPos.x) * 2 / data->DisplaySize.x - 1, 1 - (image.y - data->DisplayPos.y) * 2 / data->DisplaySize.y, image.width * 2 / data->DisplaySize.x, -image.height * 2 / data->DisplaySize.y};
-            const auto format    = Graphics::D3D12UICompositor::RenderFormat(image.backend->GetCurrentBackBuffer()->GetDesc().Format);
+            const auto format    = Graphics::D3D12UICompositor::RenderFormat(image.backend->GetCurrentBackBuffer()->GetDesc().Format, image.backend->GetOutputColorSpace());
             const HRESULT result = image.backend->GetPremultipliedImage().Draw(state->Device, state->CommandList, format, image.texture, rect);
             if (FAILED(result)) {
                 Framework::Logging::GetLogger("Web")->error("DX12 premultiplied image pipeline failed: {:#x}", static_cast<unsigned>(result));
