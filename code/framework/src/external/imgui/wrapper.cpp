@@ -233,7 +233,7 @@ namespace Framework::External::ImGUI {
 #ifdef FW_IMGUI_DX12
     void Wrapper::InitDX12Backend() {
         const auto renderBackend = _config.renderer->GetD3D12Backend();
-        const auto rtvFormat     = Graphics::D3D12UICompositor::RenderFormat(renderBackend->GetBackBufferFormat());
+        const auto rtvFormat     = Graphics::D3D12UICompositor::RenderFormat(renderBackend->GetBackBufferFormat(), renderBackend->GetOutputColorSpace());
         _dx12RtvFormat           = static_cast<int>(rtvFormat);
         Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->info("ImGui DX12 pipeline format {}, back buffer format {}", _dx12RtvFormat, static_cast<int>(renderBackend->GetBackBufferFormat()));
 
@@ -251,7 +251,7 @@ namespace Framework::External::ImGUI {
 
     void Wrapper::SyncDX12RtvFormat() {
         const auto renderBackend = _config.renderer->GetD3D12Backend();
-        if (static_cast<int>(Graphics::D3D12UICompositor::RenderFormat(renderBackend->GetBackBufferFormat())) == _dx12RtvFormat) {
+        if (static_cast<int>(Graphics::D3D12UICompositor::RenderFormat(renderBackend->GetBackBufferFormat(), renderBackend->GetOutputColorSpace())) == _dx12RtvFormat) {
             return;
         }
 
@@ -324,12 +324,14 @@ namespace Framework::External::ImGUI {
             }
             const auto description = backBuffer->GetDesc();
             auto *commands         = renderBackend->GetGraphicsCommandList();
-            if (static_cast<int>(Graphics::D3D12UICompositor::RenderFormat(description.Format)) != _dx12RtvFormat) {
+            const auto colorSpace  = renderBackend->GetOutputColorSpace();
+            if (static_cast<int>(Graphics::D3D12UICompositor::RenderFormat(description.Format, colorSpace)) != _dx12RtvFormat) {
                 // SyncDX12RtvFormat may defer a rebuild if its GPU drain fails.
                 return Framework::Error("DX12 UI render-target format change is pending");
             }
-            const bool linearOutput = description.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-            if (linearOutput) {
+            const auto output    = Graphics::D3D12UICompositor::OutputFor(description.Format, colorSpace);
+            const bool composite = output != Graphics::D3D12UICompositor::Output::Direct;
+            if (composite) {
                 const auto width = static_cast<UINT>(description.Width);
                 if (!_dx12Compositor.Matches(width, description.Height)) {
                     if (!renderBackend->WaitForGpu()) {
@@ -344,8 +346,8 @@ namespace Framework::External::ImGUI {
                 _dx12Compositor.Begin(commands);
             }
             ImGui_ImplDX12_RenderDrawData(drawData, commands);
-            if (linearOutput) {
-                _dx12Compositor.Composite(commands, renderBackend->GetCurrentRenderTarget(), _hdrUIBrightnessScale.load(std::memory_order_relaxed));
+            if (composite) {
+                _dx12Compositor.Composite(commands, renderBackend->GetCurrentRenderTarget(), output, _hdrUIBrightnessScale.load(std::memory_order_relaxed));
                 auto *heap = renderBackend->GetSRVHeap();
                 commands->SetDescriptorHeaps(1, &heap);
             }

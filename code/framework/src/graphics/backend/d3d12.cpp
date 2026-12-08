@@ -158,7 +158,11 @@ namespace Framework::Graphics {
             return;
         }
         std::lock_guard lock(_backBufferDescMutex);
-        _backBufferDesc = {desc.Format, desc.Width, desc.Height};
+        _backBufferDesc = {desc.Format, desc.Width, desc.Height, _requestedColorSpace.load(std::memory_order_relaxed)};
+    }
+
+    void D3D12Backend::SetOutputColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace) {
+        _requestedColorSpace.store(colorSpace, std::memory_order_relaxed);
     }
 
     void D3D12Backend::Begin() {
@@ -238,6 +242,11 @@ namespace Framework::Graphics {
     DXGI_FORMAT D3D12Backend::GetBackBufferFormat() const {
         std::lock_guard lock(_backBufferDescMutex);
         return _backBufferDesc.format;
+    }
+
+    DXGI_COLOR_SPACE_TYPE D3D12Backend::GetOutputColorSpace() const {
+        std::lock_guard lock(_backBufferDescMutex);
+        return _backBufferDesc.colorSpace;
     }
 
     bool D3D12Backend::GetBackBufferSize(UINT &width, UINT &height) const {

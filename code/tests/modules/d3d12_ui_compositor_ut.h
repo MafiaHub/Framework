@@ -14,11 +14,13 @@
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace D3D12UICompositorTests {
     using Microsoft::WRL::ComPtr;
+    using Output = Framework::Graphics::D3D12UICompositor::Output;
 
     inline void Check(HRESULT result, const char *operation) {
         if (FAILED(result)) {
@@ -28,8 +30,37 @@ namespace D3D12UICompositorTests {
         }
     }
 
+    // CPU references for the HDR10 path, written from the standards rather than
+    // from the shader: IEC 61966-2-1 (sRGB), ITU-R BT.2087 and SMPTE ST 2084.
+    inline double SrgbToLinear(double value) {
+        return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    inline double NitsToPQ(double nits) {
+        const double y = std::pow(std::clamp(nits / 10000.0, 0.0, 1.0), 2610.0 / 16384.0);
+        return std::pow((3424.0 / 4096.0 + 2413.0 / 128.0 * y) / (1.0 + 2392.0 / 128.0 * y), 2523.0 / 32.0);
+    }
+
+    // Straight sRGB UI color to the HDR10 signal at whiteNits.
+    inline void SrgbToHDR10(const double (&srgb)[3], double whiteNits, double (&signal)[3]) {
+        static constexpr double rec709ToRec2020[3][3] = {
+            {0.6274040, 0.3292820, 0.0433136},
+            {0.0690970, 0.9195400, 0.0113612},
+            {0.0163916, 0.0880132, 0.8955950},
+        };
+        double linear[3];
+        for (int channel = 0; channel < 3; ++channel) {
+            linear[channel] = SrgbToLinear(srgb[channel]);
+        }
+        for (int row = 0; row < 3; ++row) {
+            const double value = rec709ToRec2020[row][0] * linear[0] + rec709ToRec2020[row][1] * linear[1] + rec709ToRec2020[row][2] * linear[2];
+            signal[row]        = NitsToPQ(value * whiteNits);
+        }
+    }
+
     // Five pixels suffice to test the real compiled compositor and blend state,
     // without a window, game, hardware GPU, or FrameworkClient/CEF dependency.
+    // The target is an FP16 (scRGB) or 10-bit (HDR10) back buffer.
     class RenderFixture final {
         ComPtr<ID3D12Device> _device;
         ComPtr<ID3D12CommandQueue> _queue;
@@ -43,9 +74,10 @@ namespace D3D12UICompositorTests {
         Framework::Graphics::D3D12UICompositor _compositor;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT _footprint {};
         UINT64 _fenceValue = 0;
+        DXGI_FORMAT _format;
 
       public:
-        RenderFixture() {
+        explicit RenderFixture(DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT): _format(format) {
             ComPtr<IDXGIFactory4> factory;
             ComPtr<IDXGIAdapter> adapter;
             Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
@@ -66,10 +98,10 @@ namespace D3D12UICompositorTests {
             texture.Height           = 1;
             texture.DepthOrArraySize = 1;
             texture.MipLevels        = 1;
-            texture.Format           = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            texture.Format           = _format;
             texture.SampleDesc.Count = 1;
             texture.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-            Check(_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&_target)), "Create FP16 target");
+            Check(_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&_target)), "Create target");
             D3D12_DESCRIPTOR_HEAP_DESC rtv {};
             rtv.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
             rtv.NumDescriptors = 1;
@@ -141,11 +173,10 @@ namespace D3D12UICompositorTests {
             Check(_device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&_pipeline)), "Create test pipeline");
         }
 
-        void Render(float scale, float (&pixels)[5][4]) {
+        void Render(Output output, float scale, const float (&scene)[4], float (&pixels)[5][4]) {
             Check(_allocator->Reset(), "Reset allocator");
             Check(_commands->Reset(_allocator.Get(), nullptr), "Reset commands");
-            const float scene[] = {0.25f, 0.5f, 2.0f, 0.25f};
-            const auto target   = _rtv->GetCPUDescriptorHandleForHeapStart();
+            const auto target = _rtv->GetCPUDescriptorHandleForHeapStart();
             _commands->ClearRenderTargetView(target, scene, 0, nullptr);
             _compositor.Begin(_commands.Get());
             _commands->SetGraphicsRootSignature(_root.Get());
@@ -163,7 +194,7 @@ namespace D3D12UICompositorTests {
                 _commands->DrawInstanced(3, 1, 0, 0);
             }
             // Pixel 4 remains cleared, exercising an empty overlay too.
-            _compositor.Composite(_commands.Get(), target, scale);
+            _compositor.Composite(_commands.Get(), target, output, scale);
             D3D12_RESOURCE_BARRIER barrier {};
             barrier.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             barrier.Transition.pResource   = _target.Get();
@@ -189,13 +220,25 @@ namespace D3D12UICompositorTests {
             // A null event blocks until completion and avoids owning a Win32 handle.
             Check(_fence->SetEventOnCompletion(_fenceValue, nullptr), "Wait for WARP readback");
             Check(_device->GetDeviceRemovedReason(), "WARP device status");
-            void *mapped = nullptr;
-            const D3D12_RANGE range {static_cast<SIZE_T>(_footprint.Offset), static_cast<SIZE_T>(_footprint.Offset) + sizeof(uint16_t) * 20};
-            Check(_readback->Map(0, &range, &mapped), "Map FP16 readback");
-            const auto *halves = reinterpret_cast<const uint16_t *>(static_cast<const unsigned char *>(mapped) + _footprint.Offset);
+            void *mapped          = nullptr;
+            const bool fp16       = _format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            const SIZE_T rowBytes = fp16 ? sizeof(uint16_t) * 20 : sizeof(uint32_t) * 5;
+            const D3D12_RANGE range {static_cast<SIZE_T>(_footprint.Offset), static_cast<SIZE_T>(_footprint.Offset) + rowBytes};
+            Check(_readback->Map(0, &range, &mapped), "Map readback");
+            const auto *row = static_cast<const unsigned char *>(mapped) + _footprint.Offset;
             for (int pixel = 0; pixel < 5; ++pixel) {
-                for (int channel = 0; channel < 4; ++channel) {
-                    pixels[pixel][channel] = DirectX::PackedVector::XMConvertHalfToFloat(halves[pixel * 4 + channel]);
+                if (fp16) {
+                    const auto *halves = reinterpret_cast<const uint16_t *>(row);
+                    for (int channel = 0; channel < 4; ++channel) {
+                        pixels[pixel][channel] = DirectX::PackedVector::XMConvertHalfToFloat(halves[pixel * 4 + channel]);
+                    }
+                }
+                else {
+                    const uint32_t packed = reinterpret_cast<const uint32_t *>(row)[pixel];
+                    for (int channel = 0; channel < 3; ++channel) {
+                        pixels[pixel][channel] = static_cast<float>((packed >> (10 * channel)) & 0x3ff) / 1023.0f;
+                    }
+                    pixels[pixel][3] = static_cast<float>(packed >> 30) / 3.0f;
                 }
             }
             const D3D12_RANGE noWrites {0, 0};
@@ -205,6 +248,25 @@ namespace D3D12UICompositorTests {
 } // namespace D3D12UICompositorTests
 
 MODULE(d3d12_ui_compositor, {
+    using Framework::Graphics::D3D12UICompositor;
+    using Output = D3D12UICompositor::Output;
+
+    IT("composites for scRGB always, for a 10-bit buffer only in the HDR10 color space", {
+        constexpr auto sdr  = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        constexpr auto pq   = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        constexpr auto fp16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        constexpr auto ten  = DXGI_FORMAT_R10G10B10A2_UNORM;
+        constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        EQUALS(D3D12UICompositor::OutputFor(fp16, sdr), Output::ScRGB);
+        EQUALS(D3D12UICompositor::OutputFor(ten, sdr), Output::Direct);
+        EQUALS(D3D12UICompositor::OutputFor(ten, pq), Output::HDR10);
+        EQUALS(D3D12UICompositor::OutputFor(rgba, pq), Output::Direct);
+        EQUALS(D3D12UICompositor::RenderFormat(ten, sdr), ten);
+        EQUALS(D3D12UICompositor::RenderFormat(ten, pq), rgba);
+        EQUALS(D3D12UICompositor::RenderFormat(fp16, sdr), rgba);
+        EQUALS(D3D12UICompositor::RenderFormat(DXGI_FORMAT_B8G8R8A8_UNORM, sdr), DXGI_FORMAT_B8G8R8A8_UNORM);
+    });
+
     IT("scales linear HDR UI RGB while preserving coverage, scene light and repeated scale changes on WARP", {
         bool passed = true;
         try {
@@ -217,7 +279,7 @@ MODULE(d3d12_ui_compositor, {
             constexpr float alpha     = 128.0f / 255;
             for (float scale : {1.0f, 5.0f, 1.0f}) {
                 float actual[5][4];
-                fixture.Render(scale, actual);
+                fixture.Render(Output::ScRGB, scale, scene, actual);
                 float expected[5][4] {};
                 for (int channel = 0; channel < 3; ++channel) {
                     expected[0][channel] = scale;
@@ -243,6 +305,51 @@ MODULE(d3d12_ui_compositor, {
         }
         catch (const std::exception &error) {
             printf("HDR compositor GPU regression could not complete: %s\n", error.what());
+            passed = false;
+        }
+        EQUALS(passed, true);
+    });
+
+    IT("encodes HDR10 UI as BT.2020 PQ at the scaled white while preserving coverage and the scene on WARP", {
+        bool passed = true;
+        try {
+            D3D12UICompositorTests::RenderFixture fixture(DXGI_FORMAT_R10G10B10A2_UNORM);
+            // The same overlay pixels as the scRGB test, as straight sRGB.
+            const double white[]       = {1.0, 1.0, 1.0};
+            const double opaque[]      = {128.0 / 255, 64.0 / 255, 10.0 / 255};
+            const double translucent[] = {1.0, 0.5, 0.25};
+            // A PQ scene signal; a UNORM target holds nothing above 1.
+            const float scene[]    = {0.25f, 0.5f, 0.75f, 1.0f};
+            constexpr double alpha = 128.0 / 255;
+            for (float scale : {1.0f, 2.5f, 1.0f}) {
+                double signal[3][3];
+                D3D12UICompositorTests::SrgbToHDR10(white, 80.0 * scale, signal[0]);
+                D3D12UICompositorTests::SrgbToHDR10(opaque, 80.0 * scale, signal[1]);
+                D3D12UICompositorTests::SrgbToHDR10(translucent, 80.0 * scale, signal[2]);
+                float actual[5][4];
+                fixture.Render(Output::HDR10, scale, scene, actual);
+                double expected[5][3] {};
+                for (int channel = 0; channel < 3; ++channel) {
+                    expected[0][channel] = signal[0][channel];
+                    expected[1][channel] = signal[1][channel];
+                    expected[2][channel] = signal[2][channel] * alpha + scene[channel] * (1 - alpha);
+                    expected[3][channel] = expected[4][channel] = scene[channel];
+                }
+                for (int pixel = 0; pixel < 5; ++pixel) {
+                    // RGB only: the 2-bit alpha of a 10-bit back buffer is not presented.
+                    for (int channel = 0; channel < 3; ++channel) {
+                        // Two 10-bit steps of room for rounding and WARP's pow; an
+                        // unconverted sRGB value is off by a tenth or more.
+                        if (!std::isfinite(actual[pixel][channel]) || std::abs(actual[pixel][channel] - expected[pixel][channel]) > 2.0 / 1023) {
+                            printf("scale %.1f pixel %d channel %d: expected %.6f, got %.6f\n", scale, pixel, channel, expected[pixel][channel], actual[pixel][channel]);
+                            passed = false;
+                        }
+                    }
+                }
+            }
+        }
+        catch (const std::exception &error) {
+            printf("HDR10 compositor GPU regression could not complete: %s\n", error.what());
             passed = false;
         }
         EQUALS(passed, true);
