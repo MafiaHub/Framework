@@ -11,6 +11,9 @@
 #include "backend.h"
 #include "d3d12_image.h"
 
+#include "d3d12_ui_compositor.h"
+
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -59,12 +62,14 @@ namespace Framework::Graphics {
 
         // The swapchain's description, read on the render thread for the game thread.
         struct BackBufferDesc {
-            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-            UINT width         = 0;
-            UINT height        = 0;
+            DXGI_FORMAT format                 = DXGI_FORMAT_UNKNOWN;
+            UINT width                         = 0;
+            UINT height                        = 0;
+            D3D12UICompositor::Output uiOutput = D3D12UICompositor::Output::Sdr;
         };
         BackBufferDesc _backBufferDesc;
         mutable std::mutex _backBufferDescMutex;
+        std::atomic<DXGI_COLOR_SPACE_TYPE> _outputColorSpace {DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709};
 
         void RefreshBackBufferDesc();
 
@@ -149,6 +154,15 @@ namespace Framework::Graphics {
         // Any thread. As of the last Init, SetSwapChain or Begin; never reads the swapchain.
         DXGI_FORMAT GetBackBufferFormat() const;
         bool GetBackBufferSize(UINT &width, UINT &height) const;
+
+        // Any thread. The color space the host set on the swapchain (IDXGISwapChain3::SetColorSpace1),
+        // which DXGI cannot report back: a PQ one on a 10-bit buffer makes the overlay HDR10.
+        // Takes effect at the next Begin.
+        void SetOutputColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace) {
+            _outputColorSpace.store(colorSpace, std::memory_order_relaxed);
+        }
+        // Any thread. How the overlay reaches the back buffer, as of the last Begin.
+        D3D12UICompositor::Output GetUIOutput() const;
 
         D3D12Image &GetPremultipliedImage() {
             return _premultipliedImage;

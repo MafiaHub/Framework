@@ -17,9 +17,12 @@ namespace Framework::Graphics {
     namespace {
         constexpr char kShader[] = R"(
             Texture2D overlay : register(t0);
+            Texture2D scene : register(t1);
             cbuffer Settings : register(b0) {
                 float brightnessScale;
             };
+
+            static const float kScRgbWhiteNits = 80.0;
 
             float4 VS(uint vertex : SV_VertexID) : SV_Position {
                 float2 uv = float2((vertex << 1) & 2, vertex & 2);
@@ -33,35 +36,81 @@ namespace Framework::Graphics {
                     color.b <= 0.04045 ? color.b / 12.92 : pow((color.b + 0.055) / 1.055, 2.4));
             }
 
-            float4 PS(float4 position : SV_Position) : SV_Target {
+            // SMPTE ST 2084, in nits.
+            static const float m1 = 0.1593017578125, m2 = 78.84375;
+            static const float c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+
+            float3 PqToNits(float3 pq) {
+                float3 p = pow(saturate(pq), 1.0 / m2);
+                return 10000.0 * pow(max(p - c1, 0) / (c2 - c3 * p), 1.0 / m1);
+            }
+
+            float3 NitsToPq(float3 nits) {
+                float3 y = pow(saturate(nits / 10000.0), m1);
+                return pow((c1 + c2 * y) / (1 + c3 * y), m2);
+            }
+
+            // Linear BT.709 to BT.2020 primaries (ITU-R BT.2087).
+            static const float3x3 kRec709ToRec2020 = {
+                0.6274040, 0.3292820, 0.0433136,
+                0.0690970, 0.9195400, 0.0113612,
+                0.0163916, 0.0880132, 0.8955950
+            };
+
+            // Alpha is coverage, not a color channel: decode the straight color.
+            float3 OverlayLinear(float4 color) {
+                return ToLinear(saturate(color.rgb / color.a)) * brightnessScale;
+            }
+
+            // Premultiplied, for ONE / INV_SRC_ALPHA blending onto a scRGB target.
+            float4 PSScRgb(float4 position : SV_Position) : SV_Target {
                 float4 color = overlay.Load(int3(int2(position.xy), 0));
-                // Alpha is coverage, not a color channel. Decode the straight color
-                // and then premultiply again for ONE / INV_SRC_ALPHA blending.
                 if (color.a == 0)
                     return 0;
-                return float4(ToLinear(saturate(color.rgb / color.a)) * color.a * brightnessScale, color.a);
+                return float4(OverlayLinear(color) * color.a, color.a);
+            }
+
+            // Replaces the PQ target: blending PQ codes directly would put every edge and
+            // translucent panel at the wrong brightness, so the mix happens in nits.
+            float4 PSHdr10(float4 position : SV_Position) : SV_Target {
+                int3 pixel = int3(int2(position.xy), 0);
+                float4 under = scene.Load(pixel);
+                float4 color = overlay.Load(pixel);
+                if (color.a == 0)
+                    return under;
+                float3 ui = mul(kRec709ToRec2020, OverlayLinear(color)) * kScRgbWhiteNits;
+                float3 nits = ui * color.a + PqToNits(under.rgb) * (1 - color.a);
+                return float4(NitsToPq(nits), under.a);
             }
         )";
 
+        HRESULT Compile(const char *entry, const char *profile, Microsoft::WRL::ComPtr<ID3DBlob> &out) {
+            return D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, entry, profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &out, nullptr);
+        }
     } // namespace
 
-    HRESULT D3D12UICompositor::Resize(ID3D12Device *device, UINT width, UINT height) {
-        if (Matches(width, height)) {
+    HRESULT D3D12UICompositor::Resize(ID3D12Device *device, UINT width, UINT height, Output output, DXGI_FORMAT targetFormat) {
+        if (Matches(width, height, output, targetFormat)) {
             return S_OK;
         }
-        if (width == 0 || height == 0) {
+        if (width == 0 || height == 0 || output == Output::Sdr) {
             return E_INVALIDARG;
         }
 
         // Build a replacement transactionally so a failed allocation can be retried.
         D3D12UICompositor replacement;
         replacement._rootSignature = _rootSignature;
-        replacement._pipeline      = _pipeline;
+        replacement._vs            = _vs;
+        replacement._psScRgb       = _psScRgb;
+        replacement._psHdr10       = _psHdr10;
+        if (_output == output && _targetFormat == targetFormat) {
+            replacement._pipeline = _pipeline;
+        }
         HRESULT result;
-        if (!replacement._pipeline) {
+        if (!replacement._rootSignature) {
             D3D12_DESCRIPTOR_RANGE range {};
             range.RangeType      = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-            range.NumDescriptors = 1;
+            range.NumDescriptors = 2;
             D3D12_ROOT_PARAMETER parameters[2] {};
             parameters[0].ParameterType                       = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             parameters[0].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -74,16 +123,19 @@ namespace Framework::Graphics {
             rootDesc.NumParameters = 2;
             rootDesc.pParameters   = parameters;
 
-            Microsoft::WRL::ComPtr<ID3DBlob> root, vs, ps;
+            Microsoft::WRL::ComPtr<ID3DBlob> root;
             if (FAILED(result = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &root, nullptr)) || FAILED(result = device->CreateRootSignature(0, root->GetBufferPointer(), root->GetBufferSize(), IID_PPV_ARGS(&replacement._rootSignature)))
-                || FAILED(result = D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, "VS", "vs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs, nullptr))
-                || FAILED(result = D3DCompile(kShader, std::strlen(kShader), "UI compositor", nullptr, nullptr, "PS", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps, nullptr))) {
+                || FAILED(result = Compile("VS", "vs_5_0", replacement._vs)) || FAILED(result = Compile("PSScRgb", "ps_5_0", replacement._psScRgb)) || FAILED(result = Compile("PSHdr10", "ps_5_0", replacement._psHdr10))) {
                 return result;
             }
+        }
 
+        if (!replacement._pipeline) {
+            const bool hdr10 = output == Output::Hdr10;
+            auto *ps         = hdr10 ? replacement._psHdr10.Get() : replacement._psScRgb.Get();
             D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline {};
             pipeline.pRootSignature                                 = replacement._rootSignature.Get();
-            pipeline.VS                                             = {vs->GetBufferPointer(), vs->GetBufferSize()};
+            pipeline.VS                                             = {replacement._vs->GetBufferPointer(), replacement._vs->GetBufferSize()};
             pipeline.PS                                             = {ps->GetBufferPointer(), ps->GetBufferSize()};
             pipeline.RasterizerState.FillMode                       = D3D12_FILL_MODE_SOLID;
             pipeline.RasterizerState.CullMode                       = D3D12_CULL_MODE_NONE;
@@ -97,10 +149,10 @@ namespace Framework::Graphics {
             pipeline.SampleMask                                     = UINT_MAX;
             pipeline.PrimitiveTopologyType                          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
             pipeline.NumRenderTargets                               = 1;
-            pipeline.RTVFormats[0]                                  = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            pipeline.RTVFormats[0]                                  = targetFormat;
             pipeline.SampleDesc.Count                               = 1;
             auto &blend                                             = pipeline.BlendState.RenderTarget[0];
-            blend.BlendEnable                                       = TRUE;
+            blend.BlendEnable                                       = hdr10 ? FALSE : TRUE;
             blend.SrcBlend                                          = D3D12_BLEND_ONE;
             blend.DestBlend                                         = D3D12_BLEND_INV_SRC_ALPHA;
             blend.BlendOp                                           = D3D12_BLEND_OP_ADD;
@@ -119,8 +171,9 @@ namespace Framework::Graphics {
         if (FAILED(result = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&replacement._rtvHeap)))) {
             return result;
         }
-        heap.Type  = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        heap.NumDescriptors = 2;
+        heap.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(result = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&replacement._srvHeap)))) {
             return result;
         }
@@ -141,11 +194,36 @@ namespace Framework::Graphics {
         if (FAILED(result = device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(&replacement._surface)))) {
             return result;
         }
+        if (output == Output::Hdr10) {
+            texture.Format = targetFormat;
+            texture.Flags  = D3D12_RESOURCE_FLAG_NONE;
+            if (FAILED(result = device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&replacement._scene)))) {
+                return result;
+            }
+        }
+
+        const auto increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        auto srv             = replacement._srvHeap->GetCPUDescriptorHandleForHeapStart();
         device->CreateRenderTargetView(replacement._surface.Get(), nullptr, replacement._rtvHeap->GetCPUDescriptorHandleForHeapStart());
-        device->CreateShaderResourceView(replacement._surface.Get(), nullptr, replacement._srvHeap->GetCPUDescriptorHandleForHeapStart());
-        replacement._width  = width;
-        replacement._height = height;
-        *this               = std::move(replacement);
+        device->CreateShaderResourceView(replacement._surface.Get(), nullptr, srv);
+        srv.ptr += increment;
+        if (replacement._scene) {
+            device->CreateShaderResourceView(replacement._scene.Get(), nullptr, srv);
+        }
+        else {
+            // The scRGB shader never reads t1, but every descriptor in a bound table is initialized.
+            D3D12_SHADER_RESOURCE_VIEW_DESC null {};
+            null.Format                  = DXGI_FORMAT_R8G8B8A8_UNORM;
+            null.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
+            null.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            null.Texture2D.MipLevels     = 1;
+            device->CreateShaderResourceView(nullptr, &null, srv);
+        }
+        replacement._width        = width;
+        replacement._height       = height;
+        replacement._output       = output;
+        replacement._targetFormat = targetFormat;
+        *this                     = std::move(replacement);
         return S_OK;
     }
 
@@ -161,9 +239,16 @@ namespace Framework::Graphics {
         commands->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     }
 
-    void D3D12UICompositor::Composite(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE target, float brightnessScale) {
+    void D3D12UICompositor::Composite(ID3D12GraphicsCommandList *commands, ID3D12Resource *target, D3D12_CPU_DESCRIPTOR_HANDLE targetView, float brightnessScale) {
         TransitionResource(commands, _surface.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        commands->OMSetRenderTargets(1, &target, FALSE, nullptr);
+        if (_scene) {
+            TransitionResource(commands, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            TransitionResource(commands, _scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            commands->CopyResource(_scene.Get(), target);
+            TransitionResource(commands, _scene.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            TransitionResource(commands, target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
+        commands->OMSetRenderTargets(1, &targetView, FALSE, nullptr);
         auto *heap = _srvHeap.Get();
         commands->SetDescriptorHeaps(1, &heap);
         commands->SetGraphicsRootSignature(_rootSignature.Get());
