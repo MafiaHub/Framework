@@ -276,4 +276,32 @@ MODULE(d3d12_backend, {
         backend.Shutdown();
         EQUALS(chain.callsAfterFree, 0);
     });
+
+    IT("takes the host's swapchain color space from the next frame, not mid-frame", {
+        Device warp;
+        EQUALS(warp.Create(), true);
+
+        FakeSwapChain chain(warp.device.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080);
+        Framework::Graphics::RendererConfiguration opts {};
+        opts.d3d12.swapchain    = &chain;
+        opts.d3d12.commandQueue = warp.queue.Get();
+
+        Framework::Graphics::D3D12Backend backend;
+        EQUALS(backend.Init(opts), true);
+        EQUALS(backend.GetOutputColorSpace(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+
+        // The game switches to HDR10 while a frame may be recording.
+        backend.SetOutputColorSpace(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+        EQUALS(backend.GetOutputColorSpace(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+
+        backend.Begin();
+        const bool acquired = backend.GetCurrentBackBuffer() != nullptr;
+        backend.End();
+        const bool drained = backend.WaitForGpu();
+        EQUALS(acquired, true);
+        EQUALS(drained, true);
+        EQUALS(backend.GetOutputColorSpace(), DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+
+        backend.Shutdown();
+    });
 });

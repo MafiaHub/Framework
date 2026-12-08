@@ -11,6 +11,9 @@
 #include "backend.h"
 #include "d3d12_image.h"
 
+#include <dxgicommon.h>
+
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -59,12 +62,16 @@ namespace Framework::Graphics {
 
         // The swapchain's description, read on the render thread for the game thread.
         struct BackBufferDesc {
-            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-            UINT width         = 0;
-            UINT height        = 0;
+            DXGI_FORMAT format               = DXGI_FORMAT_UNKNOWN;
+            UINT width                       = 0;
+            UINT height                      = 0;
+            DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
         };
         BackBufferDesc _backBufferDesc;
         mutable std::mutex _backBufferDescMutex;
+
+        // DXGI cannot report a swapchain's color space, so the host reports it.
+        std::atomic<DXGI_COLOR_SPACE_TYPE> _requestedColorSpace {DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709};
 
         void RefreshBackBufferDesc();
 
@@ -83,6 +90,14 @@ namespace Framework::Graphics {
             return _swapChain;
         }
         void SetSwapChain(IDXGISwapChain3 *swapChain);
+
+        // Any thread. The color space the game set on its swapchain with
+        // IDXGISwapChain3::SetColorSpace1; DXGI offers no way to read it back. Report
+        // DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 while the game outputs HDR10, or the
+        // UI is drawn unconverted and looks far too bright and saturated. Report it again
+        // after the game recreates its swapchain, which starts over in sRGB. Takes effect
+        // at the next Begin(), so a frame never mixes two.
+        void SetOutputColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace);
 
         // Bounded, shader-visible SRV slot pool shared with ImGui's heap (so handles
         // double as ImTextureID). AllocateSRVSlot returns -1 when exhausted; the
@@ -148,6 +163,7 @@ namespace Framework::Graphics {
 
         // Any thread. As of the last Init, SetSwapChain or Begin; never reads the swapchain.
         DXGI_FORMAT GetBackBufferFormat() const;
+        DXGI_COLOR_SPACE_TYPE GetOutputColorSpace() const;
         bool GetBackBufferSize(UINT &width, UINT &height) const;
 
         D3D12Image &GetPremultipliedImage() {
