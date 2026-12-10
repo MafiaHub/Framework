@@ -5,3 +5,8 @@ set(VCPKG_LIBRARY_LINKAGE static)
 # maps Debug onto the Release MafiaNet archive. Building the ports release-only keeps that story and
 # halves a cold vcpkg install.
 set(VCPKG_BUILD_TYPE release)
+
+# Same as x64-windows-mh.cmake: no out-of-process crashpad handler for antivirus to quarantine.
+if(PORT STREQUAL "sentry-native")
+    set(SENTRY_BACKEND breakpad)
+endif()

@@ -43,12 +43,13 @@ set(FW_ASIO_INCLUDE_DIR "${FW_ASIO_INCLUDE_DIR}" CACHE INTERNAL "Standalone Asio
 find_package(sentry CONFIG REQUIRED)
 
 # The crashpad backend launches this helper out-of-process, so it has to sit next to the binaries.
-# The vendored drop staged it from a POST_BUILD; the port puts it under tools/.
+# The vendored drop staged it from a POST_BUILD; the port puts it under tools/. Windows uses the
+# in-process breakpad backend (cmake/vcpkg-triplets/x64-windows-mh.cmake), which has no helper.
 set(_sentry_crashpad "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/tools/sentry-native/crashpad_handler${CMAKE_EXECUTABLE_SUFFIX}")
 if(EXISTS "${_sentry_crashpad}")
     file(COPY "${_sentry_crashpad}" DESTINATION "${CMAKE_BINARY_DIR}/bin")
     fw_sdk_runtime(COMMON "${_sentry_crashpad}")
-else()
+elseif(NOT WIN32)
     message(WARNING "sentry-native crashpad_handler not found at ${_sentry_crashpad}; crash reports will not be captured")
 endif()
 

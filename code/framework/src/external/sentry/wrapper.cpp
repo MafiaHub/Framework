@@ -76,16 +76,14 @@ namespace Framework::External::Sentry {
         }
         sentry_options_set_max_breadcrumbs(opts.get(), static_cast<size_t>(options.maxBreadcrumbs));
 
-        std::string handlerName = "crashpad_handler.exe";
-#if defined(__APPLE__) || defined(__linux__)
-        handlerName = "crashpad_handler";
-#endif
-
-        // Setup the breakpad path
-        const cppfs::FileHandle breakpadFile = cppfs::fs::open(options.handlerPath + "/" + handlerName);
-        if (!breakpadFile.exists()) {
-            return Framework::Error("Failed to locate the crashpad handler at " + breakpadFile.path());
+#ifndef _WIN32
+        // Crashpad dumps from a helper process, which has to sit next to the binaries. Windows uses the
+        // in-process breakpad backend instead (cmake/vcpkg-triplets/x64-windows-mh.cmake): no helper to find.
+        const cppfs::FileHandle handlerFile = cppfs::fs::open(options.handlerPath + "/crashpad_handler");
+        if (!handlerFile.exists()) {
+            return Framework::Error("Failed to locate the crashpad handler at " + handlerFile.path());
         }
+#endif
 
         cppfs::FileHandle cacheDirectory = cppfs::fs::open(options.handlerPath + "/cache/sentry");
         if (!cacheDirectory.isDirectory()) {
@@ -100,12 +98,11 @@ namespace Framework::External::Sentry {
 
         // The framework accepts native filesystem strings; Sentry's narrow Windows
         // API requires UTF-8. Preserve the native path through its wide API instead.
-        const std::filesystem::path handlerPath(breakpadFile.path());
         const std::filesystem::path databasePath(cacheDirectory.path());
 #ifdef _WIN32
-        sentry_options_set_handler_pathw(opts.get(), handlerPath.c_str());
         sentry_options_set_database_pathw(opts.get(), databasePath.c_str());
 #else
+        const std::filesystem::path handlerPath(handlerFile.path());
         sentry_options_set_handler_path(opts.get(), handlerPath.c_str());
         sentry_options_set_database_path(opts.get(), databasePath.c_str());
 #endif
