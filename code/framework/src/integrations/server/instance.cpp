@@ -41,6 +41,7 @@
 #include "networking/rpc/voice_settings.h"
 
 #include "networking/connection.h"
+#include "networking/server_fingerprint.h"
 
 #include "scripting/builtins/events.h"
 #include "scripting/builtins/player.h"
@@ -195,6 +196,14 @@ namespace Framework::Integrations::Server {
         }
 
         ApplyCommandLine(result, _opts);
+
+        // Which server a crash report came from. The token is only known now that the config and
+        // the command line are read, well after the reporter came up; a tag set on the global scope
+        // this late still rides on a crash.
+        _serverFingerprint = Framework::Networking::ServerFingerprint(_opts.bindSecretKey);
+        if (_crashReporter && !_serverFingerprint.empty()) {
+            _crashReporter->SetTag("server.fingerprint", _serverFingerprint);
+        }
 
         if (_opts.bindHost.empty()) {
             return Error("bindHost is required");
@@ -781,6 +790,7 @@ namespace Framework::Integrations::Server {
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
             resources.downloadToken = _assetFileServer.Grant(guid.g);
             resources.downloadUrl   = _opts.assetDownloadUrl;
+            resources.serverFingerprint = _serverFingerprint;
             // The list is read off the resources, which start, stop and are republished where scripts
             // run and in the tick: it is put together there.
             PostToScripts([this, net, guid, resources = std::move(resources)]() mutable {

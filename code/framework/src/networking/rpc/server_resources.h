@@ -102,6 +102,11 @@ namespace Framework::Networking::RPC {
         // Empty when the server serves them itself.
         std::string downloadUrl;
 
+        // Networking::ServerFingerprint of the server's masterlist push token, which the client puts
+        // on its crash reports so they can be attributed to this server. Empty when it has no token.
+        // Written last: a server that predates it leaves nothing there and the client reads it empty.
+        std::string serverFingerprint;
+
         std::vector<ResourceInfo> resources;
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
@@ -130,6 +135,8 @@ namespace Framework::Networking::RPC {
                 }
                 resources[i].Serialize(bs, write);
             }
+
+            bs->Serialize(write, serverFingerprint);
         }
     };
 } // namespace Framework::Networking::RPC

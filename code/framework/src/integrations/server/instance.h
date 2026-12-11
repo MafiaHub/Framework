@@ -313,6 +313,9 @@ namespace Framework::Integrations::Server {
         // Loaded from (or written to) the staging directory; sent with the resource list.
         Utils::Crypto::Key _packageKey {};
         std::string _packageKeyHex;
+        // Networking::ServerFingerprint of the push token; empty without one. Tagged on this
+        // server's crash reports and handed to clients for theirs.
+        std::string _serverFingerprint;
         bool _packageKeyReady = false;
         std::unordered_map<std::string, std::string> _packageHashes;
         std::unordered_map<std::string, uint64_t> _packageSizes;
