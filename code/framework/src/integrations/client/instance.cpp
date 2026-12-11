@@ -32,6 +32,7 @@
 #include "networking/channels.h"
 #include "networking/replication/client_entities.h"
 #include "networking/replication/replication_manager.h"
+#include "networking/server_fingerprint.h"
 #include "networking/state.h"
 
 
@@ -685,6 +686,13 @@ namespace Framework::Integrations::Client {
             // The connection exists only because the server's admission gate accepted the request.
             _admitted = true;
             _admissionStatus.clear();
+
+            // A crash from here on happened on this server. The address is the one fact the client
+            // holds on its own; the server's fingerprint follows with the resource list.
+            if (_crashReporter) {
+                // Tag values are cut at 200 characters, and a host name can be longer.
+                _crashReporter->SetTag("server.address", (_currentState.host + ":" + std::to_string(_currentState.port)).substr(0, 200));
+            }
             SetConnectionPhase(ConnectionPhase::Authenticating);
         });
 
@@ -708,6 +716,11 @@ namespace Framework::Integrations::Client {
             _serverTickRate                           = payload.tickRate;
             _downloadToken                            = payload.downloadToken;
             _downloadUrl                              = payload.downloadUrl;
+
+            // Remote input: only a value of the expected shape becomes a tag.
+            if (_crashReporter && Framework::Networking::IsServerFingerprint(payload.serverFingerprint)) {
+                _crashReporter->SetTag("server.fingerprint", payload.serverFingerprint);
+            }
 
             _pendingServerResources = payload.resources;
             _assetPaks.clear();
@@ -882,6 +895,10 @@ namespace Framework::Integrations::Client {
             _projectSpawnReady   = false;
             _admitted            = false;
             _admissionStatus.clear();
+            if (_crashReporter) {
+                _crashReporter->RemoveTag("server.address");
+                _crashReporter->RemoveTag("server.fingerprint");
+            }
             SetConnectionPhase(ConnectionPhase::Disconnected);
 
             // Entity teardown is native: ReplicaManager3 deletes server-created replicas when the
