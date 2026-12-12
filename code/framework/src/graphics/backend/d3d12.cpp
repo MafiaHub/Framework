@@ -40,7 +40,7 @@ namespace Framework::Graphics {
             _frameContext.resize(desc.BufferCount);
 
             std::lock_guard lock(_backBufferDescMutex);
-            _backBufferDesc = {desc.Format, desc.Width, desc.Height};
+            _backBufferDesc = {desc.Format, desc.Width, desc.Height, D3D12UICompositor::OutputOf(desc.Format, _outputColorSpace.load(std::memory_order_relaxed))};
         }
 
         // #3 create srv heap
@@ -158,7 +158,7 @@ namespace Framework::Graphics {
             return;
         }
         std::lock_guard lock(_backBufferDescMutex);
-        _backBufferDesc = {desc.Format, desc.Width, desc.Height};
+        _backBufferDesc = {desc.Format, desc.Width, desc.Height, D3D12UICompositor::OutputOf(desc.Format, _outputColorSpace.load(std::memory_order_relaxed))};
     }
 
     void D3D12Backend::Begin() {
@@ -238,6 +238,11 @@ namespace Framework::Graphics {
     DXGI_FORMAT D3D12Backend::GetBackBufferFormat() const {
         std::lock_guard lock(_backBufferDescMutex);
         return _backBufferDesc.format;
+    }
+
+    D3D12UICompositor::Output D3D12Backend::GetUIOutput() const {
+        std::lock_guard lock(_backBufferDescMutex);
+        return _backBufferDesc.uiOutput;
     }
 
     bool D3D12Backend::GetBackBufferSize(UINT &width, UINT &height) const {

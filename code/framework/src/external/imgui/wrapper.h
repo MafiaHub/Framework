@@ -132,9 +132,10 @@ namespace Framework::External::ImGUI {
         void Update() override;
         Utils::Result<void, Framework::Error> Render();
 
-        // Scale linear RGB for the DX12 scRGB overlay (ImGui and CEF), leaving
-        // alpha and SDR rendering unchanged. 1.0 maps UI white to 80 nits;
-        // use desiredWhiteNits / 80.0f. May be updated from another thread.
+        // Scale linear RGB for the DX12 HDR overlay (ImGui and CEF), on scRGB and
+        // HDR10 (D3D12Backend::SetOutputColorSpace) alike, leaving alpha and SDR
+        // rendering unchanged. 1.0 maps UI white to 80 nits; use
+        // desiredWhiteNits / 80.0f. May be updated from another thread.
         // Negative and non-finite values are ignored; zero produces black UI.
         void SetHDRUIBrightnessScale(float scale);
 
