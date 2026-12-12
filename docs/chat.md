@@ -172,7 +172,8 @@ input (Up/Down history, Enter sends, Esc cancels). It lives in the framework as
 `Instance`** (`Instance::GetChatBox()`), alongside the renderer and web manager.
 
 While chat input is open, **Page Up / Page Down** scroll through the backlog
-one page at a time. Up/Down still recall sent messages.
+one page at a time and the **mouse wheel** three lines a notch, wherever the
+hidden cursor is. Up/Down still recall sent messages.
 Incoming messages keep your reading position; scroll back to the
 bottom to follow new messages again. Closing or reopening chat returns to the
 latest messages. The backlog retains the most recent 100 messages.

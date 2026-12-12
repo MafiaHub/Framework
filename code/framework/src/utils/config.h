@@ -63,7 +63,7 @@ namespace Framework::Utils {
             std::string key(field);
             Document &doc = *_document;
             if constexpr (std::is_same_v<T, std::wstring>) {
-                return Utils::StringUtils::NormalToWide(doc[key]);
+                return Utils::StringUtils::Utf8ToWide(doc[key].template get<std::string>()); // JSON text is UTF-8
             }
             return doc[key];
         }
@@ -79,7 +79,7 @@ namespace Framework::Utils {
                 std::string key(field);
                 Document &doc = *_document;
                 if constexpr (std::is_same_v<T, std::wstring>) {
-                    return Utils::StringUtils::NormalToWide(doc[key]);
+                    return Utils::StringUtils::Utf8ToWide(doc[key].template get<std::string>());
                 }
                 return doc[key];
             }
@@ -94,7 +94,7 @@ namespace Framework::Utils {
                 return;
             Document &doc = *_document;
             if constexpr (std::is_same_v<T, std::wstring>) {
-                doc[field] = Utils::StringUtils::WideToNormal(value);
+                doc[field] = Utils::StringUtils::WideToUtf8(value);
                 return;
             }
             doc[field] = value;

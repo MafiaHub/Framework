@@ -29,8 +29,9 @@
 
 namespace Framework::Launcher::Platforms {
     namespace {
+        // Steam's API and Epic's manifests give the path in UTF-8, as in E:/Letöltés/...
         std::wstring ToGameRoot(std::string_view path) {
-            auto root = Utils::StringUtils::NormalToWide(std::string(path));
+            auto root = Utils::StringUtils::Utf8ToWide(path);
             std::ranges::replace(root, L'\\', L'/');
             return root;
         }
@@ -301,7 +302,7 @@ namespace Framework::Launcher::Platforms {
             return unavailable("The destination game is not installed through the Rockstar Games Launcher");
         }
 
-        const auto installPath = ToGameRoot(title.installFolder);
+        const auto installPath = ToGameRoot(Utils::StringUtils::NormalToWide(title.installFolder)); // ReadTitleValue narrowed it
         if (!host.GameExecutableExistsIn(installPath)) {
             return unavailable(fmt::format("The Rockstar Games Launcher points at {}, but the game executable is not there", title.installFolder));
         }
@@ -449,7 +450,11 @@ namespace Framework::Launcher::Platforms {
             return false;
         }
 
-        const std::filesystem::path exePath(Utils::StringUtils::NormalToWide(picked));
+        // GetOpenFileNameA hands the path back in the ANSI code page.
+        std::wstring pickedWide(MultiByteToWideChar(CP_ACP, 0, picked, -1, nullptr, 0), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, picked, -1, pickedWide.data(), static_cast<int>(pickedWide.size()));
+        pickedWide.resize(wcslen(pickedWide.c_str()));
+        const std::filesystem::path exePath(pickedWide);
 
         std::error_code ec;
         if (!std::filesystem::is_regular_file(exePath, ec)) {

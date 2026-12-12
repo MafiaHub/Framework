@@ -68,6 +68,21 @@ MODULE(string_utils, {
         UEQUALS(Framework::Utils::StringUtils::Utf8ToWide("\xC3\x41").size(), 0u);
     });
 
+    IT("WideToUtf8 encodes what Utf8ToWide decodes", {
+        using Framework::Utils::StringUtils::Utf8ToWide;
+        using Framework::Utils::StringUtils::WideToUtf8;
+        // A Hungarian download folder, Cyrillic, CJK and an emoji (a surrogate pair where wchar_t is 16-bit).
+        for (const char *utf8 : {"E:/Let\xC3\xB6lt\xC3\xA9s/Fortnite", "\xD0\x9F\xD1\x80\xD0\xB8", "\xE6\x97\xA5\xE6\x9C\xAC", "\xF0\x9F\x98\x80"}) {
+            STREQUALS(WideToUtf8(Utf8ToWide(utf8)).c_str(), utf8);
+        }
+        STREQUALS(WideToUtf8(L"C:/Games").c_str(), "C:/Games");
+    });
+
+    IT("WideToUtf8 drops a lone surrogate", {
+        const std::wstring lone = {L'a', static_cast<wchar_t>(0xD800), L'b'};
+        STREQUALS(Framework::Utils::StringUtils::WideToUtf8(lone).c_str(), "ab");
+    });
+
     IT("NormalToWide stays a byte widen, so UTF-8 callers must not use it", {
         const std::wstring out = Framework::Utils::StringUtils::NormalToWide("n\xC3\xAD");
         UEQUALS(out.size(), 3u);
