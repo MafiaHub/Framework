@@ -96,6 +96,12 @@ namespace Framework::GUI {
         void Render() override;
         void SubmitImGuiDraw() override;
 
+        // The view's ID3D12Resource, null until it holds a full frame. Render thread: after Manager::Render on the
+        // backend's list it is in PIXEL_SHADER_RESOURCE, and a reader that copies out of it transitions it back.
+        [[nodiscard]] void *GetNativeTexture() const override {
+            return _textureReady ? _texture.Get() : nullptr;
+        }
+
       private:
         bool CreateResources(bool uploadBuffers);
         void ReleaseResources();

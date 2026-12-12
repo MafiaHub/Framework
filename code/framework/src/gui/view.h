@@ -172,7 +172,7 @@ namespace Framework::GUI {
         }
 
         // Keeps painting without compositing, so a render target can sample the page; a merely hidden
-        // view never paints. D3D9 only - D3D11/D3D12 interleave upload with drawing and ignore it.
+        // view never paints. D3D9 and D3D12; D3D11 interleaves upload with drawing and ignores it.
         void SetOffscreen(bool enable) {
             _offscreen = enable;
         }
@@ -191,7 +191,7 @@ namespace Framework::GUI {
             return _alwaysComposite;
         }
 
-        // IDirect3DTexture9* on D3D9, ID3D11Texture2D* on D3D11. Null until the first paint.
+        // IDirect3DTexture9* on D3D9, ID3D12Resource* on D3D12. Null until the first paint.
         [[nodiscard]] virtual void *GetNativeTexture() const {
             return nullptr;
         }

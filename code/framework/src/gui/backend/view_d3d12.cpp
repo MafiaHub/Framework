@@ -374,7 +374,8 @@ namespace Framework::GUI {
 
         staging.readFence = backend->GetPendingFrameFenceValue();
         _sharedDirty      = false;
-        _textureReady     = true;
+        // A frame painted before a resize is the old layout, cropped or partial: ready only once one matches.
+        _textureReady = staging.texture.width == static_cast<UINT>(_texWidth) && staging.texture.height == static_cast<UINT>(_texHeight);
     }
 
     bool ViewD3D12::CreateResources(bool uploadBuffers) {
@@ -540,7 +541,8 @@ namespace Framework::GUI {
     }
 
     void ViewD3D12::Render() {
-        if (!_browser || !IsOnScreen()) {
+        // An offscreen view keeps its texture current for whoever samples it; SubmitImGuiDraw still skips the blit.
+        if (!_browser || (!IsOnScreen() && !_offscreen)) {
             return;
         }
 
@@ -575,9 +577,10 @@ namespace Framework::GUI {
             }
         }
 
-        if (renderHandler->IsPixelDataDirty() || !_textureReady) {
-            // The pixel buffer can briefly lag the view size during a resize
-            if (pixels.size() >= static_cast<size_t>(_width) * _height * 4) {
+        // Begin() failed this frame: the list is closed, so record nothing and keep the dirty flag for the next one.
+        if ((renderHandler->IsPixelDataDirty() || !_textureReady) && backend->GetCurrentBackBuffer()) {
+            // The pixel buffer can briefly lag the view size during a resize; its stride must be the view's
+            if (renderHandler->GetPixelWidth() == _width && renderHandler->GetPixelHeight() == _height && pixels.size() >= static_cast<size_t>(_width) * _height * 4) {
                 if (UploadPixels(pixels)) {
                     renderHandler->ClearPixelDataDirty();
                 }
