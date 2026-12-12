@@ -149,6 +149,14 @@ namespace Framework::GUI::CEF {
             EndSharedRead(_sharedPopup);
         }
 
+        // The size the pixel buffer was painted at, under LockPixels(); it can lag a resize of the view.
+        int GetPixelWidth() const {
+            return _pixelWidth;
+        }
+        int GetPixelHeight() const {
+            return _pixelHeight;
+        }
+
         const std::vector<uint8_t> &GetPixelData() const {
             return _pixelData;
         }

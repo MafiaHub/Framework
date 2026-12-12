@@ -374,7 +374,8 @@ namespace Framework::GUI {
 
         staging.readFence = backend->GetPendingFrameFenceValue();
         _sharedDirty      = false;
-        _textureReady     = true;
+        // A frame painted before a grow fills only part of the texture: not ready until one covers it all.
+        _textureReady = staging.texture.width >= static_cast<UINT>(_texWidth) && staging.texture.height >= static_cast<UINT>(_texHeight);
     }
 
     bool ViewD3D12::CreateResources(bool uploadBuffers) {
@@ -577,8 +578,8 @@ namespace Framework::GUI {
         }
 
         if (renderHandler->IsPixelDataDirty() || !_textureReady) {
-            // The pixel buffer can briefly lag the view size during a resize
-            if (pixels.size() >= static_cast<size_t>(_width) * _height * 4) {
+            // The pixel buffer can briefly lag the view size during a resize; its stride must be the view's
+            if (renderHandler->GetPixelWidth() == _width && renderHandler->GetPixelHeight() == _height && pixels.size() >= static_cast<size_t>(_width) * _height * 4) {
                 if (UploadPixels(pixels)) {
                     renderHandler->ClearPixelDataDirty();
                 }
