@@ -540,7 +540,8 @@ namespace Framework::GUI {
     }
 
     void ViewD3D12::Render() {
-        if (!_browser || !IsOnScreen()) {
+        // An offscreen view keeps its texture current for whoever samples it; SubmitImGuiDraw still skips the blit.
+        if (!_browser || (!IsOnScreen() && !_offscreen)) {
             return;
         }
 
