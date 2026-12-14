@@ -553,11 +553,6 @@ namespace Framework::GUI {
             return;
         }
 
-        if (_gpuAccelerated) {
-            RenderShared(backend);
-            return;
-        }
-
         auto *renderHandler = GetRenderHandler();
         if (!renderHandler) {
             return;
@@ -566,12 +561,19 @@ namespace Framework::GUI {
         // held for the whole read; OnPaint reallocates the buffer on resize
         const auto pixelLock = renderHandler->LockPixels();
 
+        // Chromium without GPU compositing (a blocklisted driver, a GPU process that
+        // cannot start) paints through OnPaint even with shared textures enabled
         const auto &pixels = renderHandler->GetPixelData();
+        if (_gpuAccelerated && (pixels.empty() || !renderHandler->IsPixelDataDirty())) {
+            RenderShared(backend);
+            return;
+        }
         if (pixels.empty()) {
             return;
         }
 
-        if (!_texture || _texWidth != _width || _texHeight != _height) {
+        // An accelerated view gets its upload buffers with its first OnPaint
+        if (!_texture || _texWidth != _width || _texHeight != _height || _uploadBuffers.empty()) {
             if (!CreateResources(true)) {
                 return;
             }

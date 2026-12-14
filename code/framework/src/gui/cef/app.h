@@ -15,6 +15,7 @@
 
 #include <function2/function2.hpp>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 namespace Framework::GUI::CEF {
@@ -44,11 +45,17 @@ namespace Framework::GUI::CEF {
       private:
         bool _contextInitialized = false;
         bool _gpuAccelerated     = false;
+        std::optional<LUID> _adapterLuid;
 
       public:
         // Must be set before CefInitialize; false adds --disable-gpu (CPU OSR path only)
         void SetGPUAccelerated(bool enabled) {
             _gpuAccelerated = enabled;
+        }
+
+        // Must be set before CefInitialize; the GPU path renders on this adapter
+        void SetAdapterLuid(LUID luid) {
+            _adapterLuid = luid;
         }
 
         CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override {
