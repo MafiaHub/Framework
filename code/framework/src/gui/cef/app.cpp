@@ -57,20 +57,24 @@ namespace Framework::GUI::CEF {
 
     void App::OnBeforeCommandLineProcessing(const CefString &processType, CefRefPtr<CefCommandLine> commandLine) {
         if (!_gpuAccelerated) {
-            // CPU OSR path never touches the driver; a crashing GPU process otherwise
-            // takes the whole browser down ("GPU process isn't usable")
+            // CPU OSR path never touches the driver
             commandLine->AppendSwitch("disable-gpu");
             commandLine->AppendSwitch("disable-gpu-compositing");
-            // This is already Chromium's last GPU mode, so its crash limit has nothing to fall
-            // back to and aborts the host instead. Keep restarting the process.
-            commandLine->AppendSwitch("disable-gpu-process-crash-limit");
         }
         else {
             // The GPU process is its own process, so the launcher's forcing does not
             // reach it and it would pick the low-power adapter. A mismatch is silent:
-            // the shared texture belongs to the other adapter and never opens.
+            // the shared texture belongs to the other adapter and never opens. The
+            // game device's adapter, when known, is named outright.
             commandLine->AppendSwitch("force-high-performance-gpu");
+            if (_adapterLuid) {
+                commandLine->AppendSwitchWithValue("use-adapter-luid", std::to_string(_adapterLuid->HighPart) + "," + std::to_string(_adapterLuid->LowPart));
+            }
         }
+        // Past its crash limit Chromium falls back to its next GPU mode, and with
+        // none left it aborts the host ("GPU process isn't usable"). Keep restarting
+        // the process instead.
+        commandLine->AppendSwitch("disable-gpu-process-crash-limit");
         commandLine->AppendSwitch("disable-extensions");
         commandLine->AppendSwitch("disable-pdf-extension");
         commandLine->AppendSwitch("disable-spell-checking");

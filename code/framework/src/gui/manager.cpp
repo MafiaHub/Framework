@@ -13,6 +13,7 @@
 #include <utils/process_shutdown.h>
 #include <utils/profiler.h>
 
+#include "graphics/backend/d3d12.h"
 #include "gui/backend/view_d3d11.h"
 #include "gui/backend/view_d3d12.h"
 #include "gui/backend/view_d3d9.h"
@@ -294,6 +295,9 @@ namespace Framework::GUI {
         // Create the CEF app
         _cefApp = new CEF::App();
         _cefApp->SetGPUAccelerated(gpuAccelerated);
+        if (auto *d3d12 = renderer->GetD3D12Backend()) {
+            _cefApp->SetAdapterLuid(d3d12->GetDevice()->GetAdapterLuid());
+        }
 
         Framework::Logging::GetLogger("Web")->debug("Initializing CEF: module '{}', cache profile '{}', log '{}'", moduleDir.string(), cacheRoot.string(), cefLogPath.string());
 
