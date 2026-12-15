@@ -13,6 +13,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace Framework::Utils {
@@ -23,9 +24,16 @@ namespace Framework::Utils {
         std::mutex _mutex;
         CommandCallback _cb;
         std::atomic_bool _running = false;
+        // The POSIX reader, joined by Shutdown(); the Windows reader is detached.
+        std::thread _thread;
+
+        void Push(std::string line);
 
       public:
         CommandListener();
+        ~CommandListener();
+        CommandListener(const CommandListener &)            = delete;
+        CommandListener &operator=(const CommandListener &) = delete;
 
         void SetCommandCallback(CommandCallback cb) {
             _cb = std::move(cb);
