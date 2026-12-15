@@ -45,6 +45,20 @@ MODULE(persistent_config, {
         EQUALS(config.GetDefault<int>("port", 0), 27015);
     });
 
+    IT("round-trips a wide path with non-ASCII letters as UTF-8", {
+        const std::wstring path = L"E:/Let\u00F6lt\u00E9s/Fortnite/HogwartsLegacy";
+        {
+            PersistentConfig config(tempPath);
+            config.Load();
+            config.Set<std::wstring>("game_path", path);
+            EQUALS(config.Save(), true);
+        }
+        PersistentConfig config(tempPath);
+        EQUALS(config.Load(), true);
+        EQUALS(config.GetDefault<std::wstring>("game_path", L"") == path, true);
+        STREQUALS(config.GetDefault<std::string>("game_path", "").c_str(), "E:/Let\xC3\xB6lt\xC3\xA9s/Fortnite/HogwartsLegacy");
+    });
+
     IT("falls back to defaults when the file is corrupt", {
         {
             std::ofstream file(tempPath, std::ios::trunc);

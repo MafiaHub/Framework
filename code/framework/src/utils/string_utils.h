@@ -90,6 +90,42 @@ namespace Framework::Utils::StringUtils {
         return str;
     }
 
+    // Encodes to UTF-8, unlike WideToNormal which narrows char by char; Utf8ToWide reverses it. A lone surrogate is dropped.
+    inline std::string WideToUtf8(std::wstring_view wstr) {
+        std::string out;
+        out.reserve(wstr.size());
+        for (size_t i = 0; i < wstr.size(); ++i) {
+            char32_t codepoint = static_cast<char32_t>(wstr[i]);
+            if constexpr (sizeof(wchar_t) < 4) {
+                if (codepoint >= 0xD800 && codepoint <= 0xDBFF && i + 1 < wstr.size() && wstr[i + 1] >= 0xDC00 && wstr[i + 1] <= 0xDFFF) {
+                    codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + (static_cast<char32_t>(wstr[++i]) - 0xDC00);
+                }
+            }
+            if ((codepoint >= 0xD800 && codepoint <= 0xDFFF) || codepoint > 0x10FFFF) {
+                continue;
+            }
+            if (codepoint < 0x80) {
+                out.push_back(static_cast<char>(codepoint));
+            }
+            else if (codepoint < 0x800) {
+                out.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
+                out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+            }
+            else if (codepoint < 0x10000) {
+                out.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
+                out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+            }
+            else {
+                out.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
+                out.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+            }
+        }
+        return out;
+    }
+
     inline std::string LeftTrim(std::string_view s) {
         return std::regex_replace(std::string(s), std::regex("^\\s+"), std::string(""));
     }

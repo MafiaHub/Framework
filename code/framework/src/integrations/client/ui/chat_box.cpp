@@ -261,7 +261,8 @@ namespace Framework::Integrations::Client::UI {
             ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, FromRgba(_theme.scrollbar));
             ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, FromRgba(_theme.scrollbarHover));
-            // Chat uses keyboard scrolling; the cursor stays hidden while typing.
+            // The cursor stays hidden while typing, so the wheel scrolls the open chat wherever it points, as
+            // Page Up/Page Down do; ImGui's own wheel scrolling, which follows the cursor, stays off.
             // The scrollbar's width is kept out of the text in every state, so opening the input
             // never rewraps a line: idle, or with nothing to scroll, the log is narrowed by it
             // instead. Whether the backlog overflows comes from last frame's line heights.
@@ -280,6 +281,9 @@ namespace Framework::Integrations::Client::UI {
                 }
                 if (chatFocused && ImGui::IsKeyPressed(ImGuiKey_PageDown)) {
                     scrollDelta += page;
+                }
+                if (chatFocused) {
+                    scrollDelta -= ImGui::GetIO().MouseWheel * ImGui::GetTextLineHeightWithSpacing() * 3.0f;
                 }
             }
 
