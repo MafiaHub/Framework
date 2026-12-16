@@ -21,8 +21,10 @@
 #include "networking/replication/world.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
+#include "networking/rpc/client_spawn_ready.h"
 #include "networking/rpc/rpc_identifier.h"
 #include "networking/rpc/server_resources.h"
+#include "networking/rpc/server_spawn_ready.h"
 #include "scripting/builtins/entity.h"
 #include "scripting/builtins/player.h"
 #include "scripting/engine_scope.h"
@@ -433,8 +435,8 @@ namespace ServerPacketThreadTest {
         }
     };
 
-    // A framework client as far as the network goes: asks to join, proves its build, joins once it has the resource
-    // list, and reports ready once the world it was sent is in.
+    // A framework client as far as the network goes: asks to join with its build token, joins once it has the
+    // resource list, and reports ready once the world it was sent is in.
     struct Client final {
         Framework::Networking::NetworkClient net {"127.0.0.1"};
         bool connected      = false;
@@ -442,7 +444,6 @@ namespace ServerPacketThreadTest {
         std::string disconnectReason;
         bool joined         = false;
         bool ready          = false;
-        int32_t readyEvent  = -1;
         bool readySignalled = false;
         std::vector<uint32_t> pongs;
         // Messages sent with an acknowledgement asked for that the server has acknowledged.
@@ -459,16 +460,12 @@ namespace ServerPacketThreadTest {
                 disconnected     = true;
                 disconnectReason = reason;
             });
-            net.SetOnConnectionReadyCallback([this](int) {
+            net.RegisterRPC<Framework::Networking::RPC::ServerSpawnReady>([this](const Framework::Networking::RPC::ServerSpawnReady &, MafiaNet::Packet *) {
                 ready = true;
             });
-            net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &resources, MafiaNet::Packet *packet) {
-                readyEvent = resources.readyEventId;
+            net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *packet) {
                 Framework::Networking::RPC::ClientJoin join;
                 net.SendRPC(join, packet->guid);
-                // The spawn barrier, armed as the client instance arms it.
-                net.GetReadyEvent()->SetEvent(readyEvent, false);
-                net.GetReadyEvent()->AddToWaitList(readyEvent, packet->guid);
                 joined = true;
             });
             net.RegisterRPC<Pong>([this](const Pong &pong, MafiaNet::Packet *) {
@@ -486,22 +483,20 @@ namespace ServerPacketThreadTest {
         // Sends these bytes as the session payload, identity or not.
         bool ConnectRaw(int32_t port, const std::string &payload) {
             connected = disconnected = joined = ready = readySignalled = false;
-            readyEvent                                                 = -1;
             return static_cast<bool>(net.Connect("127.0.0.1", port, "", payload));
         }
 
         // Sends exactly this identity, signed or not: what a modified client can put on the wire.
         bool ConnectAs(int32_t port, Framework::Networking::RPC::ClientIdentity identity) {
             connected = disconnected = joined = ready = readySignalled = false;
-            readyEvent                                                 = -1;
             return static_cast<bool>(net.Connect("127.0.0.1", port, "", identity.Encode()));
         }
 
         bool Connect(int32_t port, const char *name = "tester") {
             connected = disconnected = joined = ready = readySignalled = false;
-            readyEvent                                                 = -1;
             Framework::Networking::RPC::ClientIdentity identity;
-            identity.name = name;
+            identity.buildToken = net.GetBuildToken();
+            identity.name       = name;
             // Signed as a real client signs it, or the server refuses the request before any handler.
             Framework::Utils::Crypto::SigningSeed seed {};
             for (size_t i = 0; i < seed.size(); ++i) {
@@ -520,7 +515,8 @@ namespace ServerPacketThreadTest {
             // The spawn barrier, as the client instance lowers it: the world it was sent is in.
             if (joined && !readySignalled && net.IsInitialReplicationDownloadComplete()) {
                 readySignalled = true;
-                net.GetReadyEvent()->SetEvent(readyEvent, true);
+                Framework::Networking::RPC::ClientSpawnReady spawnReady;
+                net.SendRPC(spawnReady, server);
             }
         }
 
@@ -742,7 +738,11 @@ MODULE(server_packet_thread, {
         }
         const auto refused = [&] {
             ServerPacketThreadTest::Client client;
-            if (!client.ConnectRaw(server.port, "not an identity")) {
+            // The right build token, so the request gets past the build gate to the address check.
+            MafiaNet::BitStream payload;
+            payload.Write(std::string(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken));
+            payload.Write("not an identity", 15);
+            if (!client.ConnectRaw(server.port, std::string(reinterpret_cast<const char *>(payload.GetData()), payload.GetNumberOfBytesUsed()))) {
                 return std::string("(could not connect)");
             }
             Pump(server, {&client}, [&] {
@@ -774,15 +774,17 @@ MODULE(server_packet_thread, {
         };
 
         Framework::Networking::RPC::ClientIdentity unsigned_;
-        unsigned_.name      = "spoofer";
-        unsigned_.discordId = "123456789012345678";
+        unsigned_.buildToken = Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken;
+        unsigned_.name       = "spoofer";
+        unsigned_.discordId  = "123456789012345678";
         STREQUALS(refused(unsigned_).c_str(), "Your client could not prove its account. Update it and try again.");
 
         Framework::Utils::Crypto::SigningSeed seed {};
         seed.fill(0x42);
         const auto attacker = Framework::Networking::AccountKey::FromSeed(seed);
         Framework::Networking::RPC::ClientIdentity tampered;
-        tampered.name  = "spoofer";
+        tampered.buildToken = Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken;
+        tampered.name       = "spoofer";
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         EQUALS(attacker->Sign(tampered, static_cast<uint64_t>(now)), true);
         tampered.discordId = "123456789012345678";

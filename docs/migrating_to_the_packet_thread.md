@@ -115,9 +115,7 @@ netServer->RegisterRPC<VehicleAction>([netServer](const VehicleAction &msg, Send
 
     VehicleAction relayed = msg;
     relayed.networkId     = playerId;
-    MafiaNet::BitStream bs;
-    relayed.Serialize(&bs, true);
-    netServer->SignalExcept(VehicleAction::kIdentifier, bs, sender.Connection());
+    netServer->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection());
 });
 ```
 
@@ -545,13 +543,12 @@ handle, never by pointer:
 | `ForceState(entity)`, `SetOwner(entity, guid)` | `ForceState(id)` / `ForceState(ref)`, `SetOwner(id, guid)` / `SetOwner(ref, guid)` |
 | `SetViewer(guid, entity)` | `SetViewer(guid, id)` / `SetViewer(guid, ref)` |
 | `MarkStateBagDirty(entity)` | `MarkStateBagDirty(id)` |
-| `ForEachStreamingPeer(entity, fn)` | `for (PeerGuid peer : StreamingPeers(id))` |
+| `ForEachStreamingPeer(entity, fn)` | removed: send to the peers through an `ecs::Audience` component or an RPC |
 
 Which of these may be called with a handle held:
 
 - Not `ForceState(id)`, `SetOwner(id, guid)`, `SetVirtualWorld(id, world)`,
-  `SetViewer(guid, id)`, `Pin`, `SetDeclined`, `UpdateNow` or
-  `StreamingPeers`: they take a handle themselves, or ReplicaManager3's
+  `SetViewer(guid, id)`, `Pin`, `SetDeclined` or `UpdateNow`: they take a handle themselves, or ReplicaManager3's
   world, and abort.
 - `MarkStateBagDirty(id)`, `Unpin(id)`, `IsPinned(id)`, `PinnedTo(id)`,
   `IsDeclined(id, guid)`, `GetViewerId(guid)`, `World::Exists(id)` and
@@ -559,9 +556,6 @@ Which of these may be called with a handle held:
   anywhere.
 - The forms that take a `Ref`, and `entity->SetOwner(guid)` and
   `entity->ForceState()`, are for inside the handle's scope.
-
-`StreamingPeers(id)` returns the list rather than calling back, so what is
-done with each peer runs under nothing.
 
 ## 7. Creating and destroying entities
 
@@ -635,7 +629,7 @@ The connection may close on the packet thread while another thread reads
 its identity, so the caller gets a copy. Do not call it in a loop per
 field; take it once.
 
-Answers about connections (`IsAuthenticated`, `HasConnection`,
+Answers about connections (`IsPlayer`, `HasConnection`,
 `GetViewerId`) are safe from any thread, and asked anywhere but the packet
 thread they may already be old when they return.
 
@@ -773,8 +767,8 @@ What changed without changing a signature, in one list:
   server carries on.
 - A client's script events are rate-limited, and a client that floods is
   dropped.
-- `ForEachStreamingPeer(id, fn)` is `StreamingPeers(id)`, which returns the
-  peers.
+- `ForEachStreamingPeer(id, fn)` is gone: MafiaNet decides who sees an
+  entity, so reach those clients through a replicated component instead.
 - Registering an RPC handler or a world state after the packet thread has
   started aborts.
 - A script wrapper of an entity is made without asking the world, for any

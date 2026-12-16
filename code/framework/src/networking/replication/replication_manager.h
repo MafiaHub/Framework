@@ -39,7 +39,7 @@ namespace Framework::Networking::Replication {
     // Framework's protocol (and the game's) into it, and runs MafiaNet's ECS replication over the
     // peer. MafiaNet does the rest: change detection, spawns and despawns, interest (ecs::Spatial,
     // ecs::InterestObserver), owner authority (ecs::OwnedBy, Writer::Owner components), delegated
-    // simulation (ecs::Delegated), rate bands, interpolation on clients.
+    // simulation (ecs::Delegated), interpolation on clients.
     //
     // What this class adds is the Framework's model on top: entity types (EntityRegistry), ids that
     // both peers share (ServerId), a player's avatar (the entity interest is centred on), the
@@ -128,33 +128,23 @@ namespace Framework::Networking::Replication {
         // --- Visibility (server) ---
         // Moves the entity to another virtual world (dimension).
         void SetVirtualWorld(EntityId id, MafiaNet::VirtualWorldId virtualWorld);
-        // Never sent to this client (unless it owns the entity): (ecs::HiddenFrom, client).
-        void SetHiddenFrom(EntityId id, MafiaNet::PeerGuid guid, bool hidden);
         // Always sent to this client, whatever interest says: (ecs::VisibleTo, client).
         void SetVisibleTo(EntityId id, MafiaNet::PeerGuid guid, bool visible);
-        // Who may be sent the entity (ViewerFilter); an open filter lifts it.
+        // Who may be sent the entity (ViewerFilter, kept as (ecs::HiddenFrom, client) pairs, those that
+        // join later included); an open filter lifts it.
         void SetViewerFilter(EntityId id, const ViewerFilter &filter);
         void SetViewerFilter(flecs::entity entity, const ViewerFilter &filter);
         // Streams the entity to this one connection alone; UNASSIGNED_PEER_GUID lifts it.
         void SetStreamTarget(EntityId id, MafiaNet::PeerGuid guid);
-        // The clients that are sent the entity now, by the same rules interest applies (owner, the
-        // pairs above, dimension, the observer's reach), to send them something about it.
-        std::vector<MafiaNet::PeerGuid> StreamingPeers(EntityId id);
 
         // --- Delegated simulation (server) ---
         // The server elects a nearby client to simulate the entity (it becomes the owner). nullopt
         // stops electing and keeps the current owner.
         void SetDelegation(EntityId id, std::optional<MafiaNet::DelegationPolicy> policy);
-        // The most delegated weight this client may simulate; 0 unlimited.
-        void SetSimulationCapacity(MafiaNet::PeerGuid guid, uint32_t maxWeight);
 
         // --- Interest management (server) ---
         // Turns interest on over a square world extent. Before Start.
         void ConfigureGrid(float cellSize, float worldMin, float worldMax);
-        // false (default) = XZ ground plane (Y-up), true = XY (Z-up).
-        void SetInterestGroundPlaneXY(bool groundXY) {
-            _groundXY = groundXY;
-        }
         // Per-type cap on entities in view per client (0 = uncapped).
         void SetInterestBudget(uint32_t typeId, uint32_t maxCount);
         void SetInterestBudget(const std::string &typeName, uint32_t maxCount) {
@@ -166,8 +156,6 @@ namespace Framework::Networking::Replication {
         void SetInterestStreamOutMargin(float fraction) {
             _streamOutMargin = fraction;
         }
-        // Distance bands: far entities send their changes less often.
-        void SetRateBands(std::vector<MafiaNet::ecs::RateBand> bands);
 
         // --- State bags ---
         // Subscribe to bag changes on this peer: the server on write, a client on apply.
@@ -191,9 +179,8 @@ namespace Framework::Networking::Replication {
         void RegisterServerSystems();
         void ApplyCategoryLimits();
         uint16_t CategoryOf(uint32_t typeId);
-        MafiaNet::SpatialPoint PointOf(const glm::vec3 &position) const;
         MafiaNet::PeerGuid GuidOfClient(flecs::entity_t client) const;
-        void NotifyOwnerChanged(EntityId id, MafiaNet::PeerGuid previous, MafiaNet::PeerGuid current);
+        void MirrorOwner(flecs::entity entity, MafiaNet::PeerGuid owner);
 
         MafiaNet::RakPeerInterface *_peer = nullptr;
         bool _isServer                    = false;
@@ -205,7 +192,6 @@ namespace Framework::Networking::Replication {
 
         MafiaNet::ecs::ServerConfig _serverConfig;
         MafiaNet::ecs::ClientConfig _clientConfig;
-        bool _groundXY         = false;
         float _streamOutMargin = 0.2f;
 
         // Interest categories, one per entity type that has a budget or its own range rule.

@@ -45,7 +45,6 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/fork_join_pool_ut.h"
 #include "modules/gui_resources_ut.h"
 #include "modules/input_state_ut.h"
-#include "modules/interpolator_ut.h"
 #include "modules/nametag_ut.h"
 #include "modules/network_packets_ut.h"
 #include "modules/persistent_config_ut.h"
@@ -58,7 +57,6 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/rpc_identifier_ut.h"
 #include "modules/scripting_catalog_ut.h"
 #include "modules/server_config_ut.h"
-#include "modules/snapshot_buffer_ut.h"
 #include "modules/spsc_ring_ut.h"
 #include "modules/state_bag_scripting_ut.h"
 #include "modules/state_bag_ut.h"
@@ -134,7 +132,6 @@ int main() {
     UNIT_MODULE(text_label);
     UNIT_MODULE(tick_breakdown);
     UNIT_MODULE(logger);
-    UNIT_MODULE(interpolator);
     UNIT_MODULE(result);
     UNIT_MODULE(network_packets);
     UNIT_MODULE(replication_threads);
@@ -157,7 +154,6 @@ int main() {
     UNIT_MODULE(persistent_config);
     UNIT_MODULE(server_config);
     UNIT_MODULE(url_protocol);
-    UNIT_MODULE(snapshot_buffer);
     UNIT_MODULE(voice_router);
     UNIT_MODULE(voice_positions);
     UNIT_MODULE(spsc_ring);

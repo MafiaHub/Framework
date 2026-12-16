@@ -97,14 +97,25 @@ namespace Framework::Networking {
             }
         }
 
+        // The build gate is the server's: it reads the token off the session request. A client with
+        // none to send would only be refused, so it does not ask.
+        if (_buildToken.empty()) {
+            return Error("Cannot connect: the local build token is not set");
+        }
+        std::string payload = sessionPayload;
+        if (payload.empty()) {
+            RPC::ClientIdentity identity;
+            identity.buildToken = _buildToken;
+            payload             = identity.Encode();
+        }
+
         _initialReplicationDownloadComplete = false;
-        _buildVerified                      = false;
         _state                              = PeerState::CONNECTING;
 
         // The server decides on this before it reports the connection. How long it may take is its own
         // business -- a queue keeps restarting the clock with status -- so the client waits generously
         // and leaves a dead server to the transport's own timeout.
-        _peer->SetSessionConfig(sessionPayload.data(), static_cast<unsigned int>(std::min<size_t>(sessionPayload.size(), MAXIMUM_SESSION_CONFIG_SIZE)));
+        _peer->SetSessionConfig(payload.data(), static_cast<unsigned int>(std::min<size_t>(payload.size(), MAXIMUM_SESSION_CONFIG_SIZE)));
         _peer->SetSessionTimeout(kSessionTimeoutMs);
 
         const MafiaNet::ConnectionAttemptResult result = _peer->Connect(host.c_str(), port, password.c_str(), password.length());
@@ -155,7 +166,6 @@ namespace Framework::Networking {
 
         _state                              = PeerState::DISCONNECTED;
         _initialReplicationDownloadComplete = false;
-        _buildVerified                      = false;
     }
 
     void NetworkClient::NotifyInitialReplicationDownloaded() {
@@ -183,25 +193,6 @@ namespace Framework::Networking {
         }
     }
 
-    void NetworkClient::SendBuildToken(const MafiaNet::RakNetGUID &server) {
-        MafiaNet::BitStream bs;
-        bs.Write(static_cast<MafiaNet::MessageID>(ID_FRAMEWORK_BUILD_TOKEN));
-        bs.WriteString(_buildToken);
-        _peer->Send(&bs, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, ToOrderingChannel(Channel::Events), server, false);
-        _buildVerificationDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kBuildVerificationTimeoutMs);
-    }
-
-    void NetworkClient::CheckBuildVerificationTimeout() {
-        if (_state != PeerState::CONNECTED || _buildVerified || std::chrono::steady_clock::now() < _buildVerificationDeadline) {
-            return;
-        }
-        Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Build verification timed out, disconnecting");
-        if (_onPlayerDisconnectedCallback) {
-            _onPlayerDisconnectedCallback(nullptr, DisconnectionReason::BUILD_VERIFICATION_TIMEOUT, "");
-        }
-        ResetConnectionState();
-    }
-
     void NetworkClient::DrainStalePackets() {
         if (!_peer) {
             return;
@@ -226,7 +217,6 @@ namespace Framework::Networking {
 
         NetworkPeer::Update();
         CheckInitialReplication();
-        CheckBuildVerificationTimeout();
     }
 
     bool NetworkClient::HandlePacket(uint8_t packetID, MafiaNet::Packet *packet) {
@@ -241,20 +231,10 @@ namespace Framework::Networking {
 
         case ID_CONNECTION_REQUEST_ACCEPTED: {
             _state = PeerState::CONNECTED;
+            // The server accepted the session request, so our build token matched.
             if (_onPlayerConnectedCallback) {
                 _onPlayerConnectedCallback(_packet);
             }
-            // Prove our build matches before anything else; the server sends ServerResources only
-            // after this passes. A mismatch is handled by ID_FRAMEWORK_BUILD_VERDICT below.
-            if (_buildToken.empty()) {
-                Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Cannot verify server build: local build token is not set");
-                if (_onPlayerDisconnectedCallback) {
-                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::WRONG_VERSION, "");
-                }
-                ResetConnectionState();
-                return true;
-            }
-            SendBuildToken(_packet->guid);
             return true;
         };
 
@@ -296,10 +276,16 @@ namespace Framework::Networking {
         case ID_CONNECTION_ATTEMPT_FAILED: {
             if (_state != PeerState::DISCONNECTED && _onPlayerDisconnectedCallback) {
                 // A server that refused the session request says why after the id; a plain failure to
-                // reach it, or a session that timed out, carries nothing.
+                // reach it, or a session that timed out, carries nothing. A build mismatch is refused
+                // with a fixed reason, read as the version error it is.
                 const unsigned int offset = static_cast<unsigned int>(_packetDataOffset) + 1;
-                if (_packet->length > offset) {
-                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::CONNECTION_REFUSED, std::string(reinterpret_cast<const char *>(_packet->data) + offset, _packet->length - offset));
+                const std::string refusal = _packet->length > offset ? std::string(reinterpret_cast<const char *>(_packet->data) + offset, _packet->length - offset) : std::string();
+                if (refusal == kWrongVersionRefusal) {
+                    Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Build mismatch with server, connection refused");
+                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::WRONG_VERSION, "");
+                }
+                else if (!refusal.empty()) {
+                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::CONNECTION_REFUSED, refusal);
                 }
                 else {
                     _onPlayerDisconnectedCallback(_packet, DisconnectionReason::FAILED, "");
@@ -325,25 +311,6 @@ namespace Framework::Networking {
             return true;
         };
 
-        // Build gate: verified -> wait for the server's ServerResources RPC; mismatch -> disconnect.
-        // The server kicks a mismatch with WRONG_VERSION as well; whichever arrives first wins.
-        case ID_FRAMEWORK_BUILD_VERDICT: {
-            const unsigned int offset = static_cast<unsigned int>(_packetDataOffset) + 1;
-            const bool matches        = _packet->length > offset && _packet->data[offset] == 1;
-            if (matches) {
-                Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Build verified by server");
-                _buildVerified = true;
-                return true;
-            }
-            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Build mismatch with server, disconnecting");
-            if (_state != PeerState::DISCONNECTED && _onPlayerDisconnectedCallback) {
-                _onPlayerDisconnectedCallback(_packet, DisconnectionReason::WRONG_VERSION, "");
-            }
-            ResetConnectionState();
-            return true;
-        };
-        case ID_FRAMEWORK_BUILD_TOKEN: return true;
-
         // Transport refusals specific to MafiaNet 1.0's encrypted handshake: the peers disagree on
         // EncryptionMode, or the server failed the identity pin.
         case ID_REMOTE_SYSTEM_REQUIRES_ENCRYPTION:
@@ -356,22 +323,6 @@ namespace Framework::Networking {
             ResetConnectionState();
             return true;
         };
-
-        case ID_READY_EVENT_ALL_SET: {
-            // Payload: message id then int eventId (ReadyEvent::PushCompletionPacket).
-            MafiaNet::BitStream bs(_packet->data + _packetDataOffset, _packet->length - _packetDataOffset, false);
-            bs.IgnoreBytes(sizeof(MafiaNet::MessageID));
-            int eventId = 0;
-            bs.Read(eventId);
-            if (_onConnectionReadyCallback) {
-                _onConnectionReadyCallback(eventId);
-            }
-            return true;
-        };
-        case ID_READY_EVENT_SET:
-        case ID_READY_EVENT_UNSET:
-        case ID_READY_EVENT_QUERY:
-        case ID_READY_EVENT_FORCE_ALL_SET: return true;
         }
         return false;
     }

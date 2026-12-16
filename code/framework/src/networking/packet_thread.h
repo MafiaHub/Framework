@@ -26,7 +26,7 @@ namespace Framework::Networking {
     class PacketThread final {
       public:
         // How long the thread sleeps without a packet before it calls Receive() anyway: plugins
-        // (timeouts, ReadyEvent, the build challenge) are only updated from inside it.
+        // (timeouts) are only updated from inside it.
         static constexpr uint32_t kWaitMs = 100;
 
         PacketThread() = default;

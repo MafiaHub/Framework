@@ -190,8 +190,9 @@ namespace Framework {
             return _taskScheduler;
         }
 
-        // Server: the threads the replication pass runs on, for a game's own loops of independent iterations
-        // inside its tick (ForkJoinPool::Run from PostUpdate). The tick thread waits for them.
+        // Server: the replication workers. The replication pass rebuilds interest on them (MafiaNet's
+        // ParallelExecutor), and a game runs its own loops of independent iterations on them inside
+        // its tick (ForkJoinPool::Run from PostUpdate). The tick thread waits for them.
         static Utils::ForkJoinPool *GetTickWorkers() noexcept {
             return _tickWorkers;
         }

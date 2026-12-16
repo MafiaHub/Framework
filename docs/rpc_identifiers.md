@@ -146,14 +146,11 @@ net->BroadcastRPC(reload);                                    // to everyone
 net->SendRPC(reload, MafiaNet::ToGuid(entity.get<Replication::Ownership>().owner));     // to one peer
 ```
 
-Raw sends that pass the identifier themselves keep working too, because the
-macro still produces a `const char *`:
+Relaying to everyone but the sender is a broadcast with an exception:
 
 ```cpp
 // server/src/core/rpc/player_handlers.cpp — relay to everyone but the sender
-MafiaNet::BitStream bs;
-relayed.Serialize(&bs, true);
-netServer->SignalExcept(Shared::RPC::PlayerReload::kIdentifier, bs, sender.Connection());
+netServer->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection());
 ```
 
 ### 2.4 Naming rules
@@ -205,8 +202,9 @@ would have been mandatory for everyone; it deliberately does not.
 Two things change regardless of whether a mod opts in. Neither can fail silently:
 
 - **Framework RPCs are converted unconditionally** — `ChatMessage`,
-  `ClientIdentity`, `ServerResources`, `EmitScriptEvent`, `ForceState`,
-  `SetOwner` and the voice RPCs. This is safe because both peers take those
+  `ClientJoin`, `ClientSpawnReady`, `ServerSpawnReady`, `ServerResources`,
+  `EmitScriptEvent`, `ForceState`, `SetOwner` and the voice RPCs.
+  (`ClientIdentity` is not an RPC: it is the session payload.) This is safe because both peers take those
   identifiers from the same framework build. It is also why the change is a
   MAJOR bump: an old client against a new server was already broken, and the
   build token rejects that pairing on the framework major version alone.
@@ -334,7 +332,7 @@ with different salts would complete the handshake and then silently exchange
 nothing at all.
 
 `NetworkPeer::BuildToken` therefore folds `RPC::IdentifierSaltTag()` into the
-build token the client sends when it connects (`ID_FRAMEWORK_BUILD_TOKEN`), alongside the game and framework versions. A
+build token the client sends in its session request (`ClientIdentity::buildToken`), alongside the game and framework versions. A
 salt mismatch is refused at the gate, the same way a version mismatch already is.
 Mods get this for free — they already call `BuildToken`:
 
@@ -345,7 +343,7 @@ net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(
 
 > **The gate is off when `verifyBuildToken` is `false`.** That option makes both
 > peers register the fixed `kBuildVerificationDisabledToken` instead, so the
-> challenge passes without comparing anything — including the salt. Two builds
+> check passes without comparing anything — including the salt. Two builds
 > with different salts would then connect cleanly and silently dispatch nothing,
 > which is exactly the failure the fingerprint exists to prevent. If you turn
 > verification off, do not also rotate the salt: keep the default, or keep every

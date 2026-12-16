@@ -14,11 +14,12 @@ namespace Framework::Utils {
     // How a server shares the host's cores between its thread pools. The tick thread, MafiaNet's network thread and
     // the packet thread are always there; the rest scale with the machine unless the operator pins them.
     struct ThreadBudget {
-        // Past this the serialize pass is bound by its serial part, not by the workers.
+        // Past this the interest rebuild is bound by the pass's serial part, not by the workers.
         static constexpr uint32_t kMaxAutoReplicationWorkers = 12;
         static constexpr uint32_t kMaxRequestedWorkers       = 64;
 
-        // Threads that do replication work beside the tick thread, which waits for them.
+        // Threads that do replication work beside the tick thread, which waits for them: MafiaNet's
+        // interest rebuild (ecs::ServerConfig::executor) and a game's ForkJoinPool loops.
         uint32_t replicationWorkers = 0;
         // Threads for blocking work the tick thread hands off (see TaskScheduler).
         uint32_t backgroundWorkers = 1;

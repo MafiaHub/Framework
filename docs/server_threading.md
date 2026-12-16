@@ -32,7 +32,7 @@ tick thread waits for it.
 | Packet | Everything that arrives: RPC handlers, inbound entity state, connections opening and closing | one |
 | Script | Every resource's runtime, and what the other threads post to scripts | one |
 | Network (MafiaNet) | Sockets, reliability, the voice relay | one |
-| Replication workers | A game's own per-tick loops (`ForkJoinPool`) | `replication-threads` |
+| Replication workers | MafiaNet's interest rebuild in the pass, and a game's own per-tick loops (`ForkJoinPool`) | `replication-threads` |
 | Background workers | Blocking work handed off the tick | `background-threads` |
 | Script platform | V8 collection and compilation for every resource's isolate | cores |
 | Web workers | Downloads, the info endpoint, mod routes | connection slots |
@@ -77,8 +77,12 @@ takes a handle on it, like any other code. `lane` is below `Lanes()` and
 indexes per-thread scratch without a lock. A loop started from inside an
 iteration runs on the thread that started it, under the same lane.
 
-Replication uses these same workers, at a different point of the tick, so
-the two never compete.
+Replication uses these same workers, at a different point of the tick: the
+pool is MafiaNet's `ParallelExecutor` (`ecs::ServerConfig::executor`, set by
+the server `Instance` before replication starts), and the pass rebuilds its
+observers' interest on it. A second caller of `Run` waits for the first; a
+parallel loop of MafiaNet's that finds the pool busy runs on its own thread
+instead of waiting.
 
 ## Work that blocks: `TaskScheduler`
 
@@ -320,7 +324,7 @@ on the packet thread without a lock, so registering later logs a critical
 line and aborts. The client's handler form, which is given the packet, does
 not exist on a server: it is `NetworkClient`'s.
 
-Sends (`SendRPC`, `BroadcastRPC`, `SignalExcept`, `Sender::Reply`) are
+Sends (`SendRPC`, `BroadcastRPC`, `Sender::Reply`) are
 callable from any thread, with or without a handle held.
 
 At shutdown the packet thread is stopped first. The handler in progress
@@ -393,8 +397,8 @@ stop destroys it. One made by a script belongs to the resource whose script
 made it, as before.
 
 The `ReplicationManager` functions that take an id (`SetOwner`,
-`ForceState`, `SetVirtualWorld`, `SetHiddenFrom`, `SetVisibleTo`,
-`SetDelegation`, `StreamingPeers`) take the world themselves, and may be
+`ForceState`, `SetVirtualWorld`, `SetVisibleTo`, `SetViewerFilter`,
+`SetDelegation`) take the world themselves, and may be
 called with a handle held as long as it is a write handle. `SetOwner` and
 `ForceState` also take a `flecs::entity`, for code that already holds one.
 `GetViewerId(guid)` and `GetViewerIds()` answer from a map of their own and
@@ -440,8 +444,8 @@ An RPC handler is given the connection its packet came from
 
 - `sender.Guid()` is the connection as a `MafiaNet::PeerGuid`, what
   `SetOwner` and `SetViewer` use; `sender.Connection()` is the same
-  connection as a `MafiaNet::RakNetGUID`, what `SendRPC` and `SignalExcept`
-  take.
+  connection as a `MafiaNet::RakNetGUID`, what `SendRPC` takes and what
+  `BroadcastRPC` skips.
 - `sender.Avatar()` is the id of the entity the connection controls
   (its viewer), 0 when it has none. No entity has id 0, so passing it to
   `Read` or `Write` gives an empty handle.

@@ -8,6 +8,7 @@
 
 #include "fork_join_pool.h"
 
+#include <exception>
 #include <utility>
 
 namespace Framework::Utils {
@@ -66,6 +67,43 @@ namespace Framework::Utils {
             }
             return;
         }
+        const std::lock_guard run(_runMutex);
+        RunLocked(count, fn);
+    }
+
+    void ForkJoinPool::ParallelFor(unsigned int count, void (*fn)(void *context, unsigned int index), void *context) {
+        if (count == 0) {
+            return;
+        }
+        std::mutex errorMutex;
+        std::exception_ptr error;
+        const auto iteration = [&](uint32_t index, uint32_t) {
+            try {
+                fn(context, index);
+            }
+            catch (...) {
+                const std::lock_guard guard(errorMutex);
+                if (!error) {
+                    error = std::current_exception();
+                }
+            }
+        };
+        std::unique_lock run(_runMutex, std::defer_lock);
+        if (tRunning == this || !run.try_lock()) {
+            // Inside one of this pool's iterations, or another caller has the workers: on this thread.
+            for (uint32_t i = 0; i < count; ++i) {
+                iteration(i, 0);
+            }
+        }
+        else {
+            RunLocked(count, iteration);
+        }
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+
+    void ForkJoinPool::RunLocked(uint32_t count, fu2::function_view<void(uint32_t, uint32_t)> fn) {
         // One iteration, or nobody to share with: waking a thread costs more than it saves.
         if (_threads.empty() || count == 1) {
             const InLoop inLoop(this, 0);

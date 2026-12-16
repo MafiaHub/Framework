@@ -23,10 +23,8 @@ ReplicaManager3, RPC4, the transform batch and the interest grid are gone.
   `PublicState` and `OwnerState`.
 - **Interest.** Entities have an `ecs::Spatial` point and connections an
   `ecs::InterestObserver` with enter and leave radii and a dimension. The
-  manager fills both from `Transform` and `Streaming` every pass, so a game
+  manager fills both from `Transform` (on the X/Z ground plane) and `Streaming` every pass, so a game
   only sets those two components.
-- **Rate bands.** `SetRateBands` makes far entities send their changes less
-  often.
 - **Interpolation.** A component with `ecs::Interpolate` gets an
   `Interpolated<T>` on clients that do not control the entity. `Transform`
   has one: draw `Interpolated<Transform>` for remote entities.
@@ -45,7 +43,7 @@ ReplicaManager3, RPC4, the transform batch and the interest grid are gone.
 - avatars: `SetViewer` makes an entity a connection's avatar, the entity
   interest is centred on;
 - `Streaming` (range, dimension, always visible, visible, dependency) mapped
-  onto MafiaNet's interest components, plus `SetHiddenFrom`, `SetVisibleTo`,
+  onto MafiaNet's interest components, plus `SetViewerFilter`, `SetVisibleTo`,
   per-type budgets (`SetInterestBudget`) and `SetInterestUsesEntityRange`;
 - state bags, carried as components;
 - the `World` handles that let other server threads reach the world safely
@@ -62,17 +60,16 @@ the replication module.
 
 ## Build check
 
-The build check is no longer TwoWayAuthentication. Once the connection is up
-the client sends its build token (`ID_FRAMEWORK_BUILD_TOKEN`) over the
-encrypted connection, and the server compares it with its own and answers
-with `ID_FRAMEWORK_BUILD_VERDICT`. A mismatch is followed by a kick.
-Replication to a peer starts only after its token matched. The client gives
-up if the verdict does not arrive within 30 seconds
-(`kBuildVerificationTimeoutMs`), so a peer stalled by a load or a join burst
-is not dropped too soon.
+The client's build token is the first field of its session request
+(`RPC::ClientIdentity::buildToken`), which MafiaNet sends inside the
+encrypted handshake. `NetworkServer` reads it before anything else and
+refuses a mismatch with `RakPeerInterface::RejectSession`, giving the fixed
+reason `NetworkPeer::kWrongVersionRefusal`; the client reports that refusal
+as `DisconnectionReason::WRONG_VERSION`. A refused peer never has a
+connection, so nothing replicates to it and no verdict or timeout is needed.
 
-Framework message ids start at `ID_USER_PACKET_ENUM`. A project's own raw
-message ids start at `kFirstProjectMessageId`.
+The Framework defines no raw message ids of its own. A project's raw message
+ids start at `kFirstProjectMessageId` (`ID_USER_PACKET_ENUM`).
 
 ## Tests
 

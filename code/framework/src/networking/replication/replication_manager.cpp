@@ -10,7 +10,6 @@
 
 #include <logging/logger.h>
 
-#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -20,6 +19,11 @@ namespace Framework::Networking::Replication {
     namespace {
         bool SamePoint(const MafiaNet::SpatialPoint &a, const MafiaNet::SpatialPoint &b) {
             return a.x == b.x && a.y == b.y;
+        }
+
+        // Interest runs on the ground plane: X and Z of a Y-up world.
+        MafiaNet::SpatialPoint PointOf(const glm::vec3 &position) {
+            return MafiaNet::SpatialPoint {position.x, position.z};
         }
 
         bool SameScope(const ecs::InterestScope &a, const ecs::InterestScope &b) {
@@ -171,10 +175,6 @@ namespace Framework::Networking::Replication {
         return connected != nullptr ? connected->guid : MafiaNet::UNASSIGNED_PEER_GUID;
     }
 
-    MafiaNet::SpatialPoint ReplicationManager::PointOf(const glm::vec3 &position) const {
-        return _groundXY ? MafiaNet::SpatialPoint {position.x, position.y} : MafiaNet::SpatialPoint {position.x, position.z};
-    }
-
     // --- Authority ---
 
     bool ReplicationManager::SetOwner(EntityId id, MafiaNet::PeerGuid guid) {
@@ -202,15 +202,8 @@ namespace Framework::Networking::Replication {
                 _pendingOwners[guid].push_back(id->value);
                 return true;
             }
+            // The Ownership observer mirrors the pair and reports the change.
             entity.add<ecs::OwnedBy>(client);
-        }
-
-        const Ownership *ownership            = entity.try_get<Ownership>();
-        const MafiaNet::PeerGuid previous = ownership != nullptr ? ownership->owner : MafiaNet::UNASSIGNED_PEER_GUID;
-        if (previous != guid) {
-            entity.set<Ownership>({guid});
-            const ServerId *id = entity.try_get<ServerId>();
-            NotifyOwnerChanged(id != nullptr ? id->value : 0, previous, guid);
         }
         return true;
     }
@@ -236,9 +229,16 @@ namespace Framework::Networking::Replication {
         }
     }
 
-    void ReplicationManager::NotifyOwnerChanged(EntityId id, MafiaNet::PeerGuid previous, MafiaNet::PeerGuid current) {
+    void ReplicationManager::MirrorOwner(flecs::entity entity, MafiaNet::PeerGuid owner) {
+        const Ownership *ownership = entity.try_get<Ownership>();
+        if (ownership == nullptr || ownership->owner == owner) {
+            return;
+        }
+        const MafiaNet::PeerGuid previous = ownership->owner;
+        entity.set<Ownership>({owner});
         if (_onOwnerChanged) {
-            _onOwnerChanged(id, previous, current);
+            const ServerId *id = entity.try_get<ServerId>();
+            _onOwnerChanged(id != nullptr ? id->value : 0, previous, owner);
         }
     }
 
@@ -261,6 +261,15 @@ namespace Framework::Networking::Replication {
             }
         }
         if (const flecs::entity entity = _world->Find(id)) {
+            const Avatar *avatar = entity.try_get<Avatar>();
+            if (avatar != nullptr && avatar->player != guid) {
+                // It was another player's avatar: that player has none now.
+                std::lock_guard lock(_viewersMutex);
+                const auto it = _viewers.find(avatar->player);
+                if (it != _viewers.end() && it->second == id) {
+                    _viewers.erase(it);
+                }
+            }
             entity.set<Avatar>({guid});
         }
     }
@@ -307,21 +316,6 @@ namespace Framework::Networking::Replication {
         }
     }
 
-    void ReplicationManager::SetHiddenFrom(EntityId id, MafiaNet::PeerGuid guid, bool hidden) {
-        Detail::WorldHold hold(_world.get(), true);
-        const flecs::entity entity = _world->Find(id);
-        const flecs::entity client = FindClient(guid);
-        if (!entity || !client) {
-            return;
-        }
-        if (hidden) {
-            entity.add<ecs::HiddenFrom>(client);
-        }
-        else {
-            entity.remove<ecs::HiddenFrom>(client);
-        }
-    }
-
     void ReplicationManager::SetVisibleTo(EntityId id, MafiaNet::PeerGuid guid, bool visible) {
         Detail::WorldHold hold(_world.get(), true);
         const flecs::entity entity = _world->Find(id);
@@ -353,8 +347,7 @@ namespace Framework::Networking::Replication {
         if (current != nullptr ? *current == filter : filter.Open()) {
             return;
         }
-        // The system below re-adds the pairs the filter still calls for at the next pass.
-        entity.remove<ecs::HiddenFrom>(flecs::Wildcard);
+        // The ViewerFilter observer turns it into HiddenFrom pairs.
         // An entity that has the component keeps it, open or not: a caller may hold a pointer to
         // another of its components, which adding or removing one would move.
         // (An open filter on an entity without one returned above.)
@@ -367,48 +360,6 @@ namespace Framework::Networking::Replication {
             filter.only = std::vector<MafiaNet::PeerGuid> {guid};
         }
         SetViewerFilter(id, filter);
-    }
-
-    std::vector<MafiaNet::PeerGuid> ReplicationManager::StreamingPeers(EntityId id) {
-        std::vector<MafiaNet::PeerGuid> peers;
-        if (!_isServer) {
-            return peers;
-        }
-        Detail::WorldHold hold(_world.get(), false);
-        const flecs::entity entity = _world->Find(id);
-        if (!entity || !entity.has<ecs::Replicated>()) {
-            return peers;
-        }
-        const flecs::entity_t owner      = entity.target<ecs::OwnedBy>().id();
-        const ecs::Spatial *spatial      = entity.try_get<ecs::Spatial>();
-        const ecs::InterestScope *scope  = entity.try_get<ecs::InterestScope>();
-        const bool always                = entity.has<ecs::AlwaysRelevant>();
-        const bool interest              = _serverConfig.interest.cellSize > 0.0f;
-        const MafiaNet::VirtualWorldId dim = scope != nullptr ? scope->dimension : MafiaNet::VIRTUAL_WORLD_DEFAULT;
-
-        _flecs->each([&](flecs::entity client, const ecs::ConnectedClient &connected) {
-            if (!client.has<ecs::AuthorizedClient>()) {
-                return;
-            }
-            bool sees = client.id() == owner || entity.has<ecs::VisibleTo>(client);
-            if (!sees && !entity.has<ecs::HiddenFrom>(client)) {
-                if (spatial == nullptr || !interest) {
-                    sees = _serverConfig.visibility == ecs::VisibilityPolicy::All;
-                }
-                else if (const ecs::InterestObserver *observer = client.try_get<ecs::InterestObserver>()) {
-                    if (observer->dimension == dim) {
-                        const float reach = std::max(scope != nullptr ? scope->range : 0.0f, observer->leaveRadius);
-                        const float dx    = spatial->position.x - observer->position.x;
-                        const float dy    = spatial->position.y - observer->position.y;
-                        sees              = always || dx * dx + dy * dy <= reach * reach;
-                    }
-                }
-            }
-            if (sees) {
-                peers.push_back(connected.guid);
-            }
-        });
-        return peers;
     }
 
     // --- Delegation ---
@@ -424,13 +375,6 @@ namespace Framework::Networking::Replication {
         }
         else {
             entity.remove<ecs::Delegated>();
-        }
-    }
-
-    void ReplicationManager::SetSimulationCapacity(MafiaNet::PeerGuid guid, uint32_t maxWeight) {
-        Detail::WorldHold hold(_world.get(), true);
-        if (const flecs::entity client = FindClient(guid)) {
-            client.set<ecs::SimulationCapacity>({maxWeight});
         }
     }
 
@@ -482,25 +426,22 @@ namespace Framework::Networking::Replication {
         _categoriesApplied = true;
     }
 
-    void ReplicationManager::SetRateBands(std::vector<ecs::RateBand> bands) {
-        std::sort(bands.begin(), bands.end(), [](const ecs::RateBand &a, const ecs::RateBand &b) {
-            return a.distance < b.distance;
-        });
-        ConfigureServer([&](ecs::ServerConfig &config) {
-            config.rateBands = std::move(bands);
-        });
-    }
-
     // --- Server systems: the Framework's components onto MafiaNet's ---
 
     void ReplicationManager::RegisterServerSystems() {
         flecs::world &world = *_flecs;
 
-        // An avatar that is destroyed stops being its player's viewer, so nothing answers to its id.
-        world.observer<const ServerId>("fw::Replication::ViewerGone").event(flecs::OnRemove).each([this](flecs::entity, const ServerId &id) {
+        // An avatar that is destroyed (or stops being one) is no longer its player's viewer, so
+        // nothing answers to its id.
+        world.observer<const Avatar>("fw::Replication::AvatarGone").event(flecs::OnRemove).each([this](flecs::entity entity, const Avatar &avatar) {
+            const ServerId *id = entity.try_get<ServerId>();
+            if (id == nullptr) {
+                return;
+            }
             std::lock_guard lock(_viewersMutex);
-            for (auto it = _viewers.begin(); it != _viewers.end();) {
-                it = it->second == id.value ? _viewers.erase(it) : std::next(it);
+            const auto it = _viewers.find(avatar.player);
+            if (it != _viewers.end() && it->second == id->value) {
+                _viewers.erase(it);
             }
         });
 
@@ -576,26 +517,37 @@ namespace Framework::Networking::Replication {
                 }
             });
 
-        // A viewer filter hides the entity from every connection it does not admit, those that joined
-        // since included.
-        world.system<const ViewerFilter>("fw::Replication::ViewerFilter")
-            .kind(flecs::OnStore)
-            .each([](flecs::entity entity, const ViewerFilter &filter) {
-                if (filter.Open()) {
-                    return;
+        // A viewer filter hides the entity from every connection it does not admit: applied when the
+        // filter is set, and to each connection as it arrives.
+        world.observer<const ViewerFilter>("fw::Replication::ViewerFilter").event(flecs::OnSet).each([](flecs::entity entity, const ViewerFilter &current) {
+            // Adding pairs moves the entity, and its filter with it.
+            const ViewerFilter filter = current;
+            flecs::world world        = entity.world();
+            entity.remove<ecs::HiddenFrom>(flecs::Wildcard);
+            if (filter.Open()) {
+                return;
+            }
+            world.each([&](flecs::entity client, const ecs::ConnectedClient &connected) {
+                if (!filter.Admits(connected.guid)) {
+                    entity.add<ecs::HiddenFrom>(client);
                 }
-                entity.world().each([&](flecs::entity client, const ecs::ConnectedClient &connected) {
-                    const bool hide = !filter.Admits(connected.guid);
-                    if (hide != entity.has<ecs::HiddenFrom>(client)) {
-                        if (hide) {
-                            entity.add<ecs::HiddenFrom>(client);
-                        }
-                        else {
-                            entity.remove<ecs::HiddenFrom>(client);
-                        }
-                    }
-                });
             });
+        });
+        world.observer<const ecs::ConnectedClient>("fw::Replication::ViewerFilterJoin").event(flecs::OnSet).each([](flecs::entity client, const ecs::ConnectedClient &connected) {
+            const MafiaNet::PeerGuid guid = connected.guid;
+            flecs::world world            = client.world();
+            world.each([&](flecs::entity entity, const ViewerFilter &filter) {
+                const bool hide = !filter.Admits(guid);
+                if (hide != entity.has<ecs::HiddenFrom>(client)) {
+                    if (hide) {
+                        entity.add<ecs::HiddenFrom>(client);
+                    }
+                    else {
+                        entity.remove<ecs::HiddenFrom>(client);
+                    }
+                }
+            });
+        });
 
         // A player's interest follows its avatar.
         world.system<const Avatar, const Transform, const Streaming>("fw::Replication::Observers")
@@ -621,18 +573,25 @@ namespace Framework::Networking::Replication {
                 client.set<ecs::InterestObserver>(observer);
             });
 
-        // Ownership mirrors (OwnedBy, client), which delegation and disconnects change too.
-        world.system<const ServerId, Ownership>("fw::Replication::Ownership")
-            .kind(flecs::OnStore)
-            .each([this](flecs::entity entity, const ServerId &id, Ownership &ownership) {
-                const MafiaNet::PeerGuid owner = GuidOfClient(entity.target<ecs::OwnedBy>().id());
-                if (owner == ownership.owner) {
+        // Ownership mirrors (OwnedBy, client), which SetOwner, delegation and disconnects change.
+        const flecs::entity_t ownedBy = world.component<ecs::OwnedBy>().id();
+        world.observer("fw::Replication::Ownership")
+            .with<ecs::OwnedBy>(flecs::Wildcard)
+            .event(flecs::OnAdd)
+            .event(flecs::OnRemove)
+            .each([this, ownedBy](flecs::iter &it, size_t row) {
+                const flecs::entity entity = it.entity(row);
+                if (it.event() == flecs::OnAdd) {
+                    MirrorOwner(entity, GuidOfClient(entity.target<ecs::OwnedBy>().id()));
                     return;
                 }
-                const MafiaNet::PeerGuid previous = ownership.owner;
-                ownership.owner                   = owner;
-                entity.modified<Ownership>();
-                NotifyOwnerChanged(id.value, previous, owner);
+                // OwnedBy is exclusive: a pair replaced by another is reported by the OnAdd that
+                // follows, and an entity being destroyed (no next table) has no owner to mirror.
+                ecs_table_t *next = it.c_ptr()->other_table;
+                if (next == nullptr || ecs_search(it.world().c_ptr(), next, ecs_pair(ownedBy, EcsWildcard), nullptr) != -1) {
+                    return;
+                }
+                MirrorOwner(entity, MafiaNet::UNASSIGNED_PEER_GUID);
             });
 
         // A connection closed: tell the game, then take its avatar down.

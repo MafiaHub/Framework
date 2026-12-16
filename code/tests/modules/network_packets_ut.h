@@ -674,6 +674,7 @@ MODULE(network_packets, {
 
     IT("round-trips a ClientIdentity payload", {
         RPC::ClientIdentity out {};
+        out.buildToken = "m2o|1.0|1|1|salt";
         out.name       = "kheartz";
         out.steamId    = "steam-1";
         out.discordId  = "discord-2";
@@ -689,6 +690,7 @@ MODULE(network_packets, {
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
         const RPC::ClientIdentity in = RPC::Read<RPC::ClientIdentity>(&bs);
+        STREQUALS(in.buildToken.c_str(), "m2o|1.0|1|1|salt");
         STREQUALS(in.name.c_str(), "kheartz");
         STREQUALS(in.steamId.c_str(), "steam-1");
         STREQUALS(in.discordId.c_str(), "discord-2");
@@ -707,7 +709,7 @@ MODULE(network_packets, {
         RPC::ClientIdentity out {};
         out.name = "Jan";
         MafiaNet::BitStream bs;
-        for (const std::string *field : {&out.name, &out.steamId, &out.discordId, &out.discordName, &out.hardwareId, &out.epicId, &out.ticket}) {
+        for (const std::string *field : {&out.buildToken, &out.name, &out.steamId, &out.discordId, &out.discordName, &out.hardwareId, &out.epicId, &out.ticket}) {
             bs.Write(*field);
         }
         const std::string payload(reinterpret_cast<const char *>(bs.GetData()), bs.GetNumberOfBytesUsed());
@@ -718,6 +720,7 @@ MODULE(network_packets, {
     // exists, so what a client encodes must decode whole, and nothing else may.
     IT("decodes a ClientIdentity session payload it encoded", {
         RPC::ClientIdentity out {};
+        out.buildToken = "m2o|1.0|1|1|salt";
         out.name       = "Jan";
         out.steamId    = "76561198000000000";
         out.discordId  = "123";
@@ -728,6 +731,7 @@ MODULE(network_packets, {
 
         const auto in = RPC::ClientIdentity::Decode(out.Encode());
         EQUALS(in.has_value(), true);
+        STREQUALS(in->buildToken.c_str(), "m2o|1.0|1|1|salt");
         STREQUALS(in->name.c_str(), "Jan");
         STREQUALS(in->steamId.c_str(), "76561198000000000");
         STREQUALS(in->discordId.c_str(), "123");
@@ -754,6 +758,19 @@ MODULE(network_packets, {
         out.ticket = "a-ticket-long-enough-to-cut";
         const std::string encoded = out.Encode();
         EQUALS(RPC::ClientIdentity::Decode(encoded.substr(0, encoded.size() - 4)).has_value(), false);
+    });
+
+    // The server checks the build token before it decodes the rest, so it must come off the head of
+    // a payload whose rest does not decode.
+    IT("reads the build token off the head of a session payload", {
+        RPC::ClientIdentity out {};
+        out.buildToken            = "m2o|1.0|1|1|salt";
+        out.ticket                = "a-ticket-long-enough-to-cut";
+        const std::string encoded = out.Encode();
+        const auto token          = RPC::ClientIdentity::DecodeBuildToken(encoded.substr(0, encoded.size() - 4));
+        EQUALS(token.has_value(), true);
+        STREQUALS(token->c_str(), "m2o|1.0|1|1|salt");
+        EQUALS(RPC::ClientIdentity::DecodeBuildToken("").has_value(), false);
     });
 
     IT("refuses a payload from something that is not a framework client", {
@@ -828,15 +845,13 @@ MODULE(network_packets, {
 
     IT("round-trips a ServerResources payload with a resource list", {
         RPC::ServerResources out {};
-        out.readyEventId = 7;
-        out.tickRate     = 0.0166f;
+        out.tickRate = 0.0166f;
         out.resources.push_back({"gamemode", "1.0.0"});
         out.resources.push_back({"wizard-test", "0.0.1"});
 
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
         const RPC::ServerResources in = RPC::Read<RPC::ServerResources>(&bs);
-        EQUALS(in.readyEventId, 7);
         EQUALS(in.tickRate, 0.0166f);
         EQUALS(in.resources.size(), static_cast<size_t>(2));
         STREQUALS(in.resources[0].name.c_str(), "gamemode");

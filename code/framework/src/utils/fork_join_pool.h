@@ -9,6 +9,7 @@
 #pragma once
 
 #include <function2/function2.hpp>
+#include <mafianet/parallel_executor.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -25,11 +26,14 @@ namespace Framework::Utils {
     // For a hot path that runs every tick, not general task scheduling (see Jobs::JobSystem). The
     // workers sleep between runs; a run hands them a counter to pull iterations from, so uneven work
     // balances itself.
-    class ForkJoinPool final {
+    //
+    // It is also MafiaNet's ParallelExecutor: the replication server rebuilds its observers' interest
+    // on these threads (ecs::ServerConfig::executor, set by the server Instance).
+    class ForkJoinPool final: public MafiaNet::ParallelExecutor {
       public:
         // `workers` extra threads; 0 runs everything on the caller.
         explicit ForkJoinPool(uint32_t workers = 0);
-        ~ForkJoinPool();
+        ~ForkJoinPool() override;
 
         ForkJoinPool(const ForkJoinPool &)            = delete;
         ForkJoinPool &operator=(const ForkJoinPool &) = delete;
@@ -40,15 +44,25 @@ namespace Framework::Utils {
         }
 
         // Calls fn(iteration, lane) for every iteration in [0, count). `lane` is the running thread's
-        // index, so per-thread scratch can be indexed by it without locking. One caller at a time; a loop started
-        // from inside an iteration runs on the thread that started it, under that thread's lane.
+        // index, so per-thread scratch can be indexed by it without locking. A second caller waits for
+        // the first to finish; a loop started from inside an iteration runs on the thread that started
+        // it, under that thread's lane.
         void Run(uint32_t count, fu2::function_view<void(uint32_t, uint32_t)> fn);
 
+        // MafiaNet::ParallelExecutor. Never waits for another caller: while the pool runs someone
+        // else's loop, the iterations run on the calling thread. An iteration that throws does not
+        // stop the others; the first exception is rethrown once every iteration has returned.
+        void ParallelFor(unsigned int count, void (*fn)(void *context, unsigned int index), void *context) override;
+
       private:
+        // Run, with _runMutex held by the caller.
+        void RunLocked(uint32_t count, fu2::function_view<void(uint32_t, uint32_t)> fn);
         void Work(uint32_t lane);
         void Drain(uint32_t lane);
 
         std::vector<std::thread> _threads;
+        // Held for the length of a run: the state below describes one loop at a time.
+        std::mutex _runMutex;
         std::mutex _mutex;
         std::condition_variable _wake;
         std::condition_variable _done;

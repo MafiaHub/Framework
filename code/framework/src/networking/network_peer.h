@@ -21,7 +21,6 @@
 #include <mafianet/message_identifiers.h>
 #include <mafianet/packet_priority.h>
 #include <mafianet/peer_interface.h>
-#include <mafianet/ready_event.h>
 #include <mafianet/remote_procedure_call.h>
 #include <memory>
 #include <mutex>
@@ -40,13 +39,10 @@ namespace Framework::Networking::Replication {
 
 namespace Framework::Networking {
     // Framework's own message ids. MafiaNet 1.0 starts application ids at ID_USER_PACKET_ENUM;
-    // anything a project defines starts at kFirstProjectMessageId.
+    // anything a project defines starts at kFirstProjectMessageId. The Framework defines none at
+    // present: its traffic is RPCs and the session handshake.
     enum FrameworkMessageId : uint8_t {
-        // Client -> server, once the connection is up: the client's build token (see BuildToken).
-        ID_FRAMEWORK_BUILD_TOKEN = ID_USER_PACKET_ENUM,
-        // Server -> client: one byte, 1 when the token matched. A mismatch is followed by a kick.
-        ID_FRAMEWORK_BUILD_VERDICT,
-        ID_FRAMEWORK_MESSAGE_END
+        ID_FRAMEWORK_MESSAGE_END = ID_USER_PACKET_ENUM
     };
     inline constexpr uint8_t kFirstProjectMessageId = ID_FRAMEWORK_MESSAGE_END;
 
@@ -63,11 +59,9 @@ namespace Framework::Networking {
         std::chrono::steady_clock::time_point _nextTimestampDropWarning {};
         fu2::function<bool(MafiaNet::Packet *) const> _onUnknownPacketCallback;
 
-        // Connection gate: the client sends its build token over the (encrypted) connection and the
-        // server compares it with its own (ID_FRAMEWORK_BUILD_TOKEN); ReadyEvent is the
-        // per-connection spawn barrier. Flow in network_{server,client}.cpp. RPC is built into the
-        // MafiaNet peer (_peer->GetRPC()).
-        MafiaNet::ReadyEvent _readyEvent;
+        // Build gate: the client sends its build token in its session request (ClientIdentity), and
+        // the server refuses a mismatch before the admission gate (NetworkServer::HandlePacket).
+        // RPC is built into the MafiaNet peer (_peer->GetRPC()).
         std::string _buildToken;
 
         // Owns the replicated entity world. The concrete peer's Init() attaches it and sets its role.
@@ -106,9 +100,6 @@ namespace Framework::Networking {
             return _peer->GetRPC();
         }
 
-        // Called by DrainPackets before each Receive(), on the thread that drains.
-        virtual void BeforeReceive() {}
-
         // Whether the drain in progress was told to stop. One Receive() hands every RPC it finds to
         // its handler before it returns, so a dispatcher asks this to leave the rest unhandled.
         bool DrainStopped() const {
@@ -125,8 +116,9 @@ namespace Framework::Networking {
         // Fixed token both peers use when verifyBuildToken is off; the check still passes.
         static constexpr const char *kBuildVerificationDisabledToken = "Framework::BuildVerificationDisabled";
 
-        // How long a client waits for the server's verdict on its build token before it gives up.
-        static constexpr MafiaNet::Time kBuildVerificationTimeoutMs = 30000;
+        // The reason a server refuses a session request whose build token does not match. The client
+        // reads it as DisconnectionReason::WRONG_VERSION rather than as a refusal to show as written.
+        static constexpr const char *kWrongVersionRefusal = "Framework::WrongVersion";
 
         // Longest build token a server reads off the wire.
         static constexpr std::size_t kMaxBuildTokenLength = 1024;
@@ -135,7 +127,7 @@ namespace Framework::Networking {
         ~NetworkPeer();
 
         // Single source of truth for the gated build identity — must produce the same string on both
-        // peers or the challenge fails.
+        // peers or the session request is refused.
         //
         // The Framework and mod versions are reduced to their major component: by the documented
         // semantics only a major bump moves the wire format, so a patch or minor release on either
@@ -149,7 +141,8 @@ namespace Framework::Networking {
             return gameName + '|' + gameVersion + '|' + Utils::Version::Major(fwVersion) + '|' + Utils::Version::Major(modVersion) + '|' + RPC::IdentifierSaltTag(identifierSalt).c_str();
         }
 
-        // Set the local build token (see BuildToken). Call before connecting/accepting.
+        // Set the local build token (see BuildToken). Call before connecting/accepting. A client sends
+        // it in its session request (the integration copies it into ClientIdentity::buildToken).
         void SetBuildToken(const std::string &token);
 
         const std::string &GetBuildToken() const noexcept {
@@ -239,9 +232,8 @@ namespace Framework::Networking {
         static int ResolvePacketDataOffset(const uint8_t *data, uint32_t length);
 
         // Whether a packet whose id sits behind an ID_TIMESTAMP prefix may be dispatched. MafiaNet
-        // refuses the ids it generates locally (connection, session, authentication and ready
-        // events) from a remote peer only when they are the first byte, so behind a prefix they
-        // would reach HandlePacket as if the library had raised them. Nothing legitimate
+        // refuses the ids it generates locally (connection, session and authentication events)
+        // from a remote peer only when they are the first byte, so behind a prefix they would reach HandlePacket as if the library had raised them. Nothing legitimate
         // timestamps one: only application-defined packets carry a prefix (replication takes its own
         // packets off a shared peer before they are dispatched).
         static bool IsAllowedBehindTimestamp(uint8_t packetID);
@@ -292,10 +284,6 @@ namespace Framework::Networking {
 
         MafiaNet::RPC *GetRPC() noexcept {
             return &_peer->GetRPC();
-        }
-
-        MafiaNet::ReadyEvent *GetReadyEvent() noexcept {
-            return &_readyEvent;
         }
 
         Replication::ReplicationManager *GetReplicationManager() const noexcept {

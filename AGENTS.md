@@ -211,7 +211,7 @@ Other agents do not run these hooks; the rules still apply to them as written.
 
 1. **CoreModules** (`core_modules.h`) - Central singleton registry coupling all modules together
 2. **Replication** (`networking/replication/`) - ECS first: the replicated state is a flecs world, replicated by MafiaNet 1.0's ECS replication (change detection, interest, owner authority, delegation, interpolation). See `docs/replication_transport.md`
-3. **Networking** (`networking/network_peer.h`) - Client-server communication via MafiaNet, its built-in RPC (`_peer->GetRPC()`) and a build-token check on connect (`ID_FRAMEWORK_BUILD_TOKEN`)
+3. **Networking** (`networking/network_peer.h`) - Client-server communication via MafiaNet, its built-in RPC (`_peer->GetRPC()`); the build token travels in the session request (`RPC::ClientIdentity`) and a mismatch is refused before a connection exists
 4. **Scripting** (`scripting/`) - JavaScript/TypeScript scripting for game logic (Server: libnode, Client: V8)
 5. **GUI Manager** (`gui/manager.h`) - UI using CEF and Dear ImGui
 6. **Job System** (`jobs/job_system.h`) - Opt-in fiber-based task scheduling using FTL

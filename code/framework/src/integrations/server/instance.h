@@ -277,13 +277,12 @@ namespace Framework::Integrations::Server {
         // Reused every tick so the drain never allocates.
         std::vector<Voice::TalkingChange> _voiceTalkingChanges;
         std::vector<Voice::TierChange> _voiceTierChanges;
-        // Where each connection is on its way into the world. Written where packets are handled and
-        // read by admission, where scripts run: under this mutex, which is held across no call.
+        // Where each connection is on its way into the world. Under this mutex, which is held across
+        // no call. Which connections joined (hold a player slot) is MafiaNet's player roster
+        // (NetworkServer::AcceptPlayer).
         mutable std::mutex _connectionsMutex;
         std::unordered_set<uint64_t> _armedSpawnBarrierGuids;
         std::unordered_set<uint64_t> _readyPlayerGuids;
-        // Connections that joined the world (ClientJoin): the ones holding a player slot.
-        std::unordered_set<uint64_t> _joinedGuids;
 
         // What each connection has left of its script-event allowance. The packet thread's own: read
         // where the events are handled and forgotten where the disconnection is.

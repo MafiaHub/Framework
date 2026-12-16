@@ -19,9 +19,8 @@ namespace Framework::Networking {
     NetworkPeer::NetworkPeer() {
         _peer = MafiaNet::RakPeerInterface::GetInstance();
 
-        // RPC is built into the peer; ReadyEvent is still a plugin. Connections are encrypted by
-        // MafiaNet's default (EncryptionMode::Required) on both ends.
-        _peer->AttachPlugin(&_readyEvent);
+        // RPC is built into the peer. Connections are encrypted by MafiaNet's default
+        // (EncryptionMode::Required) on both ends, the session request (ClientIdentity) included.
 
         _replicationManager = std::make_unique<Replication::ReplicationManager>();
     }
@@ -96,7 +95,6 @@ namespace Framework::Networking {
         [[maybe_unused]] uint64_t packets = 0; // read by the profiler zone only
         _drainStop                        = stop;
         while (stop == nullptr || !stop->load(std::memory_order_acquire)) {
-            BeforeReceive();
             _packet = _peer->Receive();
             if (_packet == nullptr) {
                 break;

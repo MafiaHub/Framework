@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <string_view>
 
 namespace Framework::Integrations::Server {
     std::string TickBreakdown::Describe() const {
@@ -24,7 +23,7 @@ namespace Framework::Integrations::Server {
         };
         std::array<Phase, 5> phases {{
             {"scripts", scriptsMs},
-            {"replication", replicationInterestMs + replicationPassMs},
+            {"replication", replicationPassMs},
             {"network", networkMs},
             {"game", gameMs},
             {"other", otherMs},
@@ -42,9 +41,6 @@ namespace Framework::Integrations::Server {
                 out += ", ";
             }
             out += fmt::format("{} {:.0f} ms", phase.name, std::round(phase.ms));
-            if (std::string_view(phase.name) == "replication") {
-                out += fmt::format(" (interest {:.0f}, pass {:.0f})", std::round(replicationInterestMs), std::round(replicationPassMs));
-            }
         }
         return out;
     }

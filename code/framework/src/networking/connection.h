@@ -27,11 +27,11 @@ namespace Framework::Networking {
         KICKED_CUSTOM,
         KICKED_INVALID_PACKET,
         UNKNOWN,
-        // Serialized by DisconnectPayload: append only.
-        BUILD_VERIFICATION_TIMEOUT,
+        // Serialized by DisconnectPayload: append only. 11 was the build verification timeout,
+        // retired when the build token moved into the session request.
         // The admission gate (playerConnecting) said no. customReason is the script's own text,
         // shown to the player as written.
-        CONNECTION_REFUSED
+        CONNECTION_REFUSED = 12
     };
 
     // Optional reason carried on a graceful disconnect (CloseConnection's reasonData).

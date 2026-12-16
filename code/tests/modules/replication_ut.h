@@ -180,7 +180,6 @@ MODULE(replication, {
         // Nothing to correct on an unowned entity.
         manager->ForceState(id);
         EQUALS(server.Entity(id).has<MafiaNet::ecs::CorrectOwner>(), false);
-        EQUALS(manager->StreamingPeers(id).empty(), true);
         EQUALS(manager->HasConnection(guid), false);
     });
 
@@ -313,7 +312,10 @@ MODULE(replication, {
             return !net.OnClient(prop);
         }),
             true);
-        EQUALS(net.replication->StreamingPeers(prop).empty(), true);
+        const bool hidden = world.WithFlecs([&](flecs::world &) {
+            return world.Find(prop).has<MafiaNet::ecs::HiddenFrom>(net.replication->FindClient(net.ClientGuid()));
+        });
+        EQUALS(hidden, true);
 
         net.replication->SetViewerFilter(prop, Framework::Networking::Replication::ViewerFilter {});
         EQUALS(net.rig.PumpUntil([&] {

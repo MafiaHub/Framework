@@ -31,6 +31,12 @@ namespace Framework::Networking::RPC {
         // never validates a prefix of what the launcher issued.
         static constexpr std::size_t kMaxTicketLength = 2048;
 
+        // The client's build token (NetworkPeer::BuildToken). First on the wire, so a server reads it
+        // from a request whose other fields it cannot decode. A mismatch is refused before the
+        // admission gate (NetworkServer::kWrongVersionRefusal). The request travels inside MafiaNet's
+        // encrypted handshake, so the token is not readable off the wire.
+        std::string buildToken;
+
         std::string name;
         std::string steamId;
         std::string discordId;
@@ -57,6 +63,7 @@ namespace Framework::Networking::RPC {
         std::string signature; // raw bytes, over SigningPayload()
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
+            bs->Serialize(write, buildToken);
             bs->Serialize(write, name);
             bs->Serialize(write, steamId);
             bs->Serialize(write, discordId);
@@ -74,11 +81,11 @@ namespace Framework::Networking::RPC {
         // signature, in wire order. Recomputed from the decoded values on the server, so any field
         // changed on the way invalidates it.
         std::string SigningPayload() const {
-            static constexpr char kTag[] = "MafiaHub-ClientIdentity-v1";
+            static constexpr char kTag[] = "MafiaHub-ClientIdentity-v2";
             MafiaNet::BitStream bs;
             std::string tag(kTag);
             bs.Write(tag);
-            for (const std::string *field : {&name, &steamId, &discordId, &discordName, &hardwareId, &epicId, &ticket, &publicKey}) {
+            for (const std::string *field : {&buildToken, &name, &steamId, &discordId, &discordName, &hardwareId, &epicId, &ticket, &publicKey}) {
                 bs.Write(*field);
             }
             bs.Write(issuedAt);
@@ -93,6 +100,19 @@ namespace Framework::Networking::RPC {
             return std::string(reinterpret_cast<const char *>(bs.GetData()), bs.GetNumberOfBytesUsed());
         }
 
+        // Only the build token at the head of a session payload; nullopt when even that is not there.
+        static std::optional<std::string> DecodeBuildToken(std::string_view payload) {
+            if (payload.empty()) {
+                return std::nullopt;
+            }
+            MafiaNet::BitStream bs(reinterpret_cast<unsigned char *>(const_cast<char *>(payload.data())), static_cast<unsigned int>(payload.size()), false);
+            std::string token;
+            if (!bs.Read(token)) {
+                return std::nullopt;
+            }
+            return token;
+        }
+
         // Nullopt when the bytes do not hold a whole identity: a client from another build, or one that
         // is not a framework client at all.
         static std::optional<ClientIdentity> Decode(std::string_view payload) {
@@ -101,7 +121,7 @@ namespace Framework::Networking::RPC {
             }
             MafiaNet::BitStream bs(reinterpret_cast<unsigned char *>(const_cast<char *>(payload.data())), static_cast<unsigned int>(payload.size()), false);
             ClientIdentity identity;
-            if (!bs.Read(identity.name) || !bs.Read(identity.steamId) || !bs.Read(identity.discordId) || !bs.Read(identity.discordName) || !bs.Read(identity.hardwareId) || !bs.Read(identity.epicId) || !bs.Read(identity.ticket) || !bs.Read(identity.publicKey)
+            if (!bs.Read(identity.buildToken) || !bs.Read(identity.name) || !bs.Read(identity.steamId) || !bs.Read(identity.discordId) || !bs.Read(identity.discordName) || !bs.Read(identity.hardwareId) || !bs.Read(identity.epicId) || !bs.Read(identity.ticket) || !bs.Read(identity.publicKey)
                 || !bs.Read(identity.issuedAt) || !bs.Read(identity.nonce) || !bs.Read(identity.signature)) {
                 return std::nullopt;
             }

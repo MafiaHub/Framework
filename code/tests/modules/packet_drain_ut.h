@@ -127,8 +127,8 @@ MODULE(packet_drain, {
         std::mutex mutex;
         std::vector<std::thread::id> handlerThreads;
         std::atomic<uint32_t> handled {0};
-        server->SetOnClientAuthenticatedCallback([&](MafiaNet::RakNetGUID guid) {
-            const auto peer = MafiaNet::ToPeerGuid(guid);
+        server->SetOnPlayerConnectCallback([&](MafiaNet::Packet *packet) {
+            const auto peer = MafiaNet::ToPeerGuid(packet->guid);
             const auto avatar = world.Create<PacketThreadTest::Avatar>();
             replication->SetOwner(avatar.Entity(), peer);
             replication->SetViewer(peer, avatar.Id());

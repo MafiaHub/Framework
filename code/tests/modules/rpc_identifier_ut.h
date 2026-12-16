@@ -13,9 +13,11 @@
 #include "networking/rpc/chat_message.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
+#include "networking/rpc/client_spawn_ready.h"
 #include "networking/rpc/resource_refresh.h"
 #include "networking/rpc/rpc_identifier.h"
 #include "networking/rpc/server_resources.h"
+#include "networking/rpc/server_spawn_ready.h"
 #include "networking/rpc/voice_settings.h"
 
 #include <mafianet/bit_stream.h>
@@ -43,6 +45,8 @@ MODULE(rpc_identifier, {
     };
     static const Identifier kIdentifiers[] = {
         {"Framework::ClientJoin", RPC::ClientJoin::kIdentifier},
+        {"Framework::ClientSpawnReady", RPC::ClientSpawnReady::kIdentifier},
+        {"Framework::ServerSpawnReady", RPC::ServerSpawnReady::kIdentifier},
         {"Framework::ChatMessage", RPC::ChatMessage::kIdentifier},
         {"Framework::ServerResources", RPC::ServerResources::kIdentifier},
         {"Framework::ResourceRefresh", RPC::ResourceRefresh::kIdentifier},

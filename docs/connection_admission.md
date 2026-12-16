@@ -31,20 +31,26 @@ client                                        server
   |<-- ID_SESSION_CONFIG_STATUS (update(), 0..n) -|  restarts the session timeout on both ends
   |<-- ID_SESSION_CONFIG (session config) --------|  AcceptSession: the connection now exists
   |    or ID_SESSION_CONFIG_REJECTED (reason) ----|  RejectSession: it never will
-  | -- build token, resource list, download, ClientJoin: unchanged
+  | -- resource list, download, ClientJoin, spawn barrier
 ```
 
-The identity (`RPC::ClientIdentity`: nickname, ids, ticket, account proof) is
-the client's MafiaNet **session payload**, carried in the connection request
-itself. The
+The identity (`RPC::ClientIdentity`: build token, nickname, ids, ticket,
+account proof) is the client's MafiaNet **session payload**, carried in the
+connection request itself. The request travels inside MafiaNet's encrypted
+handshake: it is sent once the transport connection is up, and with
+`EncryptionMode::Required` (the default, which the Framework keeps) every
+connected datagram is encrypted, so neither the identity nor the build token
+can be read off the wire. The
 server's session config (the replicated `server.json` subset) is the accept's
 payload, so a client only learns the level and the mod config once it is let
 in.
 
-Everything after acceptance is the framework's own handshake: the build
-token check (`ID_FRAMEWORK_BUILD_TOKEN`, see
-[replication_transport.md](replication_transport.md#build-check)), `ServerResources`, the asset download, `ClientJoin`, the spawn
-barrier. None of it can start for a refused player, because a refused player
+The build token is checked first, by `NetworkServer` itself, before the
+request reaches `OnSessionRequest` or any script (see
+[replication_transport.md](replication_transport.md#build-check)). Everything
+after acceptance is the framework's own handshake: `ServerResources`, the
+asset download, `ClientJoin`, the spawn barrier (`ClientSpawnReady`, answered
+by `ServerSpawnReady`). None of it can start for a refused player, because a refused player
 never has a connection to run it over.
 
 ---

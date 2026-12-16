@@ -17,9 +17,6 @@ namespace Framework::Integrations::Server {
         double totalMs = 0.0;
         // Resources' tick work: timers, ticks and events the scripting module runs.
         double scriptsMs = 0.0;
-        // Interest management measured apart from the pass. MafiaNet runs it inside the pass, so the
-        // server reports 0 here and counts it in replicationPassMs.
-        double replicationInterestMs = 0.0;
         // The replication pass (ReplicationManager::Update): receive, interest, delegation, spawns,
         // despawns and changes sent to every connection.
         double replicationPassMs = 0.0;
@@ -30,7 +27,7 @@ namespace Framework::Integrations::Server {
         // Everything else the tick ran.
         double otherMs = 0.0;
 
-        // "scripts 280 ms, replication 95 ms (interest 12, pass 83), ...": the phases that took a
+        // "scripts 280 ms, replication 83 ms, ...": the phases that took a
         // millisecond or more, largest first.
         std::string Describe() const;
     };

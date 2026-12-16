@@ -595,6 +595,19 @@ MODULE(world, {
         EQUALS(manager->GetViewerId(guid), uint64_t {0});
         EQUALS(manager->GetViewerIds().empty(), true);
         EQUALS(world.Read<WorldTest::Walker>(first).Has<Framework::Networking::Replication::Avatar>(), false);
+
+        // An avatar handed to another player leaves the first without one.
+        const MafiaNet::PeerGuid other = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(82));
+        manager->SetViewer(guid, first);
+        manager->SetViewer(other, first);
+        EQUALS(manager->GetViewerId(guid), uint64_t {0});
+        EQUALS(manager->GetViewerId(other), first);
+
+        // A destroyed avatar is nobody's viewer, and leaves the others alone.
+        manager->SetViewer(guid, second);
+        EQUALS(world.Destroy(first), true);
+        EQUALS(manager->GetViewerId(other), uint64_t {0});
+        EQUALS(manager->GetViewerId(guid), second);
     });
 
     IT("sets a player's avatar up through its handle, and leaves an empty handle alone", {

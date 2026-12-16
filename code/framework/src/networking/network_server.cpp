@@ -178,8 +178,16 @@ namespace Framework::Networking {
         case ID_SESSION_CONFIG_REQUEST: {
             const unsigned int offset                         = static_cast<unsigned int>(_packetDataOffset) + 1;
             const std::string_view payload                    = packet->length > offset ? std::string_view(reinterpret_cast<const char *>(packet->data) + offset, packet->length - offset) : std::string_view();
-            const std::optional<RPC::ClientIdentity> identity = RPC::ClientIdentity::Decode(payload);
             Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Connection request from {}", MafiaNet::to_string(packet->guid));
+            // Build gate, before anything reads the rest: a client of another build is refused with
+            // the reason its UI shows as a version mismatch. The request came over the encrypted
+            // handshake, so the token was not readable on the way.
+            if (!BuildTokenMatches(payload)) {
+                Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Build mismatch from {}, refusing the connection request", MafiaNet::to_string(packet->guid));
+                RejectSession(packet->guid, kWrongVersionRefusal);
+                return true;
+            }
+            const std::optional<RPC::ClientIdentity> identity = RPC::ClientIdentity::Decode(payload);
             if (_onSessionRequestCallback) {
                 _onSessionRequestCallback(packet->guid, identity);
             }
@@ -225,63 +233,14 @@ namespace Framework::Networking {
             return true;
         };
 
-        // Build gate: the client sends its build token once connected. Match -> asset phase; mismatch
-        // -> drop (the version-incompatibility path).
-        case ID_FRAMEWORK_BUILD_TOKEN: {
-            HandleBuildToken(packet);
-            return true;
-        };
-        case ID_FRAMEWORK_BUILD_VERDICT: return true;
-
-        case ID_READY_EVENT_SET: {
-            MafiaNet::BitStream bs(_packet->data + _packetDataOffset, _packet->length - _packetDataOffset, false);
-            bs.IgnoreBytes(sizeof(MafiaNet::MessageID));
-            int eventId = 0;
-            if (bs.Read(eventId) && _onConnectionReadyCallback) {
-                _onConnectionReadyCallback(eventId, packet->guid);
-            }
-            return true;
-        };
-
-        case ID_READY_EVENT_UNSET:
-        case ID_READY_EVENT_ALL_SET:
-        case ID_READY_EVENT_QUERY:
-        case ID_READY_EVENT_FORCE_ALL_SET: return true;
-
         default: break;
         }
         return false;
     }
 
-    void NetworkServer::HandleBuildToken(MafiaNet::Packet *packet) {
-        if (IsAuthenticated(packet->guid)) {
-            return;
-        }
-        MafiaNet::BitStream bs(packet->data + _packetDataOffset, packet->length - _packetDataOffset, false);
-        bs.IgnoreBytes(sizeof(MafiaNet::MessageID));
-        std::string token;
-        const bool read    = bs.ReadString(token, kMaxBuildTokenLength);
-        const bool matches = read && !_buildToken.empty() && token == _buildToken;
-
-        MafiaNet::BitStream verdict;
-        verdict.Write(static_cast<MafiaNet::MessageID>(ID_FRAMEWORK_BUILD_VERDICT));
-        verdict.Write(static_cast<uint8_t>(matches ? 1 : 0));
-        _peer->Send(&verdict, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, ToOrderingChannel(Channel::Events), packet->guid, false);
-
-        if (!matches) {
-            Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Build mismatch from {}, dropping peer", MafiaNet::to_string(packet->guid));
-            KickPlayer(packet->guid, DisconnectionReason::WRONG_VERSION);
-            return;
-        }
-
-        Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Build verified for {}", MafiaNet::to_string(packet->guid));
-        {
-            const std::lock_guard guard(_clientsMutex);
-            _authenticatedClients.insert(packet->guid.g);
-        }
-        if (_onClientAuthenticatedCallback) {
-            _onClientAuthenticatedCallback(packet->guid);
-        }
+    bool NetworkServer::BuildTokenMatches(std::string_view sessionPayload) const {
+        const std::optional<std::string> token = RPC::ClientIdentity::DecodeBuildToken(sessionPayload);
+        return token.has_value() && !_buildToken.empty() && *token == _buildToken;
     }
 
     void NetworkServer::Shutdown() {
@@ -306,12 +265,6 @@ namespace Framework::Networking {
         }
         return MafiaNet::to_string(address, false);
     }
-    void NetworkServer::SignalExcept(RPC::Identifier identifier, MafiaNet::BitStream &bs, MafiaNet::RakNetGUID excludeGUID, MafiaNet::Priority priority, MafiaNet::Reliability reliability, Channel channel) {
-        // When broadcasting, the system identifier is the peer to exclude, so a single Signal reaches
-        // everyone but the sender.
-        Rpc().Signal(ResolveIdentifier(identifier), &bs, priority, reliability, ToOrderingChannel(channel), excludeGUID, true, false);
-    }
-
     MafiaNet::SessionAcceptResult NetworkServer::AcceptSession(MafiaNet::RakNetGUID guid, MafiaNet::ConnectionSlot slot) {
         return _peer->AcceptSession(guid, _sessionConfig.data(), static_cast<unsigned int>(_sessionConfig.size()), slot);
     }
@@ -332,6 +285,20 @@ namespace Framework::Networking {
         return _peer->NumberOfConnections();
     }
 
+    std::optional<MafiaNet::PlayerId> NetworkServer::AcceptPlayer(MafiaNet::RakNetGUID guid) {
+        return _peer->AcceptPlayer(MafiaNet::ToPeerGuid(guid));
+    }
+
+    bool NetworkServer::IsPlayer(MafiaNet::RakNetGUID guid) const {
+        return _peer->GetPlayerId(MafiaNet::ToPeerGuid(guid)).has_value();
+    }
+
+    uint32_t NetworkServer::GetJoinedPlayerCount() const {
+        std::vector<std::pair<MafiaNet::PlayerId, MafiaNet::PeerGuid>> players;
+        _peer->GetPlayerList(players);
+        return static_cast<uint32_t>(players.size());
+    }
+
     void NetworkServer::KickPlayer(MafiaNet::RakNetGUID guid, DisconnectionReason reason, const std::string &customReason) {
         DisconnectPayload payload;
         payload.reason       = static_cast<uint32_t>(reason);
@@ -346,26 +313,6 @@ namespace Framework::Networking {
 
     void NetworkServer::ClearClientState(MafiaNet::RakNetGUID guid) {
         const std::lock_guard guard(_clientsMutex);
-        _authenticatedClients.erase(guid.g);
         _peerIdentities.erase(guid.g);
-        // Recycles the slot for reconnects, before the next packet is handled: so before any from a
-        // connection that takes the slot over.
-        _staleReadyEvents.push_back(ReadyEventId(guid));
-        _anyStaleReadyEvents.store(true, std::memory_order_release);
-    }
-
-    void NetworkServer::DeleteStaleReadyEvents() {
-        if (!_anyStaleReadyEvents.load(std::memory_order_acquire)) {
-            return;
-        }
-        std::vector<int> stale;
-        {
-            const std::lock_guard guard(_clientsMutex);
-            stale.swap(_staleReadyEvents);
-            _anyStaleReadyEvents.store(false, std::memory_order_release);
-        }
-        for (const int eventId : stale) {
-            _readyEvent.DeleteEvent(eventId);
-        }
     }
 } // namespace Framework::Networking
