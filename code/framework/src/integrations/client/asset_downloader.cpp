@@ -29,7 +29,7 @@
 
 namespace Framework::Integrations::Client {
     namespace {
-        using Utils::StreamedAssets::Chunk;
+        using Chunk = Framework::Utils::StreamedAssets::Chunk;
 
         constexpr time_t kConnectTimeoutSeconds = 10;
         constexpr time_t kReadTimeoutSeconds    = 30;

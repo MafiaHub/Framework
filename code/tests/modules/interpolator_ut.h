@@ -17,10 +17,8 @@
 }
 
 MODULE(interpolator, {
-    using namespace Framework::Utils;
-
     IT("snaps to destination when close to target", {
-        Interpolator test;
+        Framework::Utils::Interpolator test;
         const auto targetPos = glm::vec3(10, 0, 0);
         auto pos             = test.GetPosition();
         pos->SetErrorContributionDelayRange(0, 1);
@@ -30,7 +28,7 @@ MODULE(interpolator, {
     });
 
     IT("meets the position half-way the target", {
-        Interpolator test;
+        Framework::Utils::Interpolator test;
         const auto targetPos = glm::vec3(100, 0, 0);
 
         auto pos = test.GetPosition();
@@ -41,7 +39,7 @@ MODULE(interpolator, {
     });
 
     IT("allows for partial error compensation depending on update rate", {
-        Interpolator test;
+        Framework::Utils::Interpolator test;
         const auto targetPos = glm::vec3(100, 0, 0);
 
         auto pos = test.GetPosition();
@@ -52,7 +50,7 @@ MODULE(interpolator, {
     });
 
     IT("can extrapolate position by max of 50% push", {
-        Interpolator test;
+        Framework::Utils::Interpolator test;
         const auto targetPos = glm::vec3(100, 0, 0);
 
         auto pos = test.GetPosition();
@@ -64,7 +62,7 @@ MODULE(interpolator, {
     });
 
     IT("can perform smooth transition between points", {
-        Interpolator test;
+        Framework::Utils::Interpolator test;
         const auto targetPos = glm::vec3(1000, 0, 0);
 
         auto pos = test.GetPosition();

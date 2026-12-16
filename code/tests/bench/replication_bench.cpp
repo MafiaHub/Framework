@@ -37,8 +37,6 @@
 #include <vector>
 
 namespace {
-    using namespace Framework::Networking;
-    using namespace Framework::Networking::Replication;
     using Clock = std::chrono::steady_clock;
 
     struct Human final {
@@ -63,21 +61,21 @@ namespace {
         return samples[std::min(samples.size() - 1, static_cast<size_t>(p * samples.size()))];
     }
 
-    void Place(World &world, EntityId id, const glm::vec3 &position) {
+    void Place(Framework::Networking::Replication::World &world, Framework::Networking::Replication::EntityId id, const glm::vec3 &position) {
         auto entity = world.Write(id);
-        entity.Modify<Transform>([&](Transform &transform) {
+        entity.Modify<Framework::Networking::Replication::Transform>([&](Framework::Networking::Replication::Transform &transform) {
             transform.position = position;
         });
-        entity.Modify<Streaming>([](Streaming &streaming) {
+        entity.Modify<Framework::Networking::Replication::Streaming>([](Framework::Networking::Replication::Streaming &streaming) {
             streaming.range = 50000.0f;
         });
     }
 
     Result Run(int players) {
-        auto server        = std::make_unique<NetworkServer>();
+        auto server        = std::make_unique<Framework::Networking::NetworkServer>();
         int32_t port       = 0;
         std::mt19937 rng(1234);
-        AdmissionSettings admission;
+        Framework::Networking::AdmissionSettings admission;
         admission.pendingConnections           = static_cast<uint16_t>(std::min(players, 1000));
         admission.pendingConnectionsPerAddress = admission.pendingConnections;
         for (int attempt = 0; attempt < 8 && port == 0; ++attempt) {
@@ -86,33 +84,33 @@ namespace {
                 port = candidate;
             }
             else {
-                server = std::make_unique<NetworkServer>();
+                server = std::make_unique<Framework::Networking::NetworkServer>();
             }
         }
         if (port == 0) {
             return {};
         }
-        server->SetBuildToken(NetworkPeer::kBuildVerificationDisabledToken);
-        ReplicationManager *manager = server->GetReplicationManager();
+        server->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
+        Framework::Networking::Replication::ReplicationManager *manager = server->GetReplicationManager();
         manager->ConfigureGrid(10000.0f, -2000000.0f, 2000000.0f);
         manager->SetInterestStreamOutMargin(0.1f);
-        manager->SetInterestBudget(EntityTypeId<Npc>(), 64);
+        manager->SetInterestBudget(Framework::Networking::Replication::EntityTypeId<Npc>(), 64);
         manager->Start();
-        World &world = manager->GetWorld();
+        Framework::Networking::Replication::World &world = manager->GetWorld();
 
         std::uniform_real_distribution<float> spread(-kHubRadius, kHubRadius);
         std::uniform_real_distribution<float> step(-150.0f, 150.0f);
-        std::vector<EntityId> movers;
+        std::vector<Framework::Networking::Replication::EntityId> movers;
         for (int i = 0; i < kNpcs; ++i) {
-            const EntityId id = world.Create<Npc>().Id();
+            const Framework::Networking::Replication::EntityId id = world.Create<Npc>().Id();
             Place(world, id, glm::vec3(spread(rng), 0.0f, spread(rng)));
             movers.push_back(id);
         }
 
-        std::vector<std::unique_ptr<NetworkClient>> clients;
+        std::vector<std::unique_ptr<Framework::Networking::NetworkClient>> clients;
         for (int i = 0; i < players; ++i) {
-            clients.push_back(std::make_unique<NetworkClient>("127.0.0.1"));
-            clients.back()->SetBuildToken(NetworkPeer::kBuildVerificationDisabledToken);
+            clients.push_back(std::make_unique<Framework::Networking::NetworkClient>("127.0.0.1"));
+            clients.back()->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
             if (!clients.back()->Connect("127.0.0.1", port, "", "")) {
                 return {};
             }
@@ -140,7 +138,7 @@ namespace {
         }
         for (auto &client : clients) {
             const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(client->GetPeer()->GetMyGUID());
-            const EntityId id             = world.Create<Human>().Id();
+            const Framework::Networking::Replication::EntityId id             = world.Create<Human>().Id();
             Place(world, id, glm::vec3(spread(rng), 0.0f, spread(rng)));
             manager->SetOwner(id, guid);
             manager->SetViewer(guid, id);
@@ -149,8 +147,8 @@ namespace {
 
         std::vector<double> ticks;
         for (int tick = 0; tick < kWarmupTicks + kMeasuredTicks; ++tick) {
-            world.ForEach<AnyEntity>([&](Ref<AnyEntity> &entity) {
-                entity.Modify<Transform>([&](Transform &transform) {
+            world.ForEach<Framework::Networking::Replication::AnyEntity>([&](Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> &entity) {
+                entity.Modify<Framework::Networking::Replication::Transform>([&](Framework::Networking::Replication::Transform &transform) {
                     transform.position.x = std::clamp(transform.position.x + step(rng), -kHubRadius, kHubRadius);
                     transform.position.z = std::clamp(transform.position.z + step(rng), -kHubRadius, kHubRadius);
                 });
@@ -177,8 +175,8 @@ namespace {
 
 int main(int argc, char **argv) {
     Framework::Logging::GetInstance()->PauseLogging(true);
-    EntityRegistry::Get().Register<Human>();
-    EntityRegistry::Get().Register<Npc>();
+    Framework::Networking::Replication::EntityRegistry::Get().Register<Human>();
+    Framework::Networking::Replication::EntityRegistry::Get().Register<Npc>();
     std::vector<int> counts;
     for (int i = 1; i < argc; ++i) {
         counts.push_back(std::atoi(argv[i]));

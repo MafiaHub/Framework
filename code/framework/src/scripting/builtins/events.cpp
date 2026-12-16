@@ -251,7 +251,7 @@ namespace Framework::Scripting::Builtins {
             }
         }
 
-        using Framework::Integrations::Shared::RPC::EmitScriptEvent;
+        using EmitScriptEvent = Framework::Integrations::Shared::RPC::EmitScriptEvent;
         if (!EmitScriptEvent::Fits(eventName, payload)) {
             isolate->ThrowException(v8::Exception::RangeError(v8pp::to_v8(isolate, fmt::format("Events.{}: event '{}' is too large to send ({} byte name, {} byte payload; the limits are {} and {})", api, eventName.substr(0, 64), eventName.size(), payload.size(), EmitScriptEvent::kMaxNameBytes, EmitScriptEvent::kMaxPayloadBytes))));
             return;

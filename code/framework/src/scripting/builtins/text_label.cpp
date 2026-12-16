@@ -978,9 +978,8 @@ namespace Framework::Scripting::Builtins {
         if (!replication) {
             return held;
         }
-        using Networking::Replication::AnyEntity;
         if (with != 0 && with != _id) {
-            std::tie(held.entity, held.target) = replication->GetWorld().Write<LabelEntity, AnyEntity>(_id, with);
+            std::tie(held.entity, held.target) = replication->GetWorld().Write<LabelEntity, Framework::Networking::Replication::AnyEntity>(_id, with);
         }
         else {
             held.entity = replication->GetWorld().Write<LabelEntity>(_id);
@@ -1186,7 +1185,6 @@ namespace Framework::Scripting::Builtins {
     }
 
     void TextLabel::FollowTargets(Networking::Replication::ReplicationManager &replication) {
-        using Networking::Replication::AnyEntity;
         Networking::Replication::World &world = replication.GetWorld();
         std::vector<uint64_t> orphans;
         for (auto it = _attached.begin(); it != _attached.end();) {
@@ -1200,7 +1198,7 @@ namespace Framework::Scripting::Builtins {
                 continue;
             }
             // Both at once: the label is moved to where its target is while neither changes.
-            auto [entity, followed] = world.Write<LabelEntity, AnyEntity>(*it, target);
+            auto [entity, followed] = world.Write<LabelEntity, Framework::Networking::Replication::AnyEntity>(*it, target);
             const auto *label       = entity ? entity.Get<LabelEntity>() : nullptr;
             if (!label || label->attachNetworkId != target) {
                 it = _attached.erase(it);

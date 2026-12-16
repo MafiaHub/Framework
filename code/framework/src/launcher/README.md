@@ -108,11 +108,10 @@ The launcher resolves the game directory from `platforms`, a list of `Framework:
 A store that cannot resolve the game - the player owns it elsewhere, or its client is not running - hands over to the next entry. Only the last entry reports its failure to the player, so a launcher that ends on `Classic` never shows a store error:
 
 ```cpp
-using namespace Framework::Launcher;
 config.platforms = {
-    std::make_shared<Platforms::Steam>(Platforms::Steam::Options {.appId = 50130}),
-    std::make_shared<Platforms::MicrosoftStore>(Platforms::MicrosoftStore::Options {.packageFamily = L"Publisher.Game_hash"}),
-    std::make_shared<Platforms::Classic>(Platforms::Classic::Options {
+    std::make_shared<Framework::Launcher::Platforms::Steam>(Framework::Launcher::Platforms::Steam::Options {.appId = 50130}),
+    std::make_shared<Framework::Launcher::Platforms::MicrosoftStore>(Framework::Launcher::Platforms::MicrosoftStore::Options {.packageFamily = L"Publisher.Game_hash"}),
+    std::make_shared<Framework::Launcher::Platforms::Classic>(Framework::Launcher::Platforms::Classic::Options {
         .title      = "Select your game executable",
         .filter     = "game.exe",
         .filterName = "game.exe",

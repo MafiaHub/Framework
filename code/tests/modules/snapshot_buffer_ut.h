@@ -11,11 +11,9 @@
 #include "utils/snapshot_buffer.h"
 
 MODULE(snapshot_buffer, {
-    using namespace Framework::Utils;
-
     IT("returns false when empty", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot out;
         bool held = true;
         EQUALS(buffer.Empty(), true);
         EQUALS(buffer.Sample(1000, out, &held), false);
@@ -23,11 +21,11 @@ MODULE(snapshot_buffer, {
     });
 
     IT("latches a single sample regardless of render time", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot snap;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot snap;
         snap.position = glm::vec3(5.0f, 0.0f, 0.0f);
         buffer.Push(snap, 1000);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         bool held = false;
         EQUALS(buffer.Sample(500, out, &held), true);
         EQUALS(held, true);
@@ -38,14 +36,14 @@ MODULE(snapshot_buffer, {
     });
 
     IT("interpolates position between bracketing samples", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(0.0f);
         a.velocity = glm::vec3(2.0f, 0.0f, 0.0f); // already moving, so the 10u step is not a teleport
         b.position = glm::vec3(10.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         bool held = true;
         EQUALS(buffer.Sample(1050, out, &held), true);
         EQUALS(held, false);
@@ -53,26 +51,26 @@ MODULE(snapshot_buffer, {
     });
 
     IT("derives velocity from bracket displacement", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(0.0f);
         a.velocity = glm::vec3(2.0f, 0.0f, 0.0f); // already moving, so the 10u step is not a teleport
         b.position = glm::vec3(10.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         EQUALS(buffer.Sample(1050, out), true);
         EQUALS(out.velocity, glm::vec3(100.0f, 0.0f, 0.0f));
     });
 
     IT("holds the oldest sample behind the buffer", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(1.0f, 0.0f, 0.0f);
         b.position = glm::vec3(2.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         bool held = false;
         EQUALS(buffer.Sample(500, out, &held), true);
         EQUALS(held, true);
@@ -80,14 +78,14 @@ MODULE(snapshot_buffer, {
     });
 
     IT("extrapolates along velocity on underrun", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(0.0f);
         b.position = glm::vec3(1.0f, 0.0f, 0.0f);
         b.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         bool held = true;
         EQUALS(buffer.Sample(1200, out, &held), true); // 100ms past newest at 10 u/s -> +1.0
         EQUALS(held, false);
@@ -95,15 +93,15 @@ MODULE(snapshot_buffer, {
     });
 
     IT("caps extrapolation at maxExtrapolationMs", {
-        SnapshotBufferConfig config;
+        Framework::Utils::SnapshotBufferConfig config;
         config.maxExtrapolationMs = 100.0f;
-        TransformSnapshotBuffer buffer(&config);
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer(&config);
+        Framework::Utils::TransformSnapshot a, b;
         b.position = glm::vec3(1.0f, 0.0f, 0.0f);
         b.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         bool held = true;
         EQUALS(buffer.Sample(1199, out, &held), true);
         EQUALS(held, false);
@@ -120,50 +118,50 @@ MODULE(snapshot_buffer, {
     });
 
     IT("treats a large jump as teleport and clears history", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(0.0f);
         b.position = glm::vec3(1000.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         EQUALS(buffer.Sample(1050, out), true); // single-sample latch, no sweep across the map
         EQUALS(out.position, b.position);
     });
 
     IT("ignores out-of-order and duplicate timestamps", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(1.0f, 0.0f, 0.0f);
         b.position = glm::vec3(2.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1000);
         buffer.Push(b, 900);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         EQUALS(buffer.Sample(2000, out), true);
         EQUALS(out.position, a.position);
     });
 
     IT("slerps rotation between samples", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot a, b;
         a.rotation = glm::angleAxis(0.0f, glm::vec3(0.0f, 0.0f, 1.0f));
         b.rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.0f, 0.0f, 1.0f));
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         EQUALS(buffer.Sample(1050, out), true);
         const float angle = glm::angle(out.rotation);
         LESSER(std::fabs(angle - glm::quarter_pi<float>()), 1e-4f);
     });
 
     IT("adapts the effective delay to interval and jitter within bounds", {
-        SnapshotBufferConfig config;
+        Framework::Utils::SnapshotBufferConfig config;
         config.adaptiveDelay = true;
         config.minDelayMs    = 50.0f;
         config.maxDelayMs    = 200.0f;
-        TransformSnapshotBuffer buffer(&config);
-        TransformSnapshot snap;
+        Framework::Utils::TransformSnapshotBuffer buffer(&config);
+        Framework::Utils::TransformSnapshot snap;
         for (int i = 0; i < 10; ++i) {
             buffer.Push(snap, 1000 + i * 100); // steady 100ms interval, no jitter
         }
@@ -175,8 +173,8 @@ MODULE(snapshot_buffer, {
     });
 
     IT("keeps a moving body advancing when a late snapshot increases delay", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot snap, before, after;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot snap, before, after;
         snap.velocity = glm::vec3(1.0f, 0.0f, 0.0f);
         for (MafiaNet::Time time = 1000; time <= 1100; time += 50) {
             snap.position.x = static_cast<float>(time - 1000) / 1000.0f;
@@ -197,10 +195,10 @@ MODULE(snapshot_buffer, {
     });
 
     IT("bounds catch-up speed and converges without losing fractional milliseconds", {
-        SnapshotBufferConfig config;
+        Framework::Utils::SnapshotBufferConfig config;
         config.adaptiveDelay = false;
         config.interpDelayMs = 100.0f;
-        TransformSnapshotBuffer buffer(&config);
+        Framework::Utils::TransformSnapshotBuffer buffer(&config);
         auto previous        = buffer.RenderTime(1000);
         config.interpDelayMs = 50.0f;
         for (MafiaNet::Time now = 1001; now <= 2000; ++now) {
@@ -215,8 +213,8 @@ MODULE(snapshot_buffer, {
     });
 
     IT("resets adaptive timing and the presentation clock when history is cleared", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot snap;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot snap;
         buffer.Push(snap, 1000);
         buffer.Push(snap, 1200);
         EQUALS(buffer.EffectiveDelayMs(), 200.0f);
@@ -233,8 +231,8 @@ MODULE(snapshot_buffer, {
     });
 
     IT("starts fresh timing history after a teleport", {
-        TransformSnapshotBuffer buffer;
-        TransformSnapshot snap, out;
+        Framework::Utils::TransformSnapshotBuffer buffer;
+        Framework::Utils::TransformSnapshot snap, out;
         buffer.Push(snap, 1000);
         buffer.Push(snap, 1200);
         buffer.RenderTime(1300);
@@ -246,16 +244,16 @@ MODULE(snapshot_buffer, {
         EQUALS(out.position.x, 1000.0f);
     });
     IT("hermite follows a straight constant-speed line exactly", {
-        SnapshotBufferConfig config;
+        Framework::Utils::SnapshotBufferConfig config;
         config.hermite = true;
-        TransformSnapshotBuffer buffer {&config};
+        Framework::Utils::TransformSnapshotBuffer buffer {&config};
         for (int i = 0; i < 5; ++i) {
-            TransformSnapshot s;
+            Framework::Utils::TransformSnapshot s;
             s.position = glm::vec3(static_cast<float>(i) * 10.0f, 0.0f, 0.0f);
             s.velocity = glm::vec3(100.0f, 0.0f, 0.0f);
             buffer.Push(s, static_cast<MafiaNet::Time>(1000 + i * 100));
         }
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         EQUALS(buffer.Sample(1150, out), true);
         LESSER(std::abs(out.position.x - 15.0f), 0.001f);
         EQUALS(buffer.Sample(1220, out), true);
@@ -267,16 +265,16 @@ MODULE(snapshot_buffer, {
         // Halfway into the segment before a right-angle turn the curve has left the chord (it dips
         // slightly to -y before rising into the turn), so its slope is not the chord's (100, 0, 0).
         const glm::vec3 points[] {{0, 0, 0}, {10, 0, 0}, {20, 0, 0}, {20, 10, 0}, {20, 20, 0}};
-        SnapshotBufferConfig config;
+        Framework::Utils::SnapshotBufferConfig config;
         config.hermite = true;
-        TransformSnapshotBuffer buffer {&config};
+        Framework::Utils::TransformSnapshotBuffer buffer {&config};
         for (int i = 0; i < 5; ++i) {
-            TransformSnapshot s;
+            Framework::Utils::TransformSnapshot s;
             s.position = points[i];
             s.velocity = glm::vec3(100.0f, 0.0f, 0.0f);
             buffer.Push(s, static_cast<MafiaNet::Time>(1000 + i * 100));
         }
-        TransformSnapshot out, before, after;
+        Framework::Utils::TransformSnapshot out, before, after;
         buffer.Sample(1150, out);
         buffer.Sample(1149, before);
         buffer.Sample(1151, after);
@@ -290,16 +288,16 @@ MODULE(snapshot_buffer, {
         // sample, hermite does not.
         const glm::vec3 points[] {{0, 0, 0}, {10, 0, 0}, {20, 0, 0}, {20, 10, 0}, {20, 20, 0}};
         const auto velocityAround = [&](bool hermite, MafiaNet::Time at) {
-            SnapshotBufferConfig config;
+            Framework::Utils::SnapshotBufferConfig config;
             config.hermite = hermite;
-            TransformSnapshotBuffer buffer {&config};
+            Framework::Utils::TransformSnapshotBuffer buffer {&config};
             for (int i = 0; i < 5; ++i) {
-                TransformSnapshot s;
+                Framework::Utils::TransformSnapshot s;
                 s.position = points[i];
                 s.velocity = glm::vec3(100.0f, 0.0f, 0.0f);
                 buffer.Push(s, static_cast<MafiaNet::Time>(1000 + i * 100));
             }
-            TransformSnapshot before, after, at0;
+            Framework::Utils::TransformSnapshot before, after, at0;
             buffer.Sample(at - 2, before);
             buffer.Sample(at, at0);
             buffer.Sample(at + 2, after);
@@ -313,18 +311,18 @@ MODULE(snapshot_buffer, {
     });
 
     IT("decaying extrapolation eases to a stop at the cap", {
-        SnapshotBufferConfig config;
+        Framework::Utils::SnapshotBufferConfig config;
         config.maxExtrapolationMs   = 200.0f;
         config.decayingExtrapolation = true;
-        TransformSnapshotBuffer buffer {&config};
-        TransformSnapshot a, b;
+        Framework::Utils::TransformSnapshotBuffer buffer {&config};
+        Framework::Utils::TransformSnapshot a, b;
         a.position = glm::vec3(0.0f);
         a.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
         b.position = glm::vec3(1.0f, 0.0f, 0.0f);
         b.velocity = glm::vec3(10.0f, 0.0f, 0.0f);
         buffer.Push(a, 1000);
         buffer.Push(b, 1100);
-        TransformSnapshot out;
+        Framework::Utils::TransformSnapshot out;
         buffer.Sample(1300, out); // at the cap: half the linear distance (0.1 s at full speed)
         LESSER(std::abs(out.position.x - (1.0f + 10.0f * 0.1f)), 0.001f);
         buffer.Sample(1500, out); // past the cap: held there

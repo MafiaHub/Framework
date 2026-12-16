@@ -122,10 +122,6 @@ class AccountKeyTestRig {
 
 MODULE(account_key, {
     using Rig = AccountKeyTestRig;
-    using Framework::Networking::AccountIdOf;
-    using Framework::Networking::AccountKey;
-    using Framework::Networking::AccountProofResult;
-    using Framework::Networking::AccountProofVerifier;
     namespace Crypto = Framework::Utils::Crypto;
 
     constexpr uint64_t kNow = 1763500000;
@@ -150,14 +146,14 @@ MODULE(account_key, {
 
     IT("names an account by 32 hex characters of its public key, and nothing else", {
         const std::string key(32, '\x01');
-        STREQUALS(AccountIdOf(key).c_str(), "72cd6e8422c407fb6d098690f1130b7d");
-        EQUALS(AccountIdOf("").empty(), true);
-        EQUALS(AccountIdOf(std::string(31, '\x01')).empty(), true);
-        EQUALS(AccountIdOf(std::string(33, '\x01')).empty(), true);
+        STREQUALS(Framework::Networking::AccountIdOf(key).c_str(), "72cd6e8422c407fb6d098690f1130b7d");
+        EQUALS(Framework::Networking::AccountIdOf("").empty(), true);
+        EQUALS(Framework::Networking::AccountIdOf(std::string(31, '\x01')).empty(), true);
+        EQUALS(Framework::Networking::AccountIdOf(std::string(33, '\x01')).empty(), true);
     });
 
     IT("lets in a request its key signed, under that key's account", {
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         EQUALS(key.has_value(), true);
         auto identity = Rig::Identity();
         EQUALS(key->Sign(identity, kNow), true);
@@ -167,108 +163,108 @@ MODULE(account_key, {
         // Through the wire format, as the server receives it.
         const auto received = Framework::Networking::RPC::ClientIdentity::Decode(identity.Encode());
         EQUALS(received.has_value(), true);
-        AccountProofVerifier verifier;
-        EQUALS(verifier.Verify(*received, kNow) == AccountProofResult::Valid, true);
-        STREQUALS(AccountIdOf(received->publicKey).c_str(), key->AccountId().c_str());
+        Framework::Networking::AccountProofVerifier verifier;
+        EQUALS(verifier.Verify(*received, kNow) == Framework::Networking::AccountProofResult::Valid, true);
+        STREQUALS(Framework::Networking::AccountIdOf(received->publicKey).c_str(), key->AccountId().c_str());
     });
 
     IT("refuses a request whose claims were changed after signing", {
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         auto identity  = Rig::Identity();
         EQUALS(key->Sign(identity, kNow), true);
 
         // Exactly the reported exploit: someone else's Discord id written into a signed request.
         auto spoofed      = identity;
         spoofed.discordId = "999999999999999999";
-        AccountProofVerifier verifier;
-        EQUALS(verifier.Verify(spoofed, kNow) == AccountProofResult::BadSignature, true);
+        Framework::Networking::AccountProofVerifier verifier;
+        EQUALS(verifier.Verify(spoofed, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);
 
         auto renamed = identity;
         renamed.name = "Admin";
-        EQUALS(verifier.Verify(renamed, kNow) == AccountProofResult::BadSignature, true);
+        EQUALS(verifier.Verify(renamed, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);
 
         auto backdated = identity;
         backdated.issuedAt -= 1;
-        EQUALS(verifier.Verify(backdated, kNow) == AccountProofResult::BadSignature, true);
+        EQUALS(verifier.Verify(backdated, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);
     });
 
     IT("refuses a victim's public key carrying the attacker's signature", {
-        const auto victim   = AccountKey::FromSeed(Rig::Seed(1));
-        const auto attacker = AccountKey::FromSeed(Rig::Seed(2));
+        const auto victim   = Framework::Networking::AccountKey::FromSeed(Rig::Seed(1));
+        const auto attacker = Framework::Networking::AccountKey::FromSeed(Rig::Seed(2));
         auto victims        = Rig::Identity();
         auto forged         = Rig::Identity();
         EQUALS(victim->Sign(victims, kNow), true);
         EQUALS(attacker->Sign(forged, kNow), true);
         forged.publicKey = victims.publicKey;
 
-        AccountProofVerifier verifier;
-        EQUALS(verifier.Verify(forged, kNow) == AccountProofResult::BadSignature, true);
+        Framework::Networking::AccountProofVerifier verifier;
+        EQUALS(verifier.Verify(forged, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);
     });
 
     IT("refuses a request with no proof or a proof of the wrong shape", {
-        AccountProofVerifier verifier;
-        EQUALS(verifier.Verify(Rig::Identity(), kNow) == AccountProofResult::Missing, true);
+        Framework::Networking::AccountProofVerifier verifier;
+        EQUALS(verifier.Verify(Rig::Identity(), kNow) == Framework::Networking::AccountProofResult::Missing, true);
 
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         auto identity  = Rig::Identity();
         EQUALS(key->Sign(identity, kNow), true);
         auto shortKey = identity;
         shortKey.publicKey.pop_back();
-        EQUALS(verifier.Verify(shortKey, kNow) == AccountProofResult::Malformed, true);
+        EQUALS(verifier.Verify(shortKey, kNow) == Framework::Networking::AccountProofResult::Malformed, true);
         auto shortNonce = identity;
         shortNonce.nonce.pop_back();
-        EQUALS(verifier.Verify(shortNonce, kNow) == AccountProofResult::Malformed, true);
+        EQUALS(verifier.Verify(shortNonce, kNow) == Framework::Networking::AccountProofResult::Malformed, true);
     });
 
     IT("takes a request once", {
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         auto identity  = Rig::Identity();
         EQUALS(key->Sign(identity, kNow), true);
 
-        AccountProofVerifier verifier;
-        EQUALS(verifier.Verify(identity, kNow) == AccountProofResult::Valid, true);
-        EQUALS(verifier.Verify(identity, kNow + 10) == AccountProofResult::Replayed, true);
+        Framework::Networking::AccountProofVerifier verifier;
+        EQUALS(verifier.Verify(identity, kNow) == Framework::Networking::AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(identity, kNow + 10) == Framework::Networking::AccountProofResult::Replayed, true);
 
         // A fresh signature from the same key is a new request.
         auto again = Rig::Identity();
         EQUALS(key->Sign(again, kNow + 10), true);
-        EQUALS(verifier.Verify(again, kNow + 10) == AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(again, kNow + 10) == Framework::Networking::AccountProofResult::Valid, true);
     });
 
     IT("takes a request only within the clock skew, and says which way the clock is off", {
-        const auto key       = AccountKey::FromSeed(Rig::Seed(7));
-        const uint64_t skew  = AccountProofVerifier::kMaxClockSkewSeconds;
-        AccountProofVerifier verifier;
+        const auto key       = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
+        const uint64_t skew  = Framework::Networking::AccountProofVerifier::kMaxClockSkewSeconds;
+        Framework::Networking::AccountProofVerifier verifier;
 
         auto edge = Rig::Identity();
         EQUALS(key->Sign(edge, kNow - skew), true);
-        EQUALS(verifier.Verify(edge, kNow) == AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(edge, kNow) == Framework::Networking::AccountProofResult::Valid, true);
 
         auto stale = Rig::Identity();
         EQUALS(key->Sign(stale, kNow - skew - 1), true);
-        EQUALS(verifier.Verify(stale, kNow) == AccountProofResult::ClockBehind, true);
+        EQUALS(verifier.Verify(stale, kNow) == Framework::Networking::AccountProofResult::ClockBehind, true);
 
         auto early = Rig::Identity();
         EQUALS(key->Sign(early, kNow + skew + 600), true);
-        EQUALS(verifier.Verify(early, kNow) == AccountProofResult::ClockAhead, true);
-        STREQUALS(AccountProofVerifier::RefusalFor(AccountProofResult::ClockAhead, early, kNow).c_str(), "Your computer's clock is 15 minutes fast. Set it to the correct time and try again.");
+        EQUALS(verifier.Verify(early, kNow) == Framework::Networking::AccountProofResult::ClockAhead, true);
+        STREQUALS(Framework::Networking::AccountProofVerifier::RefusalFor(Framework::Networking::AccountProofResult::ClockAhead, early, kNow).c_str(), "Your computer's clock is 15 minutes fast. Set it to the correct time and try again.");
     });
 
     IT("still refuses a replay after the request it replays has been forgotten as expired", {
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         auto identity  = Rig::Identity();
         EQUALS(key->Sign(identity, kNow), true);
 
-        AccountProofVerifier verifier;
-        EQUALS(verifier.Verify(identity, kNow) == AccountProofResult::Valid, true);
+        Framework::Networking::AccountProofVerifier verifier;
+        EQUALS(verifier.Verify(identity, kNow) == Framework::Networking::AccountProofResult::Valid, true);
         // Forgotten only once its clock window has closed, so the replay is refused as stale.
-        EQUALS(verifier.Verify(identity, kNow + AccountProofVerifier::kMaxClockSkewSeconds + 1) == AccountProofResult::ClockBehind, true);
+        EQUALS(verifier.Verify(identity, kNow + Framework::Networking::AccountProofVerifier::kMaxClockSkewSeconds + 1) == Framework::Networking::AccountProofResult::ClockBehind, true);
     });
 
     IT("limits how often one address may ask, and no other address with it", {
         using Clock = Framework::Utils::TokenBucket::Clock;
         const Clock::time_point start {};
-        AccountProofVerifier verifier(AccountProofVerifier::kMaxRemembered, 1.0, 3.0);
+        Framework::Networking::AccountProofVerifier verifier(Framework::Networking::AccountProofVerifier::kMaxRemembered, 1.0, 3.0);
         EQUALS(verifier.Admit("10.0.0.1", start), true);
         EQUALS(verifier.Admit("10.0.0.1", start), true);
         EQUALS(verifier.Admit("10.0.0.1", start), true);
@@ -278,57 +274,57 @@ MODULE(account_key, {
         // The first earns one back a second later.
         EQUALS(verifier.Admit("10.0.0.1", start + std::chrono::seconds(1)), true);
         EQUALS(verifier.Admit("10.0.0.1", start + std::chrono::seconds(1)), false);
-        STREQUALS(AccountProofVerifier::RefusalFor(AccountProofResult::RateLimited, Rig::Identity(), kNow).c_str(), "Too many connection attempts from your address. Wait a minute and try again.");
+        STREQUALS(Framework::Networking::AccountProofVerifier::RefusalFor(Framework::Networking::AccountProofResult::RateLimited, Rig::Identity(), kNow).c_str(), "Too many connection attempts from your address. Wait a minute and try again.");
     });
 
     IT("refuses as busy rather than forget a request that could still be replayed", {
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         const auto sign = [&](uint64_t at) {
             auto identity = Rig::Identity();
             key->Sign(identity, at);
             return identity;
         };
-        AccountProofVerifier verifier(2);
+        Framework::Networking::AccountProofVerifier verifier(2);
         const auto first = sign(kNow);
-        EQUALS(verifier.Verify(first, kNow) == AccountProofResult::Valid, true);
-        EQUALS(verifier.Verify(sign(kNow), kNow) == AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(first, kNow) == Framework::Networking::AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(sign(kNow), kNow) == Framework::Networking::AccountProofResult::Valid, true);
 
         // Full of live requests: a new one is turned away, and the old ones are still recognised.
-        EQUALS(verifier.Verify(sign(kNow), kNow) == AccountProofResult::Busy, true);
-        EQUALS(verifier.Verify(first, kNow + 1) == AccountProofResult::Replayed, true);
-        STREQUALS(AccountProofVerifier::RefusalFor(AccountProofResult::Busy, first, kNow).c_str(), "The server is busy checking connections. Try again in a minute.");
+        EQUALS(verifier.Verify(sign(kNow), kNow) == Framework::Networking::AccountProofResult::Busy, true);
+        EQUALS(verifier.Verify(first, kNow + 1) == Framework::Networking::AccountProofResult::Replayed, true);
+        STREQUALS(Framework::Networking::AccountProofVerifier::RefusalFor(Framework::Networking::AccountProofResult::Busy, first, kNow).c_str(), "The server is busy checking connections. Try again in a minute.");
 
         // Once they could no longer pass the clock check, they make room.
-        const uint64_t later = kNow + AccountProofVerifier::kMaxClockSkewSeconds + 1;
-        EQUALS(verifier.Verify(sign(later), later) == AccountProofResult::Valid, true);
+        const uint64_t later = kNow + Framework::Networking::AccountProofVerifier::kMaxClockSkewSeconds + 1;
+        EQUALS(verifier.Verify(sign(later), later) == Framework::Networking::AccountProofResult::Valid, true);
     });
 
     IT("forgets requests in the order they expire, not the order they arrived", {
-        const auto key = AccountKey::FromSeed(Rig::Seed(7));
+        const auto key = Framework::Networking::AccountKey::FromSeed(Rig::Seed(7));
         const auto sign = [&](uint64_t at) {
             auto identity = Rig::Identity();
             key->Sign(identity, at);
             return identity;
         };
-        AccountProofVerifier verifier(2);
+        Framework::Networking::AccountProofVerifier verifier(2);
         // Arrives first, expires last.
-        EQUALS(verifier.Verify(sign(kNow), kNow) == AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(sign(kNow), kNow) == Framework::Networking::AccountProofResult::Valid, true);
         // Arrives second, signed by a clock 200 s slow: expires 200 s sooner.
-        EQUALS(verifier.Verify(sign(kNow - 200), kNow) == AccountProofResult::Valid, true);
-        EQUALS(verifier.Verify(sign(kNow + 150), kNow + 150) == AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(sign(kNow - 200), kNow) == Framework::Networking::AccountProofResult::Valid, true);
+        EQUALS(verifier.Verify(sign(kNow + 150), kNow + 150) == Framework::Networking::AccountProofResult::Valid, true);
     });
 
     IT("creates an account key once and reads the same account back", {
         Rig::TempDir dir;
         const auto path = dir.path / "nested" / "account.key";
         std::string error;
-        const auto created = AccountKey::LoadOrCreate(path, error);
+        const auto created = Framework::Networking::AccountKey::LoadOrCreate(path, error);
         EQUALS(created.has_value(), true);
         EQUALS(std::filesystem::exists(path), true);
         EQUALS(std::filesystem::exists(std::filesystem::path(path).concat(".new")), false);
         EQUALS(created->AccountId().size(), size_t {32});
 
-        const auto loaded = AccountKey::LoadOrCreate(path, error);
+        const auto loaded = Framework::Networking::AccountKey::LoadOrCreate(path, error);
         EQUALS(loaded.has_value(), true);
         STREQUALS(loaded->AccountId().c_str(), created->AccountId().c_str());
 
@@ -348,7 +344,7 @@ MODULE(account_key, {
         std::ofstream(path, std::ios::binary) << "mafiahub-account-key-v1 not-hex";
 
         std::string error;
-        EQUALS(AccountKey::LoadOrCreate(path, error).has_value(), false);
+        EQUALS(Framework::Networking::AccountKey::LoadOrCreate(path, error).has_value(), false);
         EQUALS(error.empty(), false);
         STREQUALS(Rig::ReadFile(path).c_str(), "mafiahub-account-key-v1 not-hex");
     });

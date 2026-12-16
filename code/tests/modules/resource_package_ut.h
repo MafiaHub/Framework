@@ -361,9 +361,8 @@ MODULE(resource_package, {
     });
 
     IT("reads errorBehavior strictly, as stop unless it names another policy", {
-        using Framework::Scripting::ErrorBehavior;
         Framework::Scripting::PackageManifest manifest;
-        const auto parse = [&manifest](nlohmann::json behavior) -> std::optional<ErrorBehavior> {
+        const auto parse = [&manifest](nlohmann::json behavior) -> std::optional<Framework::Scripting::ErrorBehavior> {
             nlohmann::json json = {{"name", "demo"}, {"mafiahub", {{"server", "s.js"}}}};
             if (!behavior.is_null()) {
                 json["mafiahub"]["errorBehavior"] = std::move(behavior);
@@ -373,14 +372,14 @@ MODULE(resource_package, {
             }
             return manifest.GetMafiaHubConfig().errorBehavior;
         };
-        EQUALS(parse(nullptr) == ErrorBehavior::Stop, true);
-        EQUALS(parse("stop") == ErrorBehavior::Stop, true);
-        EQUALS(parse("restart") == ErrorBehavior::Restart, true);
-        EQUALS(parse("continue") == ErrorBehavior::Continue, true);
+        EQUALS(parse(nullptr) == Framework::Scripting::ErrorBehavior::Stop, true);
+        EQUALS(parse("stop") == Framework::Scripting::ErrorBehavior::Stop, true);
+        EQUALS(parse("restart") == Framework::Scripting::ErrorBehavior::Restart, true);
+        EQUALS(parse("continue") == Framework::Scripting::ErrorBehavior::Continue, true);
         // A misspelt or mistyped policy must not leave a failing resource running.
-        EQUALS(parse("Continue") == ErrorBehavior::Stop, true);
-        EQUALS(parse("contine") == ErrorBehavior::Stop, true);
-        EQUALS(parse(1) == ErrorBehavior::Stop, true);
+        EQUALS(parse("Continue") == Framework::Scripting::ErrorBehavior::Stop, true);
+        EQUALS(parse("contine") == Framework::Scripting::ErrorBehavior::Stop, true);
+        EQUALS(parse(1) == Framework::Scripting::ErrorBehavior::Stop, true);
     });
 
     IT("ships shared scripts but never server scripts", {

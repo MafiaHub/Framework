@@ -26,8 +26,7 @@ class TextLabelWorld {
     TestWorld::Server server;
 
     TextLabelWorld() {
-        using namespace Framework::Networking::Replication;
-        EntityRegistry::Get().Register<Entities::TextLabelEntity>();
+        Framework::Networking::Replication::EntityRegistry::Get().Register<Framework::Networking::Replication::Entities::TextLabelEntity>();
         Framework::CoreModules::SetReplication(Manager());
     }
 
@@ -80,90 +79,85 @@ class TextLabelWorld {
 };
 
 MODULE(text_label, {
-    using namespace Framework::Networking::Replication;
-    using namespace Framework::Networking::Replication::Entities;
-
     const auto contains = [](const std::vector<MafiaNet::PeerGuid> &list, MafiaNet::PeerGuid guid) {
         return std::find(list.begin(), list.end(), guid) != list.end();
     };
 
     IT("a preset sets the parts DrawWorldText draws for it and turns the rest off", {
-        TextLabelEntity label;
+        Framework::Networking::Replication::Entities::TextLabelEntity label;
         label.backgroundColor = 0xFF00FF00;
         label.shadowBlur      = 5.0f;
 
-        ApplyTextLabelStylePreset(label, TextLabelStyle::Outline);
-        EQUALS((label.style == TextLabelStyle::Outline), true);
+        ApplyTextLabelStylePreset(label, Framework::Networking::Replication::Entities::TextLabelStyle::Outline);
+        EQUALS((label.style == Framework::Networking::Replication::Entities::TextLabelStyle::Outline), true);
         EQUALS((label.outlineWidth == 1.0f), true);
         UEQUALS(label.outlineColor, 0xFF000000u);
         UEQUALS(label.shadowColor, 0u);
         UEQUALS(label.backgroundColor, 0u);
         EQUALS((label.shadowBlur == 0.0f), true);
 
-        ApplyTextLabelStylePreset(label, TextLabelStyle::Box);
+        ApplyTextLabelStylePreset(label, Framework::Networking::Replication::Entities::TextLabelStyle::Box);
         UEQUALS(label.backgroundColor, 0x99000000u);
         EQUALS((label.backgroundPadding == 4.0f && label.backgroundRadius == 4.0f), true);
         EQUALS((label.outlineWidth == 0.0f), true);
 
-        ApplyTextLabelStylePreset(label, TextLabelStyle::Shadow);
+        ApplyTextLabelStylePreset(label, Framework::Networking::Replication::Entities::TextLabelStyle::Shadow);
         UEQUALS(label.shadowColor, 0xFF000000u);
         EQUALS((label.shadowOffsetX == 1.0f && label.shadowOffsetY == 1.0f), true);
         UEQUALS(label.backgroundColor, 0u);
 
-        ApplyTextLabelStylePreset(label, TextLabelStyle::None);
-        EQUALS((NearestTextLabelStylePreset(label) == TextLabelStyle::None), true);
+        ApplyTextLabelStylePreset(label, Framework::Networking::Replication::Entities::TextLabelStyle::None);
+        EQUALS((NearestTextLabelStylePreset(label) == Framework::Networking::Replication::Entities::TextLabelStyle::None), true);
     });
 
     IT("the nearest preset prefers a plate, then an outline, then a shadow", {
-        TextLabelEntity label;
-        ApplyTextLabelStylePreset(label, TextLabelStyle::None);
+        Framework::Networking::Replication::Entities::TextLabelEntity label;
+        ApplyTextLabelStylePreset(label, Framework::Networking::Replication::Entities::TextLabelStyle::None);
         label.shadowColor = 0x80000000;
-        EQUALS((NearestTextLabelStylePreset(label) == TextLabelStyle::Shadow), true);
+        EQUALS((NearestTextLabelStylePreset(label) == Framework::Networking::Replication::Entities::TextLabelStyle::Shadow), true);
         label.outlineWidth = 2.0f;
-        EQUALS((NearestTextLabelStylePreset(label) == TextLabelStyle::Outline), true);
+        EQUALS((NearestTextLabelStylePreset(label) == Framework::Networking::Replication::Entities::TextLabelStyle::Outline), true);
         label.outlineColor = 0x00000000; // invisible outline
-        EQUALS((NearestTextLabelStylePreset(label) == TextLabelStyle::Shadow), true);
+        EQUALS((NearestTextLabelStylePreset(label) == Framework::Networking::Replication::Entities::TextLabelStyle::Shadow), true);
         label.backgroundColor = 0x40FFFFFF;
-        EQUALS((NearestTextLabelStylePreset(label) == TextLabelStyle::Box), true);
+        EQUALS((NearestTextLabelStylePreset(label) == Framework::Networking::Replication::Entities::TextLabelStyle::Box), true);
     });
 
     IT("a new label's look matches its default Shadow preset", {
-        TextLabelEntity label;
-        EQUALS((label.style == TextLabelStyle::Shadow), true);
-        EQUALS((NearestTextLabelStylePreset(label) == TextLabelStyle::Shadow), true);
+        Framework::Networking::Replication::Entities::TextLabelEntity label;
+        EQUALS((label.style == Framework::Networking::Replication::Entities::TextLabelStyle::Shadow), true);
+        EQUALS((NearestTextLabelStylePreset(label) == Framework::Networking::Replication::Entities::TextLabelStyle::Shadow), true);
     });
 
     IT("a new label carries the label component and an open viewer filter from the start", {
         TextLabelWorld world;
         const uint64_t label = world.MakeLabel();
-        EQUALS(world.Entity(label).has<TextLabelEntity>(), true);
-        EQUALS(world.Entity(label).has<ViewerFilter>(), true);
+        EQUALS(world.Entity(label).has<Framework::Networking::Replication::Entities::TextLabelEntity>(), true);
+        EQUALS(world.Entity(label).has<Framework::Networking::Replication::ViewerFilter>(), true);
         EQUALS(world.Viewers(label).Open(), true);
-        EQUALS(world.Label(label) == TextLabelEntity {}, true);
+        EQUALS(world.Label(label) == Framework::Networking::Replication::Entities::TextLabelEntity {}, true);
     });
 
     IT("the draw distance is the label's streaming range", {
-        using Framework::Scripting::Builtins::TextLabel;
         TextLabelWorld world;
         const uint64_t label = world.MakeLabel();
-        TextLabel handle(label);
+        Framework::Scripting::Builtins::TextLabel handle(label);
         handle.SetDrawDistance(250.0f);
         EQUALS(world.Label(label).drawDistance, 250.0f);
-        EQUALS(world.Entity(label).try_get<Streaming>()->range, 250.0f);
+        EQUALS(world.Entity(label).try_get<Framework::Networking::Replication::Streaming>()->range, 250.0f);
         handle.SetText("Gryffindor");
         STREQUALS(handle.GetText().c_str(), "Gryffindor");
         STREQUALS(world.Label(label).text.c_str(), "Gryffindor");
     });
 
     IT("attaching needs another live entity; the label follows it and returns when detached", {
-        using Framework::Scripting::Builtins::TextLabel;
         TextLabelWorld world;
         const uint64_t target = world.MakeTarget();
         const uint64_t label  = world.MakeLabel();
         world.Move(target, glm::vec3(50.0f, 0.0f, 0.0f));
         world.Manager()->SetVirtualWorld(target, 3);
         world.SetOwnPosition(label, glm::vec3(1.0f, 2.0f, 3.0f));
-        TextLabel handle(label);
+        Framework::Scripting::Builtins::TextLabel handle(label);
 
         EQUALS(handle.AttachTo(label, glm::vec3(0.0f)), false);
         EQUALS(handle.AttachTo(target + 1000, glm::vec3(0.0f)), false);
@@ -181,7 +175,7 @@ MODULE(text_label, {
 
         world.Move(target, glm::vec3(60.0f, 0.0f, 0.0f));
         world.Manager()->SetVirtualWorld(target, 4);
-        TextLabel::FollowTargets(*world.Manager());
+        Framework::Scripting::Builtins::TextLabel::FollowTargets(*world.Manager());
         EQUALS((world.Position(label) == glm::vec3(60.0f, 0.0f, 0.0f)), true);
         UEQUALS(world.Dimension(label), 4u);
 
@@ -192,21 +186,19 @@ MODULE(text_label, {
     });
 
     IT("an attached label is destroyed with its target", {
-        using Framework::Scripting::Builtins::TextLabel;
         TextLabelWorld world;
         const uint64_t target = world.MakeTarget();
         const uint64_t label  = world.MakeLabel();
-        TextLabel handle(label);
+        Framework::Scripting::Builtins::TextLabel handle(label);
         EQUALS(handle.AttachTo(target, glm::vec3(0.0f)), true);
 
         EQUALS(world.server.world.Destroy(target), true);
-        TextLabel::FollowTargets(*world.Manager());
+        Framework::Scripting::Builtins::TextLabel::FollowTargets(*world.Manager());
         EQUALS(world.server.world.Exists(label), false);
         EQUALS(static_cast<bool>(handle.ResolveLabel()), false);
     });
 
     IT("a label's viewer filter keeps the players it is hidden from, and hideForTarget the one it follows", {
-        using Framework::Scripting::Builtins::TextLabel;
         TextLabelWorld world;
         auto *manager = world.Manager();
         const MafiaNet::PeerGuid guids[] {MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(81)), MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(82))};
@@ -216,7 +208,7 @@ MODULE(text_label, {
             manager->SetViewer(guids[i], players[i]);
         }
         const uint64_t label = world.MakeLabel();
-        TextLabel handle(label);
+        Framework::Scripting::Builtins::TextLabel handle(label);
         EQUALS(world.Viewers(label).Admits(guids[0]) && world.Viewers(label).Admits(guids[1]), true);
 
         handle.SetVisibleFor(guids[1], false);
@@ -251,40 +243,39 @@ MODULE(text_label, {
         const uint64_t label     = world.MakeLabel();
         const uint64_t prop      = world.MakeTarget();
 
-        manager->SetViewerFilter(prop, ViewerFilter {});
-        EQUALS(world.Entity(prop).has<ViewerFilter>(), false);
+        manager->SetViewerFilter(prop, Framework::Networking::Replication::ViewerFilter {});
+        EQUALS(world.Entity(prop).has<Framework::Networking::Replication::ViewerFilter>(), false);
 
-        ViewerFilter hideSecond;
+        Framework::Networking::Replication::ViewerFilter hideSecond;
         hideSecond.except.push_back(second);
         manager->SetViewerFilter(label, hideSecond);
         EQUALS(world.Viewers(label) == hideSecond, true);
 
-        ViewerFilter onlyFirst;
+        Framework::Networking::Replication::ViewerFilter onlyFirst;
         onlyFirst.only = std::vector<MafiaNet::PeerGuid> {first};
         manager->SetViewerFilter(label, onlyFirst);
         EQUALS(world.Viewers(label).Admits(first), true);
         EQUALS(world.Viewers(label).Admits(second), false);
 
         // Open again, the component stays: the label holds its other components by pointer.
-        manager->SetViewerFilter(label, ViewerFilter {});
-        EQUALS(world.Entity(label).has<ViewerFilter>(), true);
+        manager->SetViewerFilter(label, Framework::Networking::Replication::ViewerFilter {});
+        EQUALS(world.Entity(label).has<Framework::Networking::Replication::ViewerFilter>(), true);
         EQUALS(world.Viewers(label).Open(), true);
 
         // A stream target is a filter of one.
         manager->SetStreamTarget(prop, second);
-        EQUALS(world.Entity(prop).try_get<ViewerFilter>()->Admits(second), true);
-        EQUALS(world.Entity(prop).try_get<ViewerFilter>()->Admits(first), false);
+        EQUALS(world.Entity(prop).try_get<Framework::Networking::Replication::ViewerFilter>()->Admits(second), true);
+        EQUALS(world.Entity(prop).try_get<Framework::Networking::Replication::ViewerFilter>()->Admits(first), false);
         manager->SetStreamTarget(prop, MafiaNet::UNASSIGNED_PEER_GUID);
-        EQUALS(world.Entity(prop).try_get<ViewerFilter>()->Open(), true);
+        EQUALS(world.Entity(prop).try_get<Framework::Networking::Replication::ViewerFilter>()->Open(), true);
     });
 
     IT("Entity.setVisibleTo streams an entity to one player alone, and to everyone again", {
-        using Framework::Scripting::Builtins::TextLabel;
         TextLabelWorld world;
         const MafiaNet::PeerGuid first  = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(95));
         const MafiaNet::PeerGuid second = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(96));
         const uint64_t label            = world.MakeLabel();
-        TextLabel handle(label);
+        Framework::Scripting::Builtins::TextLabel handle(label);
 
         handle.SetVisibleTo(second);
         EQUALS(world.Viewers(label).Admits(first), false);

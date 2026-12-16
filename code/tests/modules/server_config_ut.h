@@ -18,10 +18,8 @@
 #include <vector>
 
 MODULE(server_config, {
-    using Framework::Integrations::Server::InstanceOptions;
-
     const auto compiledDefaults = []() {
-        InstanceOptions opts;
+        Framework::Integrations::Server::InstanceOptions opts;
         opts.modSlug       = "server_config_ut";
         opts.modConfigFile = "server.json";
         opts.bindHost      = "0.0.0.0";
@@ -36,7 +34,7 @@ MODULE(server_config, {
     // Same order Instance::Init resolves in: the defaults seed the parser, the document overrides
     // them, the command line overrides both.
     const auto resolve = [&compiledDefaults](const nlohmann::json &document, const std::vector<std::string> &args) {
-        InstanceOptions opts = compiledDefaults();
+        Framework::Integrations::Server::InstanceOptions opts = compiledDefaults();
 
         cxxopts::Options options(opts.modSlug, opts.modHelpText);
         Framework::Integrations::Server::AddCommandLineOptions(options, opts);
@@ -147,7 +145,7 @@ MODULE(server_config, {
     });
 
     IT("resolves the config file path from the command line", {
-        InstanceOptions opts = compiledDefaults();
+        Framework::Integrations::Server::InstanceOptions opts = compiledDefaults();
 
         cxxopts::Options options(opts.modSlug, opts.modHelpText);
         Framework::Integrations::Server::AddCommandLineOptions(options, opts);

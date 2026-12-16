@@ -18,10 +18,8 @@
 #include <vector>
 
 MODULE(fork_join_pool, {
-    using Framework::Utils::ForkJoinPool;
-
     IT("runs every iteration exactly once and returns only when all have run", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         EQUALS(pool.Lanes(), static_cast<uint32_t>(4));
         for (int run = 0; run < 50; ++run) {
             std::vector<std::atomic<int>> hits(257);
@@ -40,7 +38,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("shares the work out to the worker threads", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         std::atomic<uint32_t> lanesSeen {0};
         pool.Run(64, [&](uint32_t, uint32_t lane) {
             lanesSeen.fetch_or(1u << lane);
@@ -51,7 +49,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("runs on the caller alone without workers", {
-        ForkJoinPool pool(0);
+        Framework::Utils::ForkJoinPool pool(0);
         EQUALS(pool.Lanes(), static_cast<uint32_t>(1));
         const auto caller = std::this_thread::get_id();
         bool elsewhere    = false;
@@ -65,7 +63,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("runs a loop started from inside another on the thread that started it", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         std::vector<std::atomic<int>> hits(8 * 8);
         std::atomic<bool> innerLeftItsThread {false};
         pool.Run(8, [&](uint32_t outer, uint32_t outerLane) {
@@ -87,7 +85,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("still shares work out after an iteration threw on the caller", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         bool threw = false;
         try {
             // One iteration runs on the caller alone.

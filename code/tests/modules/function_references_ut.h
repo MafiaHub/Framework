@@ -185,8 +185,6 @@ namespace FunctionReferencesTest {
 } // namespace FunctionReferencesTest
 
 MODULE(function_references, {
-    using namespace Framework::Scripting;
-
     IT("calls a function in the runtime that owns it", {
         FunctionReferencesTest::Pair pair;
         NodeTest::Eval(*pair.owner, "globalThis.secret = 40");
@@ -216,7 +214,7 @@ MODULE(function_references, {
     });
 
     IT("settles the caller's promise as the call returns when the owner's settled on the way out", {
-        using Returned = FunctionReferences::Returned;
+        using Returned = Framework::Scripting::FunctionReferences::Returned;
         FunctionReferencesTest::Pair pair;
         NodeTest::Eval(*pair.owner, "globalThis.fns = { now: async () => 42, later: () => new Promise((resolve) => process.nextTick(() => resolve('later'))), refuse: async () => { throw new Error('locked'); } }");
 
@@ -239,7 +237,7 @@ MODULE(function_references, {
 
         // Released through a call into the owner: its promise settles as that call leaves, the settlement enters the
         // caller, and the caller's continuation runs as the settlement leaves it, before anything is ticked.
-        STREQUALS(FunctionReferencesTest::CallOwner(pair, "release", FunctionReferences::Returned::Outcome).c_str(), "undefined");
+        STREQUALS(FunctionReferencesTest::CallOwner(pair, "release", Framework::Scripting::FunctionReferences::Returned::Outcome).c_str(), "undefined");
         STREQUALS(NodeTest::Eval(*pair.caller, "got").c_str(), "released");
     });
 
@@ -303,7 +301,7 @@ MODULE(function_references, {
     });
 
     IT("brings back only the outcome when the caller wants no value", {
-        using Returned = FunctionReferences::Returned;
+        using Returned = Framework::Scripting::FunctionReferences::Returned;
         FunctionReferencesTest::Pair pair;
         NodeTest::Eval(*pair.owner, "globalThis.fns = { timer: () => setTimeout(() => {}, 60000), veto: () => false, tag: () => Symbol('x'), count: () => 42, fail: () => { throw new Error('refused') }, later: async () => { const loop = {}; loop.self = loop; return loop; } }");
 

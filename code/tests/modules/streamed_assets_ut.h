@@ -86,20 +86,16 @@ namespace StreamedAssetsTest {
 } // namespace StreamedAssetsTest
 
 MODULE(streamed_assets, {
-    using StreamedAssetsTest::Scratch;
-    using StreamedAssetsTest::TestPolicy;
-    using StreamedAssetsTest::WriteBytes;
-
     IT("keeps every lane blocking unless a policy says otherwise", {
-        TestPolicy policy;
+        StreamedAssetsTest::TestPolicy policy;
         EQUALS(policy.LaneMayDefer("stream"), false);
     });
 
     IT("writes deterministic paks the validator accepts and lists with CRCs", {
-        TestPolicy policy;
-        const auto root = Scratch("fw_streamed_pak");
-        WriteBytes(root / "a.txt", 5000, 1);
-        WriteBytes(root / "b.bin", 3000, 2);
+        StreamedAssetsTest::TestPolicy policy;
+        const auto root = StreamedAssetsTest::Scratch("fw_streamed_pak");
+        StreamedAssetsTest::WriteBytes(root / "a.txt", 5000, 1);
+        StreamedAssetsTest::WriteBytes(root / "b.bin", 3000, 2);
         std::string error;
         const std::vector<Framework::Utils::StreamedAssets::PakSourceEntry> entries = {{"b.bin", (root / "b.bin").string()}, {"a.txt", (root / "a.txt").string()}};
         EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "one.pak").string(), entries, policy, error), true);
@@ -116,24 +112,21 @@ MODULE(streamed_assets, {
     IT("writes, validates and verifies a pak under a folder named outside ASCII", {
         // A Windows profile named in Cyrillic puts the client's asset cache under it. Paths are
         // UTF-8 strings; one read in the process code page names no file and the join fails.
-        using Framework::Utils::PathFromUtf8;
-        using Framework::Utils::PathToUtf8;
-        using Framework::Utils::StreamedAssets::PakArchive;
-        TestPolicy policy;
-        const auto base = Scratch("fw_pak_utf8");
-        const std::string root = PathToUtf8(base) + "/\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD Cl\xC3\xA9ment"; // "Иван Clément"
-        std::filesystem::create_directories(PathFromUtf8(root));
+        StreamedAssetsTest::TestPolicy policy;
+        const auto base = StreamedAssetsTest::Scratch("fw_pak_utf8");
+        const std::string root = Framework::Utils::PathToUtf8(base) + "/\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD Cl\xC3\xA9ment"; // "Иван Clément"
+        std::filesystem::create_directories(Framework::Utils::PathFromUtf8(root));
         EQUALS(std::filesystem::is_directory(base / std::u8string(u8"Иван Clément")), true);
-        WriteBytes(PathFromUtf8(root + "/a.txt"), 5000, 1);
+        StreamedAssetsTest::WriteBytes(Framework::Utils::PathFromUtf8(root + "/a.txt"), 5000, 1);
 
         const std::string pak = root + "/demo.stream.pak";
         std::string error;
-        EQUALS(PakArchive::Write(pak, {{"a.txt", root + "/a.txt"}}, policy, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write(pak, {{"a.txt", root + "/a.txt"}}, policy, error), true);
         std::vector<Framework::Utils::StreamedAssets::PakEntry> listed;
-        EQUALS(PakArchive::Validate(pak, policy, "stream", "demo", listed, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Validate(pak, policy, "stream", "demo", listed, error), true);
         UEQUALS(listed.size(), 1u);
         std::vector<std::uint64_t> offsets;
-        EQUALS(PakArchive::EntryOffsets(pak, offsets), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::EntryOffsets(pak, offsets), true);
 
         const std::string sha256 = Framework::Utils::Crypto::Sha256FileHex(pak);
         UEQUALS(sha256.size(), 64u);
@@ -150,30 +143,28 @@ MODULE(streamed_assets, {
     });
 
     IT("finds no refused pak among valid ones", {
-        using Framework::Utils::StreamedAssets::PakArchive;
-        TestPolicy policy;
-        const auto root = Scratch("fw_pak_refused_none");
-        WriteBytes(root / "a.txt", 500, 1);
-        WriteBytes(root / "b.txt", 600, 2);
+        StreamedAssetsTest::TestPolicy policy;
+        const auto root = StreamedAssetsTest::Scratch("fw_pak_refused_none");
+        StreamedAssetsTest::WriteBytes(root / "a.txt", 500, 1);
+        StreamedAssetsTest::WriteBytes(root / "b.txt", 600, 2);
         std::string error;
-        EQUALS(PakArchive::Write((root / "one.pak").string(), {{"a.txt", (root / "a.txt").string()}}, policy, error), true);
-        EQUALS(PakArchive::Write((root / "two.pak").string(), {{"b.txt", (root / "b.txt").string()}}, policy, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "one.pak").string(), {{"a.txt", (root / "a.txt").string()}}, policy, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "two.pak").string(), {{"b.txt", (root / "b.txt").string()}}, policy, error), true);
         std::vector<std::string> errors;
-        const auto refused = PakArchive::FindRefused({{(root / "one.pak").string(), "demo", "stream"}, {(root / "two.pak").string(), "demo", "stream"}}, policy, errors);
+        const auto refused = Framework::Utils::StreamedAssets::PakArchive::FindRefused({{(root / "one.pak").string(), "demo", "stream"}, {(root / "two.pak").string(), "demo", "stream"}}, policy, errors);
         UEQUALS(refused.size(), 0u);
         UEQUALS(errors.size(), 0u);
         std::filesystem::remove_all(root);
     });
 
     IT("refuses a pak announced under a lane the policy does not declare", {
-        using Framework::Utils::StreamedAssets::PakArchive;
-        TestPolicy policy;
-        const auto root = Scratch("fw_pak_refused_lane");
-        WriteBytes(root / "a.txt", 500, 1);
+        StreamedAssetsTest::TestPolicy policy;
+        const auto root = StreamedAssetsTest::Scratch("fw_pak_refused_lane");
+        StreamedAssetsTest::WriteBytes(root / "a.txt", 500, 1);
         std::string error;
-        EQUALS(PakArchive::Write((root / "one.pak").string(), {{"a.txt", (root / "a.txt").string()}}, policy, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "one.pak").string(), {{"a.txt", (root / "a.txt").string()}}, policy, error), true);
         std::vector<std::string> errors;
-        const auto refused = PakArchive::FindRefused({{(root / "one.pak").string(), "demo", "notalane"}}, policy, errors);
+        const auto refused = Framework::Utils::StreamedAssets::PakArchive::FindRefused({{(root / "one.pak").string(), "demo", "notalane"}}, policy, errors);
         UEQUALS(refused.size(), 1u);
         EQUALS(refused[0], 0u);
         UEQUALS(errors.size(), 1u);
@@ -182,15 +173,14 @@ MODULE(streamed_assets, {
     });
 
     IT("refuses a pak whose entries the lane does not accept", {
-        using Framework::Utils::StreamedAssets::PakArchive;
-        TestPolicy policy;
+        StreamedAssetsTest::TestPolicy policy;
         StreamedAssetsTest::LenientPolicy lenient;
-        const auto root = Scratch("fw_pak_refused_entries");
-        WriteBytes(root / "a.txt", 500, 1);
+        const auto root = StreamedAssetsTest::Scratch("fw_pak_refused_entries");
+        StreamedAssetsTest::WriteBytes(root / "a.txt", 500, 1);
         std::string error;
-        EQUALS(PakArchive::Write((root / "bad.pak").string(), {{"forbidden/a.txt", (root / "a.txt").string()}}, lenient, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "bad.pak").string(), {{"forbidden/a.txt", (root / "a.txt").string()}}, lenient, error), true);
         std::vector<std::string> errors;
-        const auto refused = PakArchive::FindRefused({{(root / "bad.pak").string(), "demo", "stream"}}, policy, errors);
+        const auto refused = Framework::Utils::StreamedAssets::PakArchive::FindRefused({{(root / "bad.pak").string(), "demo", "stream"}}, policy, errors);
         UEQUALS(refused.size(), 1u);
         EQUALS(refused[0], 0u);
         UEQUALS(errors.size(), 1u);
@@ -198,12 +188,11 @@ MODULE(streamed_assets, {
     });
 
     IT("refuses a file that is not a zip", {
-        using Framework::Utils::StreamedAssets::PakArchive;
-        TestPolicy policy;
-        const auto root = Scratch("fw_pak_refused_garbage");
-        WriteBytes(root / "junk.pak", 64, 3);
+        StreamedAssetsTest::TestPolicy policy;
+        const auto root = StreamedAssetsTest::Scratch("fw_pak_refused_garbage");
+        StreamedAssetsTest::WriteBytes(root / "junk.pak", 64, 3);
         std::vector<std::string> errors;
-        const auto refused = PakArchive::FindRefused({{(root / "junk.pak").string(), "demo", "stream"}}, policy, errors);
+        const auto refused = Framework::Utils::StreamedAssets::PakArchive::FindRefused({{(root / "junk.pak").string(), "demo", "stream"}}, policy, errors);
         UEQUALS(refused.size(), 1u);
         EQUALS(refused[0], 0u);
         UEQUALS(errors.size(), 1u);
@@ -211,17 +200,16 @@ MODULE(streamed_assets, {
     });
 
     IT("reports refused paks by index, leaving valid ones out", {
-        using Framework::Utils::StreamedAssets::PakArchive;
-        TestPolicy policy;
+        StreamedAssetsTest::TestPolicy policy;
         StreamedAssetsTest::LenientPolicy lenient;
-        const auto root = Scratch("fw_pak_refused_index");
-        WriteBytes(root / "a.txt", 500, 1);
+        const auto root = StreamedAssetsTest::Scratch("fw_pak_refused_index");
+        StreamedAssetsTest::WriteBytes(root / "a.txt", 500, 1);
         std::string error;
-        EQUALS(PakArchive::Write((root / "ok1.pak").string(), {{"a.txt", (root / "a.txt").string()}}, policy, error), true);
-        EQUALS(PakArchive::Write((root / "bad.pak").string(), {{"forbidden/a.txt", (root / "a.txt").string()}}, lenient, error), true);
-        EQUALS(PakArchive::Write((root / "ok2.pak").string(), {{"b/a.txt", (root / "a.txt").string()}}, policy, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "ok1.pak").string(), {{"a.txt", (root / "a.txt").string()}}, policy, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "bad.pak").string(), {{"forbidden/a.txt", (root / "a.txt").string()}}, lenient, error), true);
+        EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "ok2.pak").string(), {{"b/a.txt", (root / "a.txt").string()}}, policy, error), true);
         std::vector<std::string> errors;
-        const auto refused = PakArchive::FindRefused({{(root / "ok1.pak").string(), "demo", "stream"}, {(root / "bad.pak").string(), "demo", "stream"}, {(root / "ok2.pak").string(), "demo", "stream"}}, policy, errors);
+        const auto refused = Framework::Utils::StreamedAssets::PakArchive::FindRefused({{(root / "ok1.pak").string(), "demo", "stream"}, {(root / "bad.pak").string(), "demo", "stream"}, {(root / "ok2.pak").string(), "demo", "stream"}}, policy, errors);
         UEQUALS(refused.size(), 1u);
         EQUALS(refused[0], 1u);
         UEQUALS(errors.size(), 1u);
@@ -229,14 +217,13 @@ MODULE(streamed_assets, {
     });
 
     IT("cuts a pak at its entries so an edit leaves the pieces after it intact", {
-        using Framework::Utils::StreamedAssets::kChunkSize;
-        TestPolicy policy;
-        const auto root = Scratch("fw_streamed_chunks");
-        WriteBytes(root / "a.bin", 1000, 1);
-        WriteBytes(root / "b.txt", 5000, 2);
-        WriteBytes(root / "b2.txt", 7000, 5);
-        WriteBytes(root / "big.bin", static_cast<std::size_t>(kChunkSize) + 1, 4);
-        WriteBytes(root / "c.bin", 3000, 3);
+        StreamedAssetsTest::TestPolicy policy;
+        const auto root = StreamedAssetsTest::Scratch("fw_streamed_chunks");
+        StreamedAssetsTest::WriteBytes(root / "a.bin", 1000, 1);
+        StreamedAssetsTest::WriteBytes(root / "b.txt", 5000, 2);
+        StreamedAssetsTest::WriteBytes(root / "b2.txt", 7000, 5);
+        StreamedAssetsTest::WriteBytes(root / "big.bin", static_cast<std::size_t>(Framework::Utils::StreamedAssets::kChunkSize) + 1, 4);
+        StreamedAssetsTest::WriteBytes(root / "c.bin", 3000, 3);
         std::string error;
         // The second entry changes between the two; the one after it and the long one move.
         EQUALS(Framework::Utils::StreamedAssets::PakArchive::Write((root / "v1.pak").string(), {{"a.bin", (root / "a.bin").string()}, {"b.txt", (root / "b.txt").string()}, {"big.bin", (root / "big.bin").string()}, {"c.bin", (root / "c.bin").string()}}, policy, error), true);
@@ -255,7 +242,7 @@ MODULE(streamed_assets, {
         UEQUALS(v2.size(), 6u);
         EQUALS(v2[0].sha256 == v1[0].sha256, true);
         EQUALS(v2[1].sha256 != v1[1].sha256, true);
-        EQUALS(v2[2].length, kChunkSize);
+        EQUALS(v2[2].length, Framework::Utils::StreamedAssets::kChunkSize);
         EQUALS(v2[2].sha256 == v1[2].sha256 && v2[2].offset != v1[2].offset, true);
         EQUALS(v2[3].sha256 == v1[3].sha256 && v2[3].length < 100, true);
         EQUALS(v2[4].sha256 == v1[4].sha256 && v2[4].offset != v1[4].offset, true);
@@ -268,14 +255,14 @@ MODULE(streamed_assets, {
     });
 
     IT("stages a resource's lane as a pak named by its hash, and answers its entries", {
-        const auto root    = Scratch("fw_asset_pak_build");
+        const auto root    = StreamedAssetsTest::Scratch("fw_asset_pak_build");
         const auto staging = root / "staging";
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "demo" / "stream" / "models" / "chair.bin", 4000, 3);
-        WriteBytes(root / "demo" / "stream" / "notes.txt", 600, 4);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "models" / "chair.bin", 4000, 3);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "notes.txt", 600, 4);
 
         Framework::Integrations::Server::AssetPakBuilder builder;
-        builder.Init(std::make_shared<TestPolicy>(), staging);
+        builder.Init(std::make_shared<StreamedAssetsTest::TestPolicy>(), staging);
         const auto paks = builder.Build("demo", root / "demo");
         UEQUALS(paks.size(), 1u);
         EQUALS(paks[0].lane == "stream" && paks[0].IsSane(), true);
@@ -293,13 +280,13 @@ MODULE(streamed_assets, {
     });
 
     IT("reuses an unchanged lane, and replaces the pak of a changed one", {
-        const auto root    = Scratch("fw_asset_pak_reuse");
+        const auto root    = StreamedAssetsTest::Scratch("fw_asset_pak_reuse");
         const auto staging = root / "staging";
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
 
         Framework::Integrations::Server::AssetPakBuilder builder;
-        builder.Init(std::make_shared<TestPolicy>(), staging);
+        builder.Init(std::make_shared<StreamedAssetsTest::TestPolicy>(), staging);
         const auto first = builder.Build("demo", root / "demo");
         UEQUALS(first.size(), 1u);
         const auto firstPath    = builder.PathOf("demo", first[0]);
@@ -312,7 +299,7 @@ MODULE(streamed_assets, {
 
         // A same-size edit must change the timestamp fingerprint and replace the pak.
         const auto modified = std::filesystem::last_write_time(root / "demo" / "stream" / "a.bin");
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 6);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 6);
         std::filesystem::last_write_time(root / "demo" / "stream" / "a.bin", modified + std::chrono::seconds(2));
         const auto changed = builder.Build("demo", root / "demo");
         UEQUALS(changed.size(), 1u);
@@ -323,20 +310,20 @@ MODULE(streamed_assets, {
     });
 
     IT("prepares a changed lane on another thread while clients still fetch the pak it replaces", {
-        const auto root    = Scratch("fw_asset_pak_prepare");
+        const auto root    = StreamedAssetsTest::Scratch("fw_asset_pak_prepare");
         const auto staging = root / "staging";
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
 
         Framework::Integrations::Server::AssetPakBuilder builder;
-        builder.Init(std::make_shared<TestPolicy>(), staging);
+        builder.Init(std::make_shared<StreamedAssetsTest::TestPolicy>(), staging);
         const auto first = builder.Build("demo", root / "demo");
         UEQUALS(first.size(), 1u);
         const auto firstPath = builder.PathOf("demo", first[0]);
 
         const auto modified = std::filesystem::last_write_time(root / "demo" / "stream" / "a.bin");
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 6);
-        WriteBytes(root / "demo" / "stream" / "b.bin", 300, 7);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 6);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "b.bin", 300, 7);
         std::filesystem::last_write_time(root / "demo" / "stream" / "a.bin", modified + std::chrono::seconds(2));
 
         Framework::Integrations::Server::AssetPakBuilder::Prepared prepared;
@@ -362,13 +349,13 @@ MODULE(streamed_assets, {
     });
 
     IT("keeps the pak of a lane prepared again without a change", {
-        const auto root    = Scratch("fw_asset_pak_prepare_same");
+        const auto root    = StreamedAssetsTest::Scratch("fw_asset_pak_prepare_same");
         const auto staging = root / "staging";
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
 
         Framework::Integrations::Server::AssetPakBuilder builder;
-        builder.Init(std::make_shared<TestPolicy>(), staging);
+        builder.Init(std::make_shared<StreamedAssetsTest::TestPolicy>(), staging);
         const auto first     = builder.Build("demo", root / "demo");
         const auto firstPath = builder.PathOf("demo", first[0]);
         const auto adopted   = builder.Adopt("demo", builder.Prepare("demo", root / "demo"));
@@ -379,23 +366,23 @@ MODULE(streamed_assets, {
     });
 
     IT("tells a lane it could not build from a lane that ships nothing", {
-        const auto root    = Scratch("fw_asset_pak_failed");
+        const auto root    = StreamedAssetsTest::Scratch("fw_asset_pak_failed");
         const auto staging = root / "staging";
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 5);
 
         Framework::Integrations::Server::AssetPakBuilder builder;
-        builder.Init(std::make_shared<TestPolicy>(), staging);
+        builder.Init(std::make_shared<StreamedAssetsTest::TestPolicy>(), staging);
         const auto first = builder.Build("demo", root / "demo");
         UEQUALS(first.size(), 1u);
 
         // The folder changes, and the staging directory cannot be written to when the pak is built (a file stands
         // where it was): an I/O failure, not a resource that stopped shipping the lane.
         const auto modified = std::filesystem::last_write_time(root / "demo" / "stream" / "a.bin");
-        WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 6);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "a.bin", 4000, 6);
         std::filesystem::last_write_time(root / "demo" / "stream" / "a.bin", modified + std::chrono::seconds(2));
         std::filesystem::remove_all(staging);
-        WriteBytes(staging, 10, 1);
+        StreamedAssetsTest::WriteBytes(staging, 10, 1);
         const auto failed = builder.Prepare("demo", root / "demo");
         EQUALS(failed.Failed(), true);
         // What it built before is still what it answers for: nothing was adopted.
@@ -404,7 +391,7 @@ MODULE(streamed_assets, {
         // A lane the policy refuses is not a failure: the resource ships nothing for it, on purpose.
         std::filesystem::remove(staging);
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "other" / "stream" / "forbidden.bin", 100, 8);
+        StreamedAssetsTest::WriteBytes(root / "other" / "stream" / "forbidden.bin", 100, 8);
         const auto refused = builder.Prepare("other", root / "other");
         EQUALS(refused.Failed(), false);
         // And neither is a resource with no lane folder at all.
@@ -414,18 +401,18 @@ MODULE(streamed_assets, {
     });
 
     IT("ships nothing for a lane that breaks the policy", {
-        const auto root    = Scratch("fw_asset_pak_refused");
+        const auto root    = StreamedAssetsTest::Scratch("fw_asset_pak_refused");
         const auto staging = root / "staging";
         std::filesystem::create_directories(staging);
-        WriteBytes(root / "demo" / "stream" / "fine.bin", 100, 7);
-        WriteBytes(root / "demo" / "stream" / "forbidden.bin", 100, 8);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "fine.bin", 100, 7);
+        StreamedAssetsTest::WriteBytes(root / "demo" / "stream" / "forbidden.bin", 100, 8);
 
         Framework::Integrations::Server::AssetPakBuilder builder;
-        builder.Init(std::make_shared<TestPolicy>(), staging);
+        builder.Init(std::make_shared<StreamedAssetsTest::TestPolicy>(), staging);
         UEQUALS(builder.Build("demo", root / "demo").size(), 0u);
         EQUALS(builder.HasEntry("stream", "fine.bin"), false);
         // An invalid resource name ships nothing either.
-        WriteBytes(root / "Bad Name" / "stream" / "fine.bin", 100, 9);
+        StreamedAssetsTest::WriteBytes(root / "Bad Name" / "stream" / "fine.bin", 100, 9);
         UEQUALS(builder.Build("Bad Name", root / "Bad Name").size(), 0u);
         std::filesystem::remove_all(root);
     });

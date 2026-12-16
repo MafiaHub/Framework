@@ -28,20 +28,17 @@ namespace Framework::Scripting::Builtins {
     }
 
     namespace {
-        using Networking::Replication::Streaming;
-        using Networking::Replication::Transform;
-
         // Writes the Transform and, for an entity a client owns, pushes it to that client.
         template <typename Fn>
         void WriteTransform(Entity::Held &e, Fn &&fn) {
-            e.Modify<Transform>(std::forward<Fn>(fn));
+            e.Modify<Framework::Networking::Replication::Transform>(std::forward<Fn>(fn));
             CoreModules::GetReplication()->ForceState(e.Entity());
         }
     } // namespace
 
     Vector3 Entity::GetPosition() const {
         if (const auto e = Resolve()) {
-            if (const auto *transform = e.Get<Transform>()) {
+            if (const auto *transform = e.Get<Framework::Networking::Replication::Transform>()) {
                 return Vector3(transform->position.x, transform->position.y, transform->position.z);
             }
         }
@@ -50,7 +47,7 @@ namespace Framework::Scripting::Builtins {
 
     void Entity::SetPosition(const Vector3 &pos) {
         if (auto e = Resolve()) {
-            WriteTransform(e, [&](Transform &transform) {
+            WriteTransform(e, [&](Framework::Networking::Replication::Transform &transform) {
                 transform.position = pos.vec();
             });
         }
@@ -58,7 +55,7 @@ namespace Framework::Scripting::Builtins {
 
     Quaternion Entity::GetRotation() const {
         if (const auto e = Resolve()) {
-            if (const auto *transform = e.Get<Transform>()) {
+            if (const auto *transform = e.Get<Framework::Networking::Replication::Transform>()) {
                 return Quaternion(transform->rotation);
             }
         }
@@ -67,7 +64,7 @@ namespace Framework::Scripting::Builtins {
 
     void Entity::SetRotationFromEuler(const Vector3 &rot) {
         if (auto e = Resolve()) {
-            WriteTransform(e, [&](Transform &transform) {
+            WriteTransform(e, [&](Framework::Networking::Replication::Transform &transform) {
                 transform.rotation = glm::quat(glm::radians(rot.vec()));
             });
         }
@@ -75,7 +72,7 @@ namespace Framework::Scripting::Builtins {
 
     void Entity::SetRotationFromQuaternion(const Quaternion &quat) {
         if (auto e = Resolve()) {
-            WriteTransform(e, [&](Transform &transform) {
+            WriteTransform(e, [&](Framework::Networking::Replication::Transform &transform) {
                 transform.rotation = quat.quat();
             });
         }
@@ -83,7 +80,7 @@ namespace Framework::Scripting::Builtins {
 
     uint32_t Entity::GetVirtualWorld() const {
         if (const auto e = Resolve()) {
-            if (const auto *streaming = e.Get<Streaming>()) {
+            if (const auto *streaming = e.Get<Framework::Networking::Replication::Streaming>()) {
                 return streaming->dimension;
             }
         }

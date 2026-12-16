@@ -486,16 +486,15 @@ namespace Framework::External::Epic {
     }
 
     std::wstring BuildLaunchArgs(const Tokens &tokens, const std::string &exchangeCode, const std::string &appName, const std::string &sandboxId, const std::string &catalogItemId, const std::string &installDir) {
-        using Utils::StringUtils::Utf8ToWide;
-        std::wstring a = L" -AUTH_LOGIN=unused -AUTH_PASSWORD=" + Utf8ToWide(exchangeCode) + L" -AUTH_TYPE=exchangecode";
+        std::wstring a = L" -AUTH_LOGIN=unused -AUTH_PASSWORD=" + Framework::Utils::StringUtils::Utf8ToWide(exchangeCode) + L" -AUTH_TYPE=exchangecode";
         if (!appName.empty()) {
-            a += L" -epicapp=" + Utf8ToWide(appName);
+            a += L" -epicapp=" + Framework::Utils::StringUtils::Utf8ToWide(appName);
         }
         a += L" -epicenv=Prod";
 
         // Ownership proof — the piece the "use the Epic launcher" gate actually checks.
         if (!sandboxId.empty()) {
-            a += L" -epicsandboxid=" + Utf8ToWide(sandboxId);
+            a += L" -epicsandboxid=" + Framework::Utils::StringUtils::Utf8ToWide(sandboxId);
         }
         std::wstring ovt = MintOwnershipToken(tokens, sandboxId, catalogItemId);
         if (!ovt.empty()) {
@@ -512,10 +511,10 @@ namespace Framework::External::Epic {
         }
 
         if (!tokens.accountId.empty()) {
-            a += L" -epicuserid=" + Utf8ToWide(tokens.accountId);
+            a += L" -epicuserid=" + Framework::Utils::StringUtils::Utf8ToWide(tokens.accountId);
         }
         if (const std::string name = QuotableArgument(tokens.displayName); !name.empty()) {
-            a += L" -epicusername=\"" + Utf8ToWide(name) + L"\"";
+            a += L" -epicusername=\"" + Framework::Utils::StringUtils::Utf8ToWide(name) + L"\"";
         }
         a += L" -epiclocale=en -EpicPortal";
         return a;

@@ -38,7 +38,7 @@ namespace Framework::Scripting::Builtins {
         if (eventName.empty()) {
             return;
         }
-        using Framework::Integrations::Shared::RPC::EmitScriptEvent;
+        using EmitScriptEvent = Framework::Integrations::Shared::RPC::EmitScriptEvent;
         if (!EmitScriptEvent::Fits(eventName, payloadJson)) {
             throw std::length_error(fmt::format("Player.emit: event '{}' is too large to send ({} byte name, {} byte payload; the limits are {} and {})", eventName.substr(0, 64), eventName.size(), payloadJson.size(), EmitScriptEvent::kMaxNameBytes, EmitScriptEvent::kMaxPayloadBytes));
         }

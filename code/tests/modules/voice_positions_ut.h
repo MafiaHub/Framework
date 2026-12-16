@@ -33,10 +33,9 @@ namespace VoicePositionsTest {
     class Spawned final {
       public:
         Spawned(TestWorld::Server &server, MafiaNet::PeerGuid owner, const glm::vec3 &at): _server(server), id(server.Make()) {
-            using namespace Framework::Networking::Replication;
             auto entity = server.world.Write(id);
-            entity.Set(Ownership {owner});
-            entity.Modify<Transform>([&](Transform &transform) {
+            entity.Set(Framework::Networking::Replication::Ownership {owner});
+            entity.Modify<Framework::Networking::Replication::Transform>([&](Framework::Networking::Replication::Transform &transform) {
                 transform.position = at;
             });
         }
@@ -71,10 +70,6 @@ namespace VoicePositionsTest {
 // entity and clients played it from the wrong place. The fixture is that case: an avatar, then an
 // entity the same player owns a long way off, referenced after it so it is visited last.
 MODULE(voice_positions, {
-    using Framework::Networking::Replication::ReplicationManager;
-    using Framework::Voice::VoiceServer;
-    using VoicePositionsTest::Spawned;
-
     // A server with no network: the voice server reads its viewer map and its entities' components.
     TestWorld::Server server;
     auto *serverManager = server.manager;
@@ -92,7 +87,7 @@ MODULE(voice_positions, {
         glm::vec3 position;
     };
     // Where a server finds its players: in its viewer map.
-    const auto serverAvatars = [](ReplicationManager *manager) {
+    const auto serverAvatars = [](Framework::Networking::Replication::ReplicationManager *manager) {
         std::vector<Reported> out;
         for (const auto &[guid, id] : manager->GetViewerIds()) {
             if (const auto avatar = manager->GetWorld().Read(id)) {
@@ -108,14 +103,14 @@ MODULE(voice_positions, {
     };
 
     IT("places a speaker at their avatar on the server, not at an entity they only own", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
-        Spawned delegatedNpc(server, alice, farAway);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned delegatedNpc(server, alice, farAway);
         serverManager->SetViewer(alice, aliceAvatar.id);
         serverManager->SetViewer(bob, bobAvatar.id);
 
         // Exactly what Server::VoicePositions does each tick.
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         voice.SyncAvatars(*serverManager);
 
         std::vector<uint64_t> recipients;
@@ -137,13 +132,13 @@ MODULE(voice_positions, {
 
     IT("keeps a speaker from a listener whose avatar is in another virtual world", {
         // A dungeon and the overland map share coordinates, so the two stand side by side.
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         serverManager->SetViewer(alice, aliceAvatar.id);
         bobAvatar.SetVirtualWorld(42);
         serverManager->SetViewer(bob, bobAvatar.id);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         const auto hears = [&voice](MafiaNet::PeerGuid talker, MafiaNet::PeerGuid listener) {
             std::vector<uint64_t> recipients;
             voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
@@ -172,12 +167,12 @@ MODULE(voice_positions, {
     IT("stops routing a player whose avatar is gone, in both directions", {
         // A mod moving a player to another map can tear the avatar down before making the next
         // one. In between they stand nowhere, so they must not be heard where they last stood.
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         serverManager->SetViewer(alice, aliceAvatar.id);
         serverManager->SetViewer(bob, bobAvatar.id);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         const auto hears = [&voice](MafiaNet::PeerGuid talker, MafiaNet::PeerGuid listener) {
             std::vector<uint64_t> recipients;
             voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
@@ -201,29 +196,28 @@ MODULE(voice_positions, {
     });
 
     IT("gives the server no position for a player who owns entities but has no avatar", {
-        Spawned ownedProp(server, alice, farAway);
+        VoicePositionsTest::Spawned ownedProp(server, alice, farAway);
         const int aliceReports = countFor(serverAvatars(serverManager), alice);
         EQUALS(aliceReports, 0);
     });
 
     IT("places a speaker at their avatar on a client, not at an entity they only own, and follows a respawn", {
-        using namespace Framework::Networking::Replication;
         Framework::Networking::NetworkClient clientPeer("127.0.0.1");
-        ReplicationManager *client = clientPeer.GetReplicationManager();
+        Framework::Networking::Replication::ReplicationManager *client = clientPeer.GetReplicationManager();
         client->Init(clientPeer.GetPeer(), false);
         flecs::world &world = client->Flecs();
 
         // The client's copies as replication spawns them: the avatar carries Avatar, the NPC she
         // owns only Ownership.
         const flecs::entity avatar = world.entity();
-        avatar.set<ServerId>({9001}).set<Ownership>({alice}).set<Avatar>({alice}).set<Transform>({aliceAt});
+        avatar.set<Framework::Networking::Replication::ServerId>({9001}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Avatar>({alice}).set<Framework::Networking::Replication::Transform>({aliceAt});
         const flecs::entity npc = world.entity();
-        npc.set<ServerId>({9002}).set<Ownership>({alice}).set<Transform>({farAway});
+        npc.set<Framework::Networking::Replication::ServerId>({9002}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Transform>({farAway});
 
         const auto clientAvatars = [&] {
             std::vector<Reported> out;
-            ClientEntities(*client).ForEachAvatar([&out](MafiaNet::PeerGuid guid, flecs::entity entity) {
-                out.push_back({guid, entity.try_get<Transform>()->position});
+            Framework::Networking::Replication::ClientEntities(*client).ForEachAvatar([&out](MafiaNet::PeerGuid guid, flecs::entity entity) {
+                out.push_back({guid, entity.try_get<Framework::Networking::Replication::Transform>()->position});
             });
             return out;
         };
@@ -233,8 +227,8 @@ MODULE(voice_positions, {
 
         // A respawn: the server moved Avatar to another body, and the old one lost it.
         const flecs::entity replacement = world.entity();
-        replacement.set<ServerId>({9003}).set<Ownership>({alice}).set<Avatar>({alice}).set<Transform>({bobAt});
-        avatar.remove<Avatar>();
+        replacement.set<Framework::Networking::Replication::ServerId>({9003}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Avatar>({alice}).set<Framework::Networking::Replication::Transform>({bobAt});
+        avatar.remove<Framework::Networking::Replication::Avatar>();
         const std::vector<Reported> afterRespawn = clientAvatars();
         const bool atReplacement                 = afterRespawn.size() == 1 && afterRespawn[0].position == bobAt;
 
@@ -253,7 +247,7 @@ MODULE(voice_positions, {
         return data;
     };
     // What RakVoice hands the relay on the network thread.
-    const auto relay = [&relayFrame](VoiceServer &voice, MafiaNet::PeerGuid origin, MafiaNet::PeerGuid sender) {
+    const auto relay = [&relayFrame](Framework::Voice::VoiceServer &voice, MafiaNet::PeerGuid origin, MafiaNet::PeerGuid sender) {
         std::vector<unsigned char> data = relayFrame(origin);
         MafiaNet::Packet packet {};
         packet.data   = data.data();
@@ -261,23 +255,23 @@ MODULE(voice_positions, {
         packet.guid   = MafiaNet::ToGuid(sender);
         voice.OnVoiceFrame(&packet);
     };
-    const auto relayedTo = [](const VoiceServer &voice, MafiaNet::PeerGuid talker, MafiaNet::PeerGuid listener) {
+    const auto relayedTo = [](const Framework::Voice::VoiceServer &voice, MafiaNet::PeerGuid talker, MafiaNet::PeerGuid listener) {
         const std::vector<MafiaNet::RakNetGUID> recipients = voice.GetRelayRecipients(static_cast<uint64_t>(talker));
         return std::any_of(recipients.begin(), recipients.end(), [listener](const MafiaNet::RakNetGUID &guid) {
             return MafiaNet::ToPeerGuid(guid) == listener;
         });
     };
-    const auto placeBoth = [&](Spawned &aliceAvatar, Spawned &bobAvatar) {
+    const auto placeBoth = [&](VoicePositionsTest::Spawned &aliceAvatar, VoicePositionsTest::Spawned &bobAvatar) {
         serverManager->SetViewer(alice, aliceAvatar.id);
         serverManager->SetViewer(bob, bobAvatar.id);
     };
 
     IT("relays a talker from the tick after their first frame, and reports them talking", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         placeBoth(aliceAvatar, bobAvatar);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         voice.SyncAvatars(*serverManager);
         voice.Update();
 
@@ -303,11 +297,11 @@ MODULE(voice_positions, {
     });
 
     IT("drops a listener from the relay table the tick their world or avatar changes", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         placeBoth(aliceAvatar, bobAvatar);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         voice.SyncAvatars(*serverManager);
         relay(voice, alice, alice);
         voice.Update();
@@ -336,11 +330,11 @@ MODULE(voice_positions, {
     });
 
     IT("drops a listener who walks out of range once the refresh interval has passed", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         placeBoth(aliceAvatar, bobAvatar);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         voice.SyncAvatars(*serverManager);
         relay(voice, alice, alice);
         voice.Update();
@@ -361,11 +355,11 @@ MODULE(voice_positions, {
     });
 
     IT("takes preferences and tier requests from another thread while the tick runs", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         placeBoth(aliceAvatar, bobAvatar);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         std::atomic<bool> stop {false};
         // What a thread handling packets does with the two voice RPCs and a connection closing.
         std::thread packets([&] {
@@ -429,11 +423,11 @@ MODULE(voice_positions, {
     });
 
     IT("forgets a frame still waiting for the tick when its talker disconnects", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         placeBoth(aliceAvatar, bobAvatar);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         voice.SyncAvatars(*serverManager);
         relay(voice, alice, alice);
         voice.OnPlayerDisconnect(static_cast<uint64_t>(alice));
@@ -452,11 +446,11 @@ MODULE(voice_positions, {
     });
 
     IT("ignores a frame whose origin is not its sender", {
-        Spawned aliceAvatar(server, alice, aliceAt);
-        Spawned bobAvatar(server, bob, bobAt);
+        VoicePositionsTest::Spawned aliceAvatar(server, alice, aliceAt);
+        VoicePositionsTest::Spawned bobAvatar(server, bob, bobAt);
         placeBoth(aliceAvatar, bobAvatar);
 
-        VoiceServer voice;
+        Framework::Voice::VoiceServer voice;
         voice.SyncAvatars(*serverManager);
         relay(voice, alice, bob);
         voice.Update();

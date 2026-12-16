@@ -129,9 +129,6 @@ namespace RunUntilTest {
 } // namespace RunUntilTest
 
 MODULE(run_until, {
-    using namespace Framework::Scripting;
-    using RunUntilTest::Clock;
-
     IT("finishes a chain of socket round trips before the next tick", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("sockets", RunUntilTest::kRoundTrips);
@@ -297,7 +294,7 @@ MODULE(run_until, {
         TestManagerHelper::EvalIntIn(rig.engine, "sockets", "trips(100000); 0");
         rig.engine.Tick();
         const int before = TestManagerHelper::RecordedValue("trips");
-        rig.engine.RunUntil(Clock::now() + std::chrono::milliseconds(100));
+        rig.engine.RunUntil(RunUntilTest::Clock::now() + std::chrono::milliseconds(100));
         // Polled every millisecond, a round trip took about 3 ms on Windows: 32 in this window.
         EQUALS(TestManagerHelper::RecordedValue("trips") - before >= 100, true);
     });
@@ -322,7 +319,7 @@ MODULE(run_until, {
         const auto clocks = [&] {
             std::vector<uint64_t> out;
             for (size_t i = 1; i < names.size(); ++i) {
-                NodeRuntime *runtime = rig.engine.GetResourceRuntime(names[i]);
+                Framework::Scripting::NodeRuntime *runtime = rig.engine.GetResourceRuntime(names[i]);
                 v8::Isolate *isolate = runtime->GetIsolate();
                 v8::Locker locker(isolate);
                 v8::Isolate::Scope isolateScope(isolate);
@@ -337,7 +334,7 @@ MODULE(run_until, {
         rig.engine.Tick();
         const int tripsBefore = TestManagerHelper::RecordedValue("trips");
         const auto before     = clocks();
-        rig.engine.RunUntil(Clock::now() + std::chrono::milliseconds(300));
+        rig.engine.RunUntil(RunUntilTest::Clock::now() + std::chrono::milliseconds(300));
         const auto after = clocks();
         EQUALS(TestManagerHelper::RecordedValue("trips") - tripsBefore >= 100, true);
 
@@ -381,7 +378,7 @@ MODULE(run_until, {
         rig.engine.Tick();
 
         TestManagerHelper::EvalIntIn(rig.engine, "waiter", "arm(); 0");
-        rig.engine.RunUntil(Clock::now() + std::chrono::milliseconds(300));
+        rig.engine.RunUntil(RunUntilTest::Clock::now() + std::chrono::milliseconds(300));
         // The platform turns a delayed task into an unreferenced timer on the resource's loop, which never ran while
         // nothing else kept the loop alive.
         EQUALS(TestManagerHelper::RecordedValue("woke"), 1);
@@ -403,7 +400,7 @@ MODULE(run_until, {
         }
 
         // Past the framework's entries: no callback scope closes behind it, so only the tick can drain the queues.
-        NodeRuntime *runtime = rig.engine.GetResourceRuntime("raw");
+        Framework::Scripting::NodeRuntime *runtime = rig.engine.GetResourceRuntime("raw");
         NEQUALS(runtime, nullptr);
         {
             v8::Isolate *isolate = runtime->GetIsolate();
@@ -430,14 +427,14 @@ MODULE(run_until, {
         // How many 10 ms waits this machine fits in 500 ms: a loaded runner's timer slack (macOS coalesces timers)
         // can leave well under the 50 due, for the loop and for anything else that sleeps.
         int wakes             = 0;
-        const auto measureEnd = Clock::now() + std::chrono::milliseconds(500);
-        while (Clock::now() < measureEnd) {
+        const auto measureEnd = RunUntilTest::Clock::now() + std::chrono::milliseconds(500);
+        while (RunUntilTest::Clock::now() < measureEnd) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             ++wakes;
         }
 
         const int before = TestManagerHelper::RecordedValue("fired");
-        rig.engine.RunUntil(Clock::now() + std::chrono::milliseconds(500));
+        rig.engine.RunUntil(RunUntilTest::Clock::now() + std::chrono::milliseconds(500));
         const int fired = TestManagerHelper::RecordedValue("fired") - before;
         fprintf(stderr, "run_until: the interval fired %d times in 500 ms, where the machine woke from 10 ms sleeps %d times\n", fired, wakes);
         // No tick runs in the window: a wait that slept past the timers would run none at all, and one that woke only
@@ -453,9 +450,9 @@ MODULE(run_until, {
         rig.engine.Tick();
 
         const int before    = TestManagerHelper::RecordedValue("spins");
-        const auto deadline = Clock::now() + std::chrono::milliseconds(20);
+        const auto deadline = RunUntilTest::Clock::now() + std::chrono::milliseconds(20);
         rig.engine.RunUntil(deadline);
-        const auto returned = Clock::now();
+        const auto returned = RunUntilTest::Clock::now();
         EQUALS(returned >= deadline, true);
         EQUALS(returned - deadline < std::chrono::milliseconds(20), true);
         // One immediate a millisecond, which a wait of any length between them comes to, would be 19 at most.
@@ -470,9 +467,9 @@ MODULE(run_until, {
 
         TestManagerHelper::EvalIntIn(rig.engine, "thrower", "arm(); 0");
         rig.engine.Tick();
-        const auto deadline = Clock::now() + std::chrono::milliseconds(500);
+        const auto deadline = RunUntilTest::Clock::now() + std::chrono::milliseconds(500);
         rig.engine.RunUntil(deadline);
-        EQUALS(Clock::now() < deadline - std::chrono::milliseconds(100), true);
+        EQUALS(RunUntilTest::Clock::now() < deadline - std::chrono::milliseconds(100), true);
         const auto errors = rig.engine.DrainPendingErrors();
         EQUALS(errors.size(), 1u);
         STREQUALS(errors[0].resourceName.c_str(), "thrower");

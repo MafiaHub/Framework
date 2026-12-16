@@ -19,7 +19,6 @@
 #include <cctype>
 #include <filesystem>
 
-using namespace Framework::Scripting::V8EngineCallbacks;
 
 namespace Framework::Scripting {
 
@@ -245,7 +244,7 @@ namespace Framework::Scripting {
         }
 
         // Install promise rejection callback
-        _isolate->SetPromiseRejectCallback(PromiseRejectCallback);
+        _isolate->SetPromiseRejectCallback(V8EngineCallbacks::PromiseRejectCallback);
 
         v8::Locker locker(_isolate);
         v8::Isolate::Scope isolateScope(_isolate);
@@ -254,7 +253,7 @@ namespace Framework::Scripting {
         // Before the hook, which reads them for every promise.
         _promiseOwnerKey.Set(_isolate, v8::Private::ForApi(_isolate, v8::String::NewFromUtf8Literal(_isolate, "Framework.promiseOwner")));
         _promiseGenerationKey.Set(_isolate, v8::Private::ForApi(_isolate, v8::String::NewFromUtf8Literal(_isolate, "Framework.promiseGeneration")));
-        _isolate->SetPromiseHook(PromiseHook);
+        _isolate->SetPromiseHook(V8EngineCallbacks::PromiseHook);
 
         // Create context
         v8::Local<v8::Context> context = v8::Context::New(_isolate);
@@ -294,7 +293,7 @@ namespace Framework::Scripting {
         InstallRequireFunction();
 
         // Install queueMicrotask
-        v8::Local<v8::FunctionTemplate> queueMicrotaskTmpl = v8::FunctionTemplate::New(_isolate, QueueMicrotaskCallback);
+        v8::Local<v8::FunctionTemplate> queueMicrotaskTmpl = v8::FunctionTemplate::New(_isolate, V8EngineCallbacks::QueueMicrotaskCallback);
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "queueMicrotask"), queueMicrotaskTmpl->GetFunction(context).ToLocalChecked()).Check();
     }
 
@@ -311,15 +310,15 @@ namespace Framework::Scripting {
         v8::Local<v8::External> engineExternal = v8::External::New(_isolate, this);
 
         // setTimeout
-        v8::Local<v8::FunctionTemplate> setTimeoutTmpl = v8::FunctionTemplate::New(_isolate, SetTimerCallback, setTimeoutExternal);
+        v8::Local<v8::FunctionTemplate> setTimeoutTmpl = v8::FunctionTemplate::New(_isolate, V8EngineCallbacks::SetTimerCallback, setTimeoutExternal);
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "setTimeout"), setTimeoutTmpl->GetFunction(context).ToLocalChecked()).Check();
 
         // setInterval
-        v8::Local<v8::FunctionTemplate> setIntervalTmpl = v8::FunctionTemplate::New(_isolate, SetTimerCallback, setIntervalExternal);
+        v8::Local<v8::FunctionTemplate> setIntervalTmpl = v8::FunctionTemplate::New(_isolate, V8EngineCallbacks::SetTimerCallback, setIntervalExternal);
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "setInterval"), setIntervalTmpl->GetFunction(context).ToLocalChecked()).Check();
 
         // clearTimeout / clearInterval (same implementation)
-        v8::Local<v8::FunctionTemplate> clearTimerTmpl = v8::FunctionTemplate::New(_isolate, ClearTimerCallback, engineExternal);
+        v8::Local<v8::FunctionTemplate> clearTimerTmpl = v8::FunctionTemplate::New(_isolate, V8EngineCallbacks::ClearTimerCallback, engineExternal);
         v8::Local<v8::Function> clearTimerFn           = clearTimerTmpl->GetFunction(context).ToLocalChecked();
 
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "clearTimeout"), clearTimerFn).Check();
@@ -333,7 +332,7 @@ namespace Framework::Scripting {
         // Default require uses cwd as the reference directory
         const std::string cwd                       = std::filesystem::current_path().string();
         v8::Local<v8::String> requireDir            = v8::String::NewFromUtf8(_isolate, cwd.c_str(), v8::NewStringType::kNormal, static_cast<int>(cwd.size())).ToLocalChecked();
-        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, RequireCallback, requireDir);
+        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, V8EngineCallbacks::RequireCallback, requireDir);
         global->Set(context, v8::String::NewFromUtf8Literal(_isolate, "require"), requireTmpl->GetFunction(context).ToLocalChecked()).Check();
     }
 
@@ -574,7 +573,7 @@ namespace Framework::Scripting {
 
         // Read the file
         std::string source;
-        if (!ReadFileContents(resolvedPath, source)) {
+        if (!V8EngineCallbacks::ReadFileContents(resolvedPath, source)) {
             std::string msg = "Cannot read module '" + resolvedPath + "'";
             _isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8(_isolate, msg.c_str()).ToLocalChecked()));
             return v8::MaybeLocal<v8::Value>();
@@ -597,7 +596,7 @@ namespace Framework::Scripting {
         // A require function bound to this module's directory. The directory is the function's
         // own data, so the function stays valid however long script keeps it.
         v8::Local<v8::String> requireDir            = v8::String::NewFromUtf8(_isolate, moduleDir.c_str(), v8::NewStringType::kNormal, static_cast<int>(moduleDir.size())).ToLocalChecked();
-        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, RequireCallback, requireDir);
+        v8::Local<v8::FunctionTemplate> requireTmpl = v8::FunctionTemplate::New(_isolate, V8EngineCallbacks::RequireCallback, requireDir);
         v8::Local<v8::Function> requireFn           = requireTmpl->GetFunction(context).ToLocalChecked();
 
         // Wrap source in CommonJS function

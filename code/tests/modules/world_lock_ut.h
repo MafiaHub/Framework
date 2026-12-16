@@ -15,20 +15,17 @@
 #include <thread>
 
 MODULE(world_lock, {
-    using Framework::Utils::WorldLock;
-    using namespace std::chrono_literals;
-
     // Spins until `flag`, for at most a few seconds.
     const auto waitFor = [](const std::atomic<bool> &flag) {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!flag && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(100us);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
         return flag.load();
     };
 
     IT("gives the tick the world at once while scripts are idle, without asking them to yield", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         int asked = 0;
         lock.SetContendedHook([&] {
             ++asked;
@@ -40,15 +37,15 @@ MODULE(world_lock, {
     });
 
     IT("does not make a script yield when no tick is waiting", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         EQUALS(lock.LockForScript(), true);
         EQUALS(lock.YieldToTick(), false);
-        EQUALS(lock.Checkpoint() == WorldLock::Handoff::None, true);
+        EQUALS(lock.Checkpoint() == Framework::Utils::WorldLock::Handoff::None, true);
         lock.UnlockFromScript();
     });
 
     IT("hands the world to a waiting tick at the script's next yield, and back when the tick is done", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         std::atomic<bool> asked {false}, scriptInTask {false}, tickDone {false}, stop {false};
         std::atomic<int> yields {0};
         // What the two sides share: only ever touched by the side that holds the world.
@@ -80,7 +77,7 @@ MODULE(world_lock, {
         lock.UnlockFromTick();
 
         while (yields.load() == 0) {
-            std::this_thread::sleep_for(100us);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
         stop = true;
         script.join();
@@ -90,7 +87,7 @@ MODULE(world_lock, {
     });
 
     IT("never lets both sides into the world at once", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         std::atomic<bool> stop {false};
         std::atomic<int> inside {0};
         std::atomic<bool> overlapped {false};
@@ -122,7 +119,7 @@ MODULE(world_lock, {
             touch(tickWork);
             lock.UnlockFromTick();
             // A tick is followed by a wait for the next one; ticks back to back would keep scripts out, by design.
-            std::this_thread::sleep_for(20us);
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
         }
         stop = true;
         script.join();
@@ -132,7 +129,7 @@ MODULE(world_lock, {
     });
 
     IT("lets a waiting tick go before a script that comes back for the world", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         std::atomic<bool> scriptHolds {false}, release {false}, scriptBack {false};
         std::atomic<bool> tickRan {false};
         bool tickRanBeforeScriptCameBack = false;
@@ -141,7 +138,7 @@ MODULE(world_lock, {
             lock.LockForScript();
             scriptHolds = true;
             while (!release) {
-                std::this_thread::sleep_for(100us);
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
             // Between two tasks: the tick that has been waiting goes first.
             lock.Checkpoint();
@@ -156,7 +153,7 @@ MODULE(world_lock, {
             lock.UnlockFromTick();
         });
         while (!lock.TickWaiting()) {
-            std::this_thread::sleep_for(100us);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
         release = true;
         tick.join();
@@ -165,7 +162,7 @@ MODULE(world_lock, {
     });
 
     IT("puts a script that is mid-task out of the world before the tick enters scripts itself", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         std::atomic<bool> scriptInTask {false}, taskFinished {false}, stop {false};
         std::atomic<bool> scriptReentered {false};
 
@@ -188,16 +185,16 @@ MODULE(world_lock, {
 
         lock.LockForTick();
         std::thread finisher([&] {
-            std::this_thread::sleep_for(20ms);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
             stop = true;
         });
         // Returns only once the script has left its task: nothing of it is on a stack mid-call.
         lock.EvictScript();
         EQUALS(taskFinished.load(), true);
-        std::this_thread::sleep_for(20ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         EQUALS(scriptReentered.load(), false);
         lock.ReadmitScript();
-        std::this_thread::sleep_for(20ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         // Readmitted, but the tick still holds the world.
         EQUALS(scriptReentered.load(), false);
         lock.UnlockFromTick();
@@ -207,7 +204,7 @@ MODULE(world_lock, {
     });
 
     IT("evicts at once a script that is not in a task", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         lock.LockForTick();
         lock.EvictScript();
         lock.EvictScript();
@@ -219,7 +216,7 @@ MODULE(world_lock, {
     });
 
     IT("turns a script away once closed, also one already waiting", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         lock.LockForTick();
         std::atomic<bool> returned {false};
         bool got = true;
@@ -227,7 +224,7 @@ MODULE(world_lock, {
             got      = lock.LockForScript();
             returned = true;
         });
-        std::this_thread::sleep_for(20ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         EQUALS(returned.load(), false);
         lock.Close();
         EQUALS(waitFor(returned), true);
@@ -238,7 +235,7 @@ MODULE(world_lock, {
     });
 
     IT("keeps asking a script for a safe point for as long as the tick waits", {
-        WorldLock lock;
+        Framework::Utils::WorldLock lock;
         std::atomic<int> asked {0};
         std::atomic<bool> scriptInTask {false};
         lock.SetContendedHook([&] {
@@ -249,7 +246,7 @@ MODULE(world_lock, {
             scriptInTask = true;
             // Cannot stop when first asked: something of its own is in the way for a while.
             while (asked.load() < 5) {
-                std::this_thread::sleep_for(100us);
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
             lock.YieldToTick();
             lock.UnlockFromScript();
@@ -267,7 +264,7 @@ MODULE(world_lock, {
         int intrusions = 0;
         int rounds     = 0;
         for (int round = 0; round < 300; ++round) {
-            WorldLock lock;
+            Framework::Utils::WorldLock lock;
             std::atomic<bool> scriptInTask {false}, stop {false};
             // Raised by the tick for as long as it is in the middle of its work, the eviction included.
             std::atomic<bool> tickBusy {false};
@@ -301,7 +298,7 @@ MODULE(world_lock, {
                 std::this_thread::yield();
             }
             std::thread finisher([&] {
-                std::this_thread::sleep_for(200us);
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
                 stop = true;
             });
             lock.EvictScript();

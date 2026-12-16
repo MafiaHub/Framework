@@ -53,12 +53,10 @@ class NametagRig {
 
 MODULE(nametag, {
     using Rig = NametagRig;
-    using Framework::Networking::Replication::NametagComponent;
-    using Framework::Networking::Replication::NametagState;
 
     IT("starts with everything shown, untinted and with the game's own label", {
         Rig rig;
-        EQUALS(int64_t(rig.State().components), int64_t(NametagState::kAllComponents));
+        EQUALS(int64_t(rig.State().components), int64_t(Framework::Networking::Replication::NametagState::kAllComponents));
         EQUALS(rig.Handle().IsNametagVisible(), true);
         EQUALS(rig.Handle().IsNametagHealthVisible(), true);
         EQUALS(int64_t(rig.Handle().GetNametagColor()), int64_t(0xFFFFFFFF));
@@ -68,11 +66,11 @@ MODULE(nametag, {
     IT("hides a player's name", {
         Rig rig;
         rig.Handle().SetNametagVisible(false);
-        EQUALS(rig.State().Has(NametagComponent::Name), false);
-        EQUALS(rig.State().Has(NametagComponent::Health), true);
+        EQUALS(rig.State().Has(Framework::Networking::Replication::NametagComponent::Name), false);
+        EQUALS(rig.State().Has(Framework::Networking::Replication::NametagComponent::Health), true);
         EQUALS(rig.Handle().IsNametagVisible(), false);
         rig.Handle().SetNametagVisible(true);
-        EQUALS(rig.State().Has(NametagComponent::Name), true);
+        EQUALS(rig.State().Has(Framework::Networking::Replication::NametagComponent::Name), true);
     });
 
     IT("keeps both of two setters called back to back", {
@@ -80,8 +78,8 @@ MODULE(nametag, {
         auto player = rig.Handle();
         player.SetNametagVisible(false);
         player.SetNametagHealthVisible(false);
-        EQUALS(rig.State().Has(NametagComponent::Name), false);
-        EQUALS(rig.State().Has(NametagComponent::Health), false);
+        EQUALS(rig.State().Has(Framework::Networking::Replication::NametagComponent::Name), false);
+        EQUALS(rig.State().Has(Framework::Networking::Replication::NametagComponent::Health), false);
     });
 
     IT("keeps the text when the colour is set right after it", {
@@ -97,7 +95,7 @@ MODULE(nametag, {
     IT("cuts the text to kMaxTextBytes without splitting a character", {
         Rig rig;
         // The two-byte "\xC3\xAD" straddles the cap, so the cut backs off to before it.
-        std::string text(NametagState::kMaxTextBytes - 1, 'a');
+        std::string text(Framework::Networking::Replication::NametagState::kMaxTextBytes - 1, 'a');
         rig.Handle().SetNametagText(text + "\xC3\xAD" + "tail");
         STREQUALS(rig.State().text.c_str(), text.c_str());
     });
@@ -107,7 +105,7 @@ MODULE(nametag, {
         auto player = rig.Handle(rig.bare);
         player.SetNametagVisible(false);
         player.SetNametagText("ignored");
-        EQUALS(rig.server.Entity(rig.bare).has<NametagState>(), false);
+        EQUALS(rig.server.Entity(rig.bare).has<Framework::Networking::Replication::NametagState>(), false);
         EQUALS(player.IsNametagVisible(), false);
         STREQUALS(player.GetNametagText().c_str(), "");
     });

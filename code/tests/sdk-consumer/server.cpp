@@ -22,9 +22,6 @@
 #include <memory>
 
 namespace {
-    using Framework::Networking::Sender;
-    using Framework::Networking::Replication::World;
-
     struct SmokePayload {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("SdkConsumer::Smoke");
         int value = 0;
@@ -62,7 +59,7 @@ namespace {
 
             auto *net = GetNetworkingEngine()->GetNetworkServer();
             net->GetReplicationManager()->GetWorld().RegisterState(std::make_unique<SmokeLedger>());
-            net->RegisterRPC<SmokePayload>([](const SmokePayload &payload, Sender sender, World &world) {
+            net->RegisterRPC<SmokePayload>([](const SmokePayload &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
                 auto [avatar, ledger] = world.Write<SmokeAvatar, SmokeLedger>(sender.Avatar());
                 if (!avatar || !ledger) {
                     return;
@@ -77,7 +74,7 @@ namespace {
             });
         }
 
-        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, World &world) override {
+        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, Framework::Networking::Replication::World &world) override {
             auto *replication = GetNetworkingEngine()->GetNetworkServer()->GetReplicationManager();
             if (auto avatar = world.Create<SmokeAvatar>()) {
                 replication->SetOwner(avatar.Entity(), data.guid);
@@ -85,7 +82,7 @@ namespace {
             }
         }
 
-        void OnPlayerDisconnect(MafiaNet::PeerGuid guid, World &world) override {
+        void OnPlayerDisconnect(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &world) override {
             const uint64_t avatarId = GetNetworkingEngine()->GetNetworkServer()->GetReplicationManager()->GetViewerId(guid);
             if (const auto avatar = world.Read<SmokeAvatar>(avatarId)) {
                 Framework::Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Avatar {} left having smoked {}", avatar.Id(), avatar.Get<Smoked>()->count);

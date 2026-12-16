@@ -23,8 +23,6 @@
 // both sides put their own events into. Getting either half wrong is silent -- the export still
 // writes, it just documents the wrong surface.
 MODULE(scripting_catalog, {
-    using Framework::Scripting::MergeScriptingCatalog;
-
     const auto hasProperty = [](const v8pp::metadata::registry &registry, const std::string &symbolName, const std::string &propertyName) {
         for (const auto &symbol : registry.symbols()) {
             if (symbol.name != symbolName) {
@@ -62,7 +60,7 @@ MODULE(scripting_catalog, {
         source.data_type("FrameworkOnly").add_property("a", "string", "");
 
         v8pp::metadata::registry destination;
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         EQUALS(hasProperty(destination, "FrameworkOnly", "a"), true);
     });
 
@@ -73,7 +71,7 @@ MODULE(scripting_catalog, {
         v8pp::metadata::registry destination;
         destination.data_type("EventMap").add_property("playerConnect", "[player: Player]", "");
 
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
 
         // The whole point: a mod documents what it raises, and inherits what the framework raises.
         EQUALS(hasProperty(destination, "EventMap", "playerConnect"), true);
@@ -89,7 +87,7 @@ MODULE(scripting_catalog, {
         v8pp::metadata::registry destination;
         destination.data_type("EventMap").add_property("resourceStart", "[projectShape: number]", "");
 
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         // A project that has deliberately narrowed an event keeps its own tuple.
         STREQUALS(propertyType(destination, "EventMap", "resourceStart").c_str(), "[projectShape: number]");
     });
@@ -101,7 +99,7 @@ MODULE(scripting_catalog, {
         v8pp::metadata::registry destination;
         destination.constructor("Player").add_property("projectOnly", "string", "");
 
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         // Both sides declare Player with different members; blending them is not expressible in
         // TypeScript, so the project's specialised one is taken whole.
         EQUALS(hasProperty(destination, "Player", "projectOnly"), true);
@@ -117,7 +115,7 @@ MODULE(scripting_catalog, {
 
         // Adding a data type over a constructor of the same name throws inside the registry, so the
         // merge has to check both kinds rather than only the source's.
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         EQUALS(hasProperty(destination, "Player", "frameworkOnly"), false);
     });
 
@@ -126,7 +124,7 @@ MODULE(scripting_catalog, {
         source.constructor("Entity").add_property("id", "number", "");
 
         v8pp::metadata::registry destination;
-        MergeScriptingCatalog(destination, source, {"Entity"});
+        Framework::Scripting::MergeScriptingCatalog(destination, source, {"Entity"});
         EQUALS(countSymbols(destination, "Entity") == 0, true);
     });
 
@@ -145,12 +143,12 @@ MODULE(scripting_catalog, {
         v8pp::metadata::registry source;
         v8pp::metadata::registry once;
         build(source, once);
-        MergeScriptingCatalog(once, source);
+        Framework::Scripting::MergeScriptingCatalog(once, source);
 
         v8pp::metadata::registry twice;
         build(source, twice);
-        MergeScriptingCatalog(twice, source);
-        MergeScriptingCatalog(twice, source);
+        Framework::Scripting::MergeScriptingCatalog(twice, source);
+        Framework::Scripting::MergeScriptingCatalog(twice, source);
 
         EQUALS(twice.symbols().size() == once.symbols().size(), true);
         EQUALS(countSymbols(twice, "BasePlayer") == 1, true);
@@ -172,7 +170,7 @@ MODULE(scripting_catalog, {
         destination.constructor("Player", "project player").add_property("nickname", "string", "");
         destination.constructor("BasePlayer", "project base player").add_property("projectOnly", "string", "");
 
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         EQUALS(hasProperty(destination, "BasePlayer", "projectOnly"), true);
         EQUALS(hasProperty(destination, "BasePlayer_", "id"), true);
     });
@@ -183,7 +181,7 @@ MODULE(scripting_catalog, {
 
         v8pp::metadata::registry project;
         project.data_type("EventMap");
-        MergeScriptingCatalog(project, framework);
+        Framework::Scripting::MergeScriptingCatalog(project, framework);
 
         // A mod inherits these rather than restating them; that is what makes the framework's own
         // documentation self-sufficient.
@@ -225,12 +223,12 @@ MODULE(scripting_catalog, {
         v8pp::metadata::registry destination;
         destination.global_object("Chat", "project chat").record(v8pp::metadata::function_of<v8::FunctionCallback>("setDefaultRelay", v8pp::metadata::docs("void", {}, "project version")));
 
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         EQUALS(functionOf(destination, "Chat", "sendToPlayer") != nullptr, true);
         // The project's own member of the same name wins.
         STREQUALS(functionOf(destination, "Chat", "setDefaultRelay")->description.c_str(), "project version");
 
-        MergeScriptingCatalog(destination, source);
+        Framework::Scripting::MergeScriptingCatalog(destination, source);
         EQUALS(countSymbols(destination, "Chat") == 1, true);
         EQUALS(std::count_if(destination.symbols().front().functions.begin(), destination.symbols().front().functions.end(), [](const v8pp::metadata::function &function) {
             return function.name == "sendToPlayer";
@@ -271,8 +269,8 @@ MODULE(scripting_catalog, {
 
         v8pp::metadata::registry project;
         project.function_(v8pp::metadata::function_of<v8::FunctionCallback>("setTimeout", v8pp::metadata::docs("void", {}, "project version")));
-        MergeScriptingCatalog(project, framework);
-        MergeScriptingCatalog(project, framework);
+        Framework::Scripting::MergeScriptingCatalog(project, framework);
+        Framework::Scripting::MergeScriptingCatalog(project, framework);
 
         EQUALS(project.functions().size() == framework.functions().size(), true);
         // The project's own declaration of a name wins, as it does for every other member.

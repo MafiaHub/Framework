@@ -46,16 +46,14 @@ namespace EngineTest {
 } // namespace EngineTest
 
 MODULE(engine, {
-    using namespace Framework::Scripting;
-
     IT("can allocate and deallocate a valid Node.js engine instance", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.processName = "test-server";
-        NodeEngine *pEngine = new NodeEngine(options);
+        Framework::Scripting::NodeEngine *pEngine = new Framework::Scripting::NodeEngine(options);
 
         const auto shutdownHandler = +[](int) {};
         const auto previousHandler = std::signal(SIGTERM, shutdownHandler);
-        EQUALS(pEngine->Init(), ScriptingError::SCRIPTING_NONE);
+        EQUALS(pEngine->Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         const bool shutdownHandlerPreserved = std::signal(SIGTERM, previousHandler) == shutdownHandler;
         EQUALS(shutdownHandlerPreserved, true);
         NEQUALS(pEngine->GetIsolate(), nullptr);
@@ -66,8 +64,8 @@ MODULE(engine, {
     });
 
     IT("returns context after initialization", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // V8 scopes must exit before Shutdown() is called
         {
@@ -86,17 +84,17 @@ MODULE(engine, {
     });
 
     IT("invokes SDK register callback during init", {
-        NodeEngine engine({});
+        Framework::Scripting::NodeEngine engine({});
         bool callbackInvoked = false;
-        Engine *callbackEngine = nullptr;
+        Framework::Scripting::Engine *callbackEngine = nullptr;
 
-        auto callback = [&callbackInvoked, &callbackEngine](Engine *eng) {
+        auto callback = [&callbackInvoked, &callbackEngine](Framework::Scripting::Engine *eng) {
             callbackInvoked = true;
             callbackEngine = eng;
         };
 
         engine.SetSDKRegisterCallback(callback);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // SDK callback is invoked during InitFrameworkSDK
         engine.InitFrameworkSDK();
@@ -108,8 +106,8 @@ MODULE(engine, {
     });
 
     IT("can execute basic JavaScript code", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         int resultValue = 0;
         // V8 scopes must exit before Shutdown() is called
@@ -135,8 +133,8 @@ MODULE(engine, {
     });
 
     IT("can execute JavaScript with variables and functions", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         int resultValue = 0;
         // V8 scopes must exit before Shutdown() is called
@@ -166,19 +164,19 @@ MODULE(engine, {
     });
 
     IT("shutdown is idempotent", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         engine.Shutdown();
         engine.Shutdown(); // Should not crash
     });
 
     IT("IsInitialized returns correct state", {
-        NodeEngine engine({});
+        Framework::Scripting::NodeEngine engine({});
 
         EQUALS(engine.IsInitialized(), false);
 
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         EQUALS(engine.IsInitialized(), true);
 
         engine.Shutdown();
@@ -186,15 +184,15 @@ MODULE(engine, {
     });
 
     IT("GetLastError is empty on success", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         STREQUALS(engine.GetLastError().c_str(), "");
         engine.Shutdown();
     });
 
     IT("runs what a script queued as Execute returns", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         EQUALS(engine.Execute("globalThis.order = ['script']; process.nextTick(() => order.push('tick')); Promise.resolve().then(() => order.push('micro')); order.push('end');", "<queue>"), true);
         // Nothing ticked: the script ran inside Node's callback scope, which drained the queues on its way out, the
@@ -205,10 +203,10 @@ MODULE(engine, {
     });
 
     IT("attributes a nextTick callback's throw to the runtime, not to the script that queued it", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         {
-            EngineScope scope(&engine);
+            Framework::Scripting::EngineScope scope(&engine);
             engine.InstallUncaughtExceptionHandler("");
         }
 
@@ -222,8 +220,8 @@ MODULE(engine, {
     });
 
     IT("runs what the host queued inside an EngineScope as the scope closes", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         EngineTest::Eval(engine, "globalThis.order = [];"
                                  "globalThis.a = () => { order.push('a'); process.nextTick(() => order.push('a-tick')); Promise.resolve().then(() => order.push('a-micro')); };"
@@ -231,7 +229,7 @@ MODULE(engine, {
 
         // Two calls inside one scope are one callback into the runtime: it drains once, as the scope closes.
         {
-            EngineScope scope(&engine);
+            Framework::Scripting::EngineScope scope(&engine);
             EngineTest::CallGlobal(scope, "a");
             EngineTest::CallGlobal(scope, "b");
         }
@@ -239,11 +237,11 @@ MODULE(engine, {
 
         // A scope per call: each drains as its scope closes, before the host makes the next call.
         {
-            EngineScope scope(&engine);
+            Framework::Scripting::EngineScope scope(&engine);
             EngineTest::CallGlobal(scope, "a");
         }
         {
-            EngineScope scope(&engine);
+            Framework::Scripting::EngineScope scope(&engine);
             EngineTest::CallGlobal(scope, "b");
         }
         STREQUALS(EngineTest::Eval(engine, "order.splice(0).join()").c_str(), "a,a-tick,a-micro,b");
@@ -252,8 +250,8 @@ MODULE(engine, {
     });
 
     IT("Tick processes event loop without crashing", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Tick should not crash
         engine.Tick();
@@ -264,12 +262,12 @@ MODULE(engine, {
     });
 
     IT("can create sandboxed engine for client", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-client";
-        NodeEngine engine(options);
+        Framework::Scripting::NodeEngine engine(options);
 
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         EQUALS(engine.IsSandboxed(), true);
         NEQUALS(engine.GetIsolate(), nullptr);
 
@@ -277,11 +275,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine blocks fs module", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Try to require fs - should throw
         bool threwError = false;
@@ -309,11 +307,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine blocks net module", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Try to require net - should throw
         bool threwError = false;
@@ -341,11 +339,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine blocks child_process module", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Try to require child_process - should throw
         bool threwError = false;
@@ -373,11 +371,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine allows safe modules like path", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // path module should work
         bool success = false;
@@ -405,11 +403,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine blocks process.exit", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // process.exit should throw
         bool threwError = false;
@@ -437,11 +435,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine hides process.env", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // process.env should be empty frozen object
         int envKeyCount = -1;
@@ -466,11 +464,11 @@ MODULE(engine, {
     });
 
     IT("sandboxed engine does not expose require internals", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
         options.processName = "test-sandbox";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         bool internalsHidden = false;
         {
@@ -494,11 +492,11 @@ MODULE(engine, {
     });
 
     IT("non-sandboxed engine allows fs module", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = false;
         options.processName = "test-server";
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // fs module should work
         bool success = false;
@@ -530,8 +528,8 @@ MODULE(engine, {
     // ========================================
 
     IT("Execute returns error with stack trace for TypeError", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Code that causes a TypeError - call undefined as function
         const char *code = "const x = undefined; x();";
@@ -551,8 +549,8 @@ MODULE(engine, {
     });
 
     IT("Execute returns error with stack trace for ReferenceError", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Code that causes a ReferenceError
         const char *code = "undefinedVariable.foo()";
@@ -572,8 +570,8 @@ MODULE(engine, {
     });
 
     IT("Execute returns error with correct line number for multi-line code", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Multi-line code with error on line 5 (1 empty + 3 const + 1 error)
         const char *code =
@@ -597,8 +595,8 @@ MODULE(engine, {
     });
 
     IT("Execute returns syntax error with location info", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Code with syntax error
         const char *code = "function( { broken syntax";
@@ -617,8 +615,8 @@ MODULE(engine, {
     });
 
     IT("Execute returns stack trace with nested function calls", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         // Code with nested function calls to test stack depth
         const char *code =

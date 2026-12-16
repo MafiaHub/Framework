@@ -137,7 +137,6 @@ class ConnectionAdmissionRig {
 
 MODULE(connection_admission, {
     using Rig = ConnectionAdmissionRig;
-    using Framework::Networking::DisconnectionReason;
 
     IT("binds the client to the address it was given, and not every interface", {
         Rig rig;
@@ -193,7 +192,7 @@ MODULE(connection_admission, {
         rig.server->RejectSession(rig.seen.requestGuids[0], "You are not on this server's whitelist.");
 
         EQUALS(rig.PumpUntil([&] { return rig.seen.clientDisconnected; }), true);
-        EQUALS(rig.seen.reason == DisconnectionReason::CONNECTION_REFUSED, true);
+        EQUALS(rig.seen.reason == Framework::Networking::DisconnectionReason::CONNECTION_REFUSED, true);
         STREQUALS(rig.seen.customReason.c_str(), "You are not on this server's whitelist.");
         EQUALS(rig.seen.clientConnected, false);
         EQUALS(rig.server->GetPlayerCount(), 0u);
@@ -253,8 +252,8 @@ MODULE(connection_admission, {
         auto second = std::make_unique<Framework::Networking::NetworkClient>("127.0.0.1");
         second->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
         bool refused = false;
-        DisconnectionReason reason = DisconnectionReason::UNKNOWN;
-        second->SetOnPlayerDisconnectedCallback([&](MafiaNet::Packet *, DisconnectionReason why, const std::string &) {
+        Framework::Networking::DisconnectionReason reason = Framework::Networking::DisconnectionReason::UNKNOWN;
+        second->SetOnPlayerDisconnectedCallback([&](MafiaNet::Packet *, Framework::Networking::DisconnectionReason why, const std::string &) {
             refused = true;
             reason  = why;
         });
@@ -264,7 +263,7 @@ MODULE(connection_admission, {
             return refused;
         }),
             true);
-        EQUALS(reason == DisconnectionReason::NO_FREE_SLOT, true);
+        EQUALS(reason == Framework::Networking::DisconnectionReason::NO_FREE_SLOT, true);
         EQUALS(rig.seen.requests.size(), 1u);
         second.reset();
     });

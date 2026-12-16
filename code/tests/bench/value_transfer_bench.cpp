@@ -25,7 +25,6 @@
 
 namespace {
     using Clock = std::chrono::steady_clock;
-    using namespace Framework::Scripting;
 
     struct Payload {
         const char *name;
@@ -43,13 +42,13 @@ namespace {
     };
 
     struct Runtimes {
-        NodeEngine engine;
-        std::unique_ptr<NodeRuntime> source;
-        std::unique_ptr<NodeRuntime> target;
+        Framework::Scripting::NodeEngine engine;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> source;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> target;
 
         Runtimes() {
             engine.Init();
-            Builtins::RegisterTransferTypes();
+            Framework::Scripting::Builtins::RegisterTransferTypes();
             std::string error;
             source = engine.CreateRuntime(error);
             target = engine.CreateRuntime(error);
@@ -76,7 +75,7 @@ namespace {
 
         for (int i = 0; i < payload.iterations; ++i) {
             const auto start = Clock::now();
-            auto copied      = ValueTransfer::Copy(from, fromContext, value);
+            auto copied      = Framework::Scripting::ValueTransfer::Copy(from, fromContext, value);
             const auto mid   = Clock::now();
             {
                 v8::Locker toLocker(to);
@@ -84,7 +83,7 @@ namespace {
                 v8::HandleScope toHandles(to);
                 v8::Local<v8::Context> toContext = runtimes.target->GetContext();
                 v8::Context::Scope toContextScope(toContext);
-                (void)ValueTransfer::Rebuild(to, toContext, copied.GetValue());
+                (void)Framework::Scripting::ValueTransfer::Rebuild(to, toContext, copied.GetValue());
             }
             const auto end = Clock::now();
             copyMs += std::chrono::duration<double, std::milli>(mid - start).count();

@@ -79,17 +79,15 @@ class TestResourceHelper {
 };
 
 MODULE(resource, {
-    using namespace Framework::Scripting;
-
     // ==================== ResourceState Helpers ====================
 
     IT("converts ResourceState to string correctly", {
-        STREQUALS(ResourceStateToString(ResourceState::Unloaded), "unloaded");
-        STREQUALS(ResourceStateToString(ResourceState::Loading), "loading");
-        STREQUALS(ResourceStateToString(ResourceState::Running), "running");
-        STREQUALS(ResourceStateToString(ResourceState::Stopping), "stopping");
-        STREQUALS(ResourceStateToString(ResourceState::Stopped), "stopped");
-        STREQUALS(ResourceStateToString(ResourceState::Error), "error");
+        STREQUALS(ResourceStateToString(Framework::Scripting::ResourceState::Unloaded), "unloaded");
+        STREQUALS(ResourceStateToString(Framework::Scripting::ResourceState::Loading), "loading");
+        STREQUALS(ResourceStateToString(Framework::Scripting::ResourceState::Running), "running");
+        STREQUALS(ResourceStateToString(Framework::Scripting::ResourceState::Stopping), "stopping");
+        STREQUALS(ResourceStateToString(Framework::Scripting::ResourceState::Stopped), "stopped");
+        STREQUALS(ResourceStateToString(Framework::Scripting::ResourceState::Error), "error");
     });
 
     // ==================== Manifest Loading ====================
@@ -102,14 +100,14 @@ MODULE(resource, {
             "description": "A test resource"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/pkg-test-1");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/pkg-test-1");
 
         EQUALS(resource.IsManifestValid(), true);
         STREQUALS(resource.GetName().c_str(), "pkg-test-1");
         STREQUALS(resource.GetVersion().c_str(), "2.0.0");
         STREQUALS(resource.GetAuthor().c_str(), "Test Author");
         STREQUALS(resource.GetDescription().c_str(), "A test resource");
-        EQUALS(resource.GetState(), ResourceState::Unloaded);
+        EQUALS(resource.GetState(), Framework::Scripting::ResourceState::Unloaded);
 
         TestResourceHelper::Cleanup();
     });
@@ -129,10 +127,10 @@ MODULE(resource, {
             resourceDir.createDirectory();
         }
 
-        Resource resource(resourcePath);
+        Framework::Scripting::Resource resource(resourcePath);
 
         EQUALS(resource.IsManifestValid(), false);
-        EQUALS(resource.GetState(), ResourceState::Error);
+        EQUALS(resource.GetState(), Framework::Scripting::ResourceState::Error);
 
         TestResourceHelper::Cleanup();
     });
@@ -143,10 +141,10 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/pkg-test-2");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/pkg-test-2");
 
         EQUALS(resource.IsManifestValid(), false);
-        EQUALS(resource.GetState(), ResourceState::Error);
+        EQUALS(resource.GetState(), Framework::Scripting::ResourceState::Error);
 
         TestResourceHelper::Cleanup();
     });
@@ -158,7 +156,7 @@ MODULE(resource, {
         })");
 
         // Path with trailing slash
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/path-test/");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/path-test/");
 
         EQUALS(resource.IsManifestValid(), true);
         STREQUALS(resource.GetName().c_str(), "path-test");
@@ -174,9 +172,9 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/state-test-1");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/state-test-1");
 
-        EQUALS(resource.GetState(), ResourceState::Unloaded);
+        EQUALS(resource.GetState(), Framework::Scripting::ResourceState::Unloaded);
         EQUALS(resource.IsRunning(), false);
         EQUALS(resource.IsStopped(), true);
         EQUALS(resource.HasError(), false);
@@ -189,9 +187,9 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/state-test-2");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/state-test-2");
 
-        EQUALS(resource.GetState(), ResourceState::Error);
+        EQUALS(resource.GetState(), Framework::Scripting::ResourceState::Error);
         EQUALS(resource.IsRunning(), false);
         EQUALS(resource.IsStopped(), false);
         EQUALS(resource.HasError(), true);
@@ -211,7 +209,7 @@ MODULE(resource, {
             }
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/entry-test");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/entry-test");
 
         std::string serverEntry = resource.GetServerScripts().empty() ? std::string {} : resource.GetServerScripts().front();
         std::string clientEntry = resource.GetClientScripts().empty() ? std::string {} : resource.GetClientScripts().front();
@@ -229,7 +227,7 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/no-entry");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/no-entry");
 
         EQUALS(resource.GetServerScripts().empty(), true);
         EQUALS(resource.GetClientScripts().empty(), true);
@@ -248,7 +246,7 @@ MODULE(resource, {
             }
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/export-test");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/export-test");
 
         EQUALS(resource.HasExport("getData"), true);
         EQUALS(resource.HasExport("setConfig"), true);
@@ -271,7 +269,7 @@ MODULE(resource, {
             }
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/depends-test");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/depends-test");
 
         EQUALS(resource.DependsOn("core"), true);
         EQUALS(resource.DependsOn("utils"), true);
@@ -288,7 +286,7 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/restart-test-1");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/restart-test-1");
 
         EQUALS(resource.GetRestartAttemptCount(), 0);
 
@@ -308,7 +306,7 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource resource(TestResourceHelper::GetTestResourcePath() + "/backoff-test");
+        Framework::Scripting::Resource resource(TestResourceHelper::GetTestResourcePath() + "/backoff-test");
 
         EQUALS(resource.GetRestartBackoffMs(), 0);
 
@@ -331,13 +329,13 @@ MODULE(resource, {
             "version": "1.0.0"
         })");
 
-        Resource original(TestResourceHelper::GetTestResourcePath() + "/move-test-1");
+        Framework::Scripting::Resource original(TestResourceHelper::GetTestResourcePath() + "/move-test-1");
         original.RecordRestartAttempt();
 
-        Resource moved(std::move(original));
+        Framework::Scripting::Resource moved(std::move(original));
 
         STREQUALS(moved.GetName().c_str(), "move-test-1");
-        EQUALS(moved.GetState(), ResourceState::Unloaded);
+        EQUALS(moved.GetState(), Framework::Scripting::ResourceState::Unloaded);
         EQUALS(moved.IsManifestValid(), true);
 
         TestResourceHelper::Cleanup();
@@ -353,8 +351,8 @@ MODULE(resource, {
             "version": "2.0.0"
         })");
 
-        Resource original(TestResourceHelper::GetTestResourcePath() + "/move-test-2a");
-        Resource target(TestResourceHelper::GetTestResourcePath() + "/move-test-2b");
+        Framework::Scripting::Resource original(TestResourceHelper::GetTestResourcePath() + "/move-test-2a");
+        Framework::Scripting::Resource target(TestResourceHelper::GetTestResourcePath() + "/move-test-2b");
 
         target = std::move(original);
 
@@ -373,7 +371,7 @@ MODULE(resource, {
         })");
 
         std::string expectedPath = TestResourceHelper::GetTestResourcePath() + "/path-access";
-        Resource resource(expectedPath);
+        Framework::Scripting::Resource resource(expectedPath);
 
         STREQUALS(resource.GetPath().c_str(), expectedPath.c_str());
 

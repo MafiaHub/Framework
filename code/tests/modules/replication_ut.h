@@ -28,8 +28,6 @@
 // The Framework's components and ReplicationManager's model on top of MafiaNet's replication: first on a
 // server with no network, then end to end over loopback, a server and a client in this process.
 namespace ReplicationTest {
-    using namespace Framework::Networking::Replication;
-
     // Server-written, as a game's health would be.
     struct Health {
         uint32_t value = 100;
@@ -54,10 +52,10 @@ namespace ReplicationTest {
     struct Loopback final {
         ConnectionAdmissionRig rig;
         Framework::Networking::NetworkServer *server = nullptr;
-        ReplicationManager *replication              = nullptr;
+        Framework::Networking::Replication::ReplicationManager *replication              = nullptr;
 
         Loopback() {
-            EntityRegistry::Get().Register<Walker>();
+            Framework::Networking::Replication::EntityRegistry::Get().Register<Walker>();
             rig.StartServer(false);
             server      = rig.server.get();
             replication = server->GetReplicationManager();
@@ -73,39 +71,37 @@ namespace ReplicationTest {
         MafiaNet::PeerGuid ClientGuid() const {
             return MafiaNet::ToPeerGuid(rig.client->GetPeer()->GetMyGUID());
         }
-        ReplicationManager *Client() const {
+        Framework::Networking::Replication::ReplicationManager *Client() const {
             return rig.client->GetReplicationManager();
         }
-        flecs::entity OnClient(EntityId id) const {
-            return ClientEntities(*Client()).Find(id);
+        flecs::entity OnClient(Framework::Networking::Replication::EntityId id) const {
+            return Framework::Networking::Replication::ClientEntities(*Client()).Find(id);
         }
     };
 } // namespace ReplicationTest
 
 MODULE(replication, {
-    using namespace ReplicationTest;
-
     IT("admits a viewer by its filter: only, except and the followed player", {
         const MafiaNet::PeerGuid a = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(1));
         const MafiaNet::PeerGuid b = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(2));
         const MafiaNet::PeerGuid c = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(3));
 
-        ViewerFilter open;
+        Framework::Networking::Replication::ViewerFilter open;
         EQUALS(open.Open(), true);
         EQUALS(open.Admits(a), true);
 
-        ViewerFilter except;
+        Framework::Networking::Replication::ViewerFilter except;
         except.except.push_back(b);
         EQUALS(except.Open(), false);
         EQUALS(except.Admits(a), true);
         EQUALS(except.Admits(b), false);
 
-        ViewerFilter only;
+        Framework::Networking::Replication::ViewerFilter only;
         only.only = std::vector<MafiaNet::PeerGuid> {a, b};
         EQUALS(only.Admits(a) && only.Admits(b), true);
         EQUALS(only.Admits(c), false);
         // Set and empty is nobody, which is not open.
-        ViewerFilter nobody;
+        Framework::Networking::Replication::ViewerFilter nobody;
         nobody.only.emplace();
         EQUALS(nobody.Open(), false);
         EQUALS(nobody.Admits(a), false);
@@ -113,7 +109,7 @@ MODULE(replication, {
         // Except wins over only, and the followed player is kept out apart from except.
         only.except.push_back(b);
         EQUALS(only.Admits(b), false);
-        ViewerFilter followed;
+        Framework::Networking::Replication::ViewerFilter followed;
         followed.exceptFollowed = c;
         EQUALS(followed.Open(), false);
         EQUALS(followed.Admits(c), false);
@@ -123,13 +119,13 @@ MODULE(replication, {
     });
 
     IT("interpolates a transform along the short arc, and keeps going past the ends", {
-        Transform from;
-        Transform to;
+        Framework::Networking::Replication::Transform from;
+        Framework::Networking::Replication::Transform to;
         to.position = glm::vec3(10.0f, 0.0f, -4.0f);
         to.velocity = glm::vec3(2.0f, 0.0f, 0.0f);
         to.rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 
-        const Transform half = LerpTransform(from, to, 0.5f);
+        const Framework::Networking::Replication::Transform half = LerpTransform(from, to, 0.5f);
         EQUALS(half.position == glm::vec3(5.0f, 0.0f, -2.0f), true);
         EQUALS(half.velocity == glm::vec3(1.0f, 0.0f, 0.0f), true);
         EQUALS(std::abs(glm::length(half.rotation) - 1.0f) < 1e-5f, true);
@@ -140,18 +136,18 @@ MODULE(replication, {
         EQUALS(LerpTransform(from, to, 1.5f).position == glm::vec3(15.0f, 0.0f, -6.0f), true);
 
         // The same rotation written with the other sign is no rotation at all.
-        Transform flipped;
+        Framework::Networking::Replication::Transform flipped;
         flipped.rotation = -from.rotation;
         EQUALS(std::abs(glm::angle(LerpTransform(from, flipped, 0.5f).rotation)) < 1e-3f, true);
     });
 
     IT("moves an entity between virtual worlds, and turns delegation on and off, through the manager", {
         TestWorld::Server server;
-        ReplicationManager *manager = server.manager;
-        const EntityId id           = server.Make<Walker>();
+        Framework::Networking::Replication::ReplicationManager *manager = server.manager;
+        const Framework::Networking::Replication::EntityId id           = server.Make<ReplicationTest::Walker>();
 
         manager->SetVirtualWorld(id, 7);
-        EQUALS(server.Entity(id).try_get<Streaming>()->dimension, MafiaNet::VirtualWorldId {7});
+        EQUALS(server.Entity(id).try_get<Framework::Networking::Replication::Streaming>()->dimension, MafiaNet::VirtualWorldId {7});
 
         manager->SetDelegation(id, MafiaNet::DelegationPolicy {});
         EQUALS(server.Entity(id).has<MafiaNet::ecs::Delegated>(), true);
@@ -166,17 +162,17 @@ MODULE(replication, {
 
     IT("keeps an entity the server's when the client it is handed to is not connected", {
         TestWorld::Server server;
-        ReplicationManager *manager   = server.manager;
-        const EntityId id             = server.Make<Walker>();
+        Framework::Networking::Replication::ReplicationManager *manager   = server.manager;
+        const Framework::Networking::Replication::EntityId id             = server.Make<ReplicationTest::Walker>();
         const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(55));
         int changes                   = 0;
-        manager->SetOnOwnerChanged([&](EntityId, MafiaNet::PeerGuid, MafiaNet::PeerGuid) {
+        manager->SetOnOwnerChanged([&](Framework::Networking::Replication::EntityId, MafiaNet::PeerGuid, MafiaNet::PeerGuid) {
             ++changes;
         });
 
         EQUALS(manager->SetOwner(id, guid), false);
         EQUALS(manager->GetOwner(id) == MafiaNet::UNASSIGNED_PEER_GUID, true);
-        EQUALS(IsLocallyOwned(server.Entity(id)), true);
+        EQUALS(Framework::Networking::Replication::IsLocallyOwned(server.Entity(id)), true);
         // Back to the server, which it already is: done, and nothing changed.
         EQUALS(manager->SetOwner(id, MafiaNet::UNASSIGNED_PEER_GUID), true);
         EQUALS(manager->SetOwner(id + 1000, MafiaNet::UNASSIGNED_PEER_GUID), false);
@@ -190,25 +186,25 @@ MODULE(replication, {
 
     IT("refuses to create entities on a client", {
         Framework::Networking::NetworkClient peer("127.0.0.1");
-        ReplicationManager *client = peer.GetReplicationManager();
+        Framework::Networking::Replication::ReplicationManager *client = peer.GetReplicationManager();
         client->Init(peer.GetPeer(), false);
-        EntityRegistry::Get().Register<Walker>();
-        EQUALS(static_cast<bool>(client->GetWorld().Create<Walker>()), false);
+        Framework::Networking::Replication::EntityRegistry::Get().Register<ReplicationTest::Walker>();
+        EQUALS(static_cast<bool>(client->GetWorld().Create<ReplicationTest::Walker>()), false);
         EQUALS(client->GetWorld().Destroy(1), false);
         EQUALS(client->IsServer(), false);
     });
 
     IT("spawns an entity on a client with its id, its type and its components, and despawns it", {
-        Loopback net;
+        ReplicationTest::Loopback net;
         EQUALS(net.Connect(), true);
-        World &world      = net.replication->GetWorld();
-        EntityId walkerId = 0;
+        Framework::Networking::Replication::World &world      = net.replication->GetWorld();
+        Framework::Networking::Replication::EntityId walkerId = 0;
         {
-            auto walker = world.Create<Walker>();
-            walker.Modify<Transform>([](Transform &transform) {
+            auto walker = world.Create<ReplicationTest::Walker>();
+            walker.Modify<Framework::Networking::Replication::Transform>([](Framework::Networking::Replication::Transform &transform) {
                 transform.position = glm::vec3(3.0f, 4.0f, 5.0f);
             });
-            walker.Set(Health {42});
+            walker.Set(ReplicationTest::Health {42});
             walkerId = walker.Id();
         }
         EQUALS(net.rig.PumpUntil([&] {
@@ -216,37 +212,37 @@ MODULE(replication, {
         }),
             true);
         const flecs::entity copy = net.OnClient(walkerId);
-        EQUALS(copy.try_get<ServerId>()->value, walkerId);
-        EQUALS(IsEntityOfType<Walker>(copy), true);
-        EQUALS(static_cast<bool>(ClientEntities(*net.Client()).Get<Walker>(walkerId)), true);
-        EQUALS(copy.try_get<Health>()->value, 42u);
-        EQUALS(copy.try_get<Transform>()->position == glm::vec3(3.0f, 4.0f, 5.0f), true);
-        EQUALS(IsLocallyOwned(copy), false);
+        EQUALS(copy.try_get<Framework::Networking::Replication::ServerId>()->value, walkerId);
+        EQUALS(Framework::Networking::Replication::IsEntityOfType<ReplicationTest::Walker>(copy), true);
+        EQUALS(static_cast<bool>(Framework::Networking::Replication::ClientEntities(*net.Client()).Get<ReplicationTest::Walker>(walkerId)), true);
+        EQUALS(copy.try_get<ReplicationTest::Health>()->value, 42u);
+        EQUALS(copy.try_get<Framework::Networking::Replication::Transform>()->position == glm::vec3(3.0f, 4.0f, 5.0f), true);
+        EQUALS(Framework::Networking::Replication::IsLocallyOwned(copy), false);
 
         // A server write reaches it.
-        world.Write<Walker>(walkerId).Set(Health {7});
+        world.Write<ReplicationTest::Walker>(walkerId).Set(ReplicationTest::Health {7});
         EQUALS(net.rig.PumpUntil([&] {
             const flecs::entity again = net.OnClient(walkerId);
-            return again && again.try_get<Health>()->value == 7u;
+            return again && again.try_get<ReplicationTest::Health>()->value == 7u;
         }),
             true);
 
         // A broadcast key of its bag too, and an owner key does not.
         {
-            auto walker = world.Write<Walker>(walkerId);
-            StateValue value;
-            value.type = StateValue::Type::String;
+            auto walker = world.Write<ReplicationTest::Walker>(walkerId);
+            Framework::Networking::Replication::StateValue value;
+            value.type = Framework::Networking::Replication::StateValue::Type::String;
             value.text = "blacksmith";
-            StateBag::Set(walker.Entity(), "job", value);
-            StateBag::Set(walker.Entity(), "secret", value, StateScope::Owner);
+            Framework::Networking::Replication::StateBag::Set(walker.Entity(), "job", value);
+            Framework::Networking::Replication::StateBag::Set(walker.Entity(), "secret", value, Framework::Networking::Replication::StateScope::Owner);
         }
         EQUALS(net.rig.PumpUntil([&] {
             const flecs::entity again = net.OnClient(walkerId);
-            const StateBag *bag       = again ? again.try_get<StateBag>() : nullptr;
+            const Framework::Networking::Replication::StateBag *bag       = again ? again.try_get<Framework::Networking::Replication::StateBag>() : nullptr;
             return bag != nullptr && bag->Has("job");
         }),
             true);
-        EQUALS(net.OnClient(walkerId).try_get<StateBag>()->Has("secret"), false);
+        EQUALS(net.OnClient(walkerId).try_get<Framework::Networking::Replication::StateBag>()->Has("secret"), false);
 
         EQUALS(world.Destroy(walkerId), true);
         EQUALS(net.rig.PumpUntil([&] {
@@ -256,17 +252,17 @@ MODULE(replication, {
     });
 
     IT("hands control to a client, which then writes its owner components back", {
-        Loopback net;
+        ReplicationTest::Loopback net;
         EQUALS(net.Connect(), true);
-        World &world      = net.replication->GetWorld();
-        EntityId walkerId = 0;
+        Framework::Networking::Replication::World &world      = net.replication->GetWorld();
+        Framework::Networking::Replication::EntityId walkerId = 0;
         {
-            auto walker = world.Create<Walker>();
+            auto walker = world.Create<ReplicationTest::Walker>();
             walkerId    = walker.Id();
         }
         EQUALS(net.replication->SetOwner(walkerId, net.ClientGuid()), true);
         EQUALS(net.replication->GetOwner(walkerId) == net.ClientGuid(), true);
-        EQUALS(IsLocallyOwned(net.rig.server->GetReplicationManager()->GetWorld().Find(walkerId)), false);
+        EQUALS(Framework::Networking::Replication::IsLocallyOwned(net.rig.server->GetReplicationManager()->GetWorld().Find(walkerId)), false);
         net.replication->SetViewer(net.ClientGuid(), walkerId);
 
         EQUALS(net.rig.PumpUntil([&] {
@@ -275,16 +271,16 @@ MODULE(replication, {
         }),
             true);
         const flecs::entity copy = net.OnClient(walkerId);
-        EQUALS(IsLocallyOwned(copy), true);
-        EQUALS(copy.try_get<Ownership>()->owner == net.ClientGuid(), true);
-        EQUALS(copy.try_get<Avatar>() != nullptr && copy.try_get<Avatar>()->player == net.ClientGuid(), true);
+        EQUALS(Framework::Networking::Replication::IsLocallyOwned(copy), true);
+        EQUALS(copy.try_get<Framework::Networking::Replication::Ownership>()->owner == net.ClientGuid(), true);
+        EQUALS(copy.try_get<Framework::Networking::Replication::Avatar>() != nullptr && copy.try_get<Framework::Networking::Replication::Avatar>()->player == net.ClientGuid(), true);
 
-        copy.set<Input>({3});
-        copy.ensure<Transform>().position = glm::vec3(1.0f, 2.0f, 3.0f);
-        copy.modified<Transform>();
+        copy.set<ReplicationTest::Input>({3});
+        copy.ensure<Framework::Networking::Replication::Transform>().position = glm::vec3(1.0f, 2.0f, 3.0f);
+        copy.modified<Framework::Networking::Replication::Transform>();
         EQUALS(net.rig.PumpUntil([&] {
-            const auto walker = world.Read<Walker>(walkerId);
-            return walker && walker.Get<Input>()->presses == 3u && walker.Get<Transform>()->position == glm::vec3(1.0f, 2.0f, 3.0f);
+            const auto walker = world.Read<ReplicationTest::Walker>(walkerId);
+            return walker && walker.Get<ReplicationTest::Input>()->presses == 3u && walker.Get<Framework::Networking::Replication::Transform>()->position == glm::vec3(1.0f, 2.0f, 3.0f);
         }),
             true);
 
@@ -298,19 +294,19 @@ MODULE(replication, {
     });
 
     IT("hides an entity from a client its viewer filter does not admit, and shows it again", {
-        Loopback net;
+        ReplicationTest::Loopback net;
         EQUALS(net.Connect(), true);
-        World &world  = net.replication->GetWorld();
-        EntityId prop = 0;
+        Framework::Networking::Replication::World &world  = net.replication->GetWorld();
+        Framework::Networking::Replication::EntityId prop = 0;
         {
-            prop = world.Create<Walker>().Id();
+            prop = world.Create<ReplicationTest::Walker>().Id();
         }
         EQUALS(net.rig.PumpUntil([&] {
             return static_cast<bool>(net.OnClient(prop));
         }),
             true);
 
-        ViewerFilter filter;
+        Framework::Networking::Replication::ViewerFilter filter;
         filter.except.push_back(net.ClientGuid());
         net.replication->SetViewerFilter(prop, filter);
         EQUALS(net.rig.PumpUntil([&] {
@@ -319,7 +315,7 @@ MODULE(replication, {
             true);
         EQUALS(net.replication->StreamingPeers(prop).empty(), true);
 
-        net.replication->SetViewerFilter(prop, ViewerFilter {});
+        net.replication->SetViewerFilter(prop, Framework::Networking::Replication::ViewerFilter {});
         EQUALS(net.rig.PumpUntil([&] {
             return static_cast<bool>(net.OnClient(prop));
         }),

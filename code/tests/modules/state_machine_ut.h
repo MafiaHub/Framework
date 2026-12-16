@@ -82,10 +82,8 @@ std::atomic<int> ProcessingState::_counter(0);
 std::atomic<int> FailingState::_failures(0);
 
 MODULE(state_machine, {
-    using namespace Framework::Utils::States;
-
     IT("can register and transition between states", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         machine->RegisterState<InitialState>();
 
         EQUALS(machine->GetCurrentState(), nullptr);
@@ -101,7 +99,7 @@ MODULE(state_machine, {
     });
 
     IT("handles invalid state transitions gracefully", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         machine->RegisterState<InitialState>();
 
         bool nextStateResult = machine->RequestNextState(999);
@@ -115,7 +113,7 @@ MODULE(state_machine, {
     });
 
     IT("executes state lifecycle correctly", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         ProcessingState::ResetCounter();
 
         machine->RegisterState<InitialState>();
@@ -137,7 +135,7 @@ MODULE(state_machine, {
     });
 
     IT("handles failing states properly", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         FailingState::ResetFailures();
 
         machine->RegisterState<InitialState>();
@@ -159,7 +157,7 @@ MODULE(state_machine, {
     });
 
     IT("can handle rapid state transitions", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         ProcessingState::ResetCounter();
 
         machine->RegisterState<InitialState>();
@@ -182,7 +180,7 @@ MODULE(state_machine, {
     });
 
     IT("maintains thread safety under concurrent access", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         ProcessingState::ResetCounter();
         std::atomic<bool> running = true;
         std::atomic<int> successfulRequests = 0;
@@ -223,7 +221,7 @@ MODULE(state_machine, {
     });
 
     IT("handles recursive state updates safely", {
-        auto machine = std::make_unique<Machine>();
+        auto machine = std::make_unique<Framework::Utils::States::Machine>();
         ProcessingState::ResetCounter();
 
         class RecursiveState: public Framework::Utils::States::IState {
@@ -234,14 +232,14 @@ MODULE(state_machine, {
             int32_t GetId() const override {
                 return 4;
             }
-            bool OnEnter(Machine *machine) override {
+            bool OnEnter(Framework::Utils::States::Machine *machine) override {
                 machine->Update();
                 return true;
             }
-            bool OnUpdate(Machine *machine) override {
+            bool OnUpdate(Framework::Utils::States::Machine *machine) override {
                 return true;
             }
-            bool OnExit(Machine *machine) override {
+            bool OnExit(Framework::Utils::States::Machine *machine) override {
                 return true;
             }
         };
@@ -255,7 +253,7 @@ MODULE(state_machine, {
         machine->Update();
     });
     IT("honors a completion requested synchronously during state entry", {
-        Machine machine;
+        Framework::Utils::States::Machine machine;
         ProcessingState::ResetCounter();
         machine.RegisterState<RedirectOnEntryState>();
         machine.RegisterState<ProcessingState>();
@@ -268,7 +266,7 @@ MODULE(state_machine, {
     });
 
     IT("lets the destination redirect a transition already queued before cancellation", {
-        Machine machine;
+        Framework::Utils::States::Machine machine;
         ProcessingState::ResetCounter();
         machine.RegisterState<InitialState>();
         machine.RegisterState<RedirectOnEntryState>();

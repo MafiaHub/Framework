@@ -24,10 +24,8 @@ namespace {
 } // namespace
 
 MODULE(voice_router, {
-    using namespace Framework::Voice;
-
     IT("delivers to a player inside the proximity range", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(10, 0, 0));
 
@@ -39,7 +37,7 @@ MODULE(voice_router, {
     });
 
     IT("excludes a player outside the proximity range", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(500, 0, 0));
 
@@ -50,7 +48,7 @@ MODULE(voice_router, {
     });
 
     IT("never delivers a talker's own voice back to them", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         // A second player in range is what makes this test able to fail: with only the
         // talker registered, an empty result would also be produced by "nobody is here".
@@ -65,7 +63,7 @@ MODULE(voice_router, {
     });
 
     IT("returns every listener in range with no server-side cap", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
 
         // Comfortably more than kMaxAudibleTalkers, which is a client mixer slot count and
@@ -82,7 +80,7 @@ MODULE(voice_router, {
     });
 
     IT("honours a per-talker range override", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(60, 0, 0));
         router.SetPlayerRange(1, 100.0f);
@@ -94,7 +92,7 @@ MODULE(voice_router, {
     });
 
     IT("drops every recipient when the talker is server-muted", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.SetPlayerMuted(1, true);
@@ -106,7 +104,7 @@ MODULE(voice_router, {
     });
 
     IT("skips a listener who locally muted the talker", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.SetPlayerPosition(3, glm::vec3(5, 0, 0));
@@ -120,7 +118,7 @@ MODULE(voice_router, {
     });
 
     IT("skips a deaf listener", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.SetPlayerDeaf(2, true);
@@ -132,7 +130,7 @@ MODULE(voice_router, {
     });
 
     IT("forgets a removed player", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.RemovePlayer(2);
@@ -144,7 +142,7 @@ MODULE(voice_router, {
     });
 
     IT("returns nothing for an unknown talker", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
 
         std::vector<uint64_t> out;
@@ -154,7 +152,7 @@ MODULE(voice_router, {
     });
 
     IT("applies a configured default range to talkers with no override", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(60, 0, 0));
 
@@ -168,15 +166,15 @@ MODULE(voice_router, {
     });
 
     IT("restores the built-in default range for a non-positive value", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetDefaultRange(100.0f);
         router.SetDefaultRange(0.0f);
 
-        EQUALS(NearlyEqualRange(router.GetDefaultRange(), kDefaultProximityRange), true);
+        EQUALS(NearlyEqualRange(router.GetDefaultRange(), Framework::Voice::kDefaultProximityRange), true);
     });
 
     IT("keeps a per-talker override winning over the default range", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetDefaultRange(100.0f);
         router.SetPlayerRange(1, 10.0f);
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
@@ -191,7 +189,7 @@ MODULE(voice_router, {
     });
 
     IT("silences a player who turned voice chat off, in both directions", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.SetPlayerVoiceDisabled(2, true);
@@ -205,7 +203,7 @@ MODULE(voice_router, {
     });
 
     IT("keeps the player's own setting apart from an administrative mute", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerMuted(1, true);
         router.SetPlayerVoiceDisabled(1, false);
 
@@ -214,81 +212,81 @@ MODULE(voice_router, {
     });
 
     IT("carries a whisper and a shout over their own tier ranges", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(10, 0, 0));
         router.SetPlayerPosition(3, glm::vec3(20, 0, 0));
 
         std::vector<uint64_t> out;
-        router.SetPlayerTier(1, VoiceTier::Whisper);
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Whisper);
         router.ComputeRecipients(1, out);
         EQUALS(out.size(), static_cast<size_t>(0));
 
-        router.SetPlayerTier(1, VoiceTier::Normal);
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Normal);
         router.ComputeRecipients(1, out);
         EQUALS(out.size(), static_cast<size_t>(1));
 
-        router.SetPlayerTier(1, VoiceTier::Shout);
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Shout);
         router.ComputeRecipients(1, out);
         EQUALS(out.size(), static_cast<size_t>(2));
-        EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), kDefaultShoutRange), true);
+        EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), Framework::Voice::kDefaultShoutRange), true);
     });
 
     IT("keeps a per-talker override winning over the chosen tier", {
-        VoiceRouter router;
-        router.SetPlayerTier(1, VoiceTier::Shout);
+        Framework::Voice::VoiceRouter router;
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Shout);
         router.SetPlayerRange(1, 5.0f);
 
         EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), 5.0f), true);
 
         router.SetPlayerRange(1, 0.0f);
-        EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), kDefaultShoutRange), true);
+        EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), Framework::Voice::kDefaultShoutRange), true);
     });
 
     IT("lets Normal follow the default range, and needs no replay for it", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetDefaultRange(40.0f);
-        router.SetPlayerTier(1, VoiceTier::Normal);
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Normal);
 
         EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), 40.0f), true);
         EQUALS(router.GetPlayersWithRangeRules().empty(), true);
     });
 
     IT("gives Normal a radius of its own when a server sets one", {
-        VoiceRouter router;
-        router.SetTierRange(VoiceTier::Normal, 30.0f);
+        Framework::Voice::VoiceRouter router;
+        router.SetTierRange(Framework::Voice::VoiceTier::Normal, 30.0f);
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(28, 0, 0));
 
         std::vector<uint64_t> out;
         router.ComputeRecipients(1, out);
         EQUALS(out.size(), static_cast<size_t>(1));
-        EQUALS(NearlyEqualRange(router.GetTierRanges()[static_cast<size_t>(VoiceTier::Normal)], 30.0f), true);
+        EQUALS(NearlyEqualRange(router.GetTierRanges()[static_cast<size_t>(Framework::Voice::VoiceTier::Normal)], 30.0f), true);
     });
 
     IT("folds a tier given no range of its own back onto the default range", {
-        VoiceRouter router;
-        router.SetTierRange(VoiceTier::Shout, 0.0f);
-        router.SetPlayerTier(1, VoiceTier::Shout);
+        Framework::Voice::VoiceRouter router;
+        router.SetTierRange(Framework::Voice::VoiceTier::Shout, 0.0f);
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Shout);
 
-        EQUALS(NearlyEqualRange(router.GetTierRanges()[static_cast<size_t>(VoiceTier::Shout)], 0.0f), true);
-        EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), kDefaultProximityRange), true);
+        EQUALS(NearlyEqualRange(router.GetTierRanges()[static_cast<size_t>(Framework::Voice::VoiceTier::Shout)], 0.0f), true);
+        EQUALS(NearlyEqualRange(router.GetEffectivePlayerRange(1), Framework::Voice::kDefaultProximityRange), true);
         EQUALS(router.GetPlayersWithRangeRules().size(), static_cast<size_t>(1));
     });
 
     IT("ignores an out-of-range tier", {
-        VoiceRouter router;
-        router.SetPlayerTier(1, VoiceTier::Shout);
-        router.SetPlayerTier(1, VoiceTier::Count);
+        Framework::Voice::VoiceRouter router;
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Shout);
+        router.SetPlayerTier(1, Framework::Voice::VoiceTier::Count);
 
-        EQUALS(router.GetPlayerTier(1) == VoiceTier::Shout, true);
+        EQUALS(router.GetPlayerTier(1) == Framework::Voice::VoiceTier::Shout, true);
     });
 
     IT("skips a listener in another virtual world, however close, in both directions", {
         // Separate maps have their own origins, so a dungeon player can stand on the
         // coordinates of an overland one. Player 3 shares the talker's world and is what
         // makes the test able to fail on "nobody hears anything".
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(1, 0, 0));
         router.SetPlayerPosition(3, glm::vec3(1, 0, 0));
@@ -306,7 +304,7 @@ MODULE(voice_router, {
     });
 
     IT("puts a player with no world set in the default world", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.SetPlayerVirtualWorld(2, MafiaNet::VIRTUAL_WORLD_DEFAULT);
@@ -319,7 +317,7 @@ MODULE(voice_router, {
     });
 
     IT("lets a player in the global world hear and be heard in every world", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
         router.SetPlayerVirtualWorld(1, 7);
@@ -334,7 +332,7 @@ MODULE(voice_router, {
     });
 
     IT("still applies range inside a shared virtual world", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(500, 0, 0));
         router.SetPlayerVirtualWorld(1, 7);
@@ -346,7 +344,7 @@ MODULE(voice_router, {
     });
 
     IT("does not let a reused GUID inherit a removed player's world", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerVirtualWorld(2, 8);
         router.RemovePlayer(2);
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
@@ -361,9 +359,9 @@ MODULE(voice_router, {
     IT("routes nobody to or from a player who has no position yet", {
         // A client picks a tier, or a script mutes them, before their avatar exists. That must
         // not stand them at the origin of the default world, hearing whoever is there.
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
-        router.SetPlayerTier(2, VoiceTier::Shout);
+        router.SetPlayerTier(2, Framework::Voice::VoiceTier::Shout);
 
         std::vector<uint64_t> out;
         router.ComputeRecipients(1, out);
@@ -374,7 +372,7 @@ MODULE(voice_router, {
     });
 
     IT("takes a player an avatar pass did not reach out of routing until placed again", {
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
         router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
 
@@ -400,7 +398,7 @@ MODULE(voice_router, {
     IT("reports an avatar as a change only when it places the player or changes their world", {
         // Moves ride the recipient refresh interval; only a placement or a world change has to
         // cut audio at once.
-        VoiceRouter router;
+        Framework::Voice::VoiceRouter router;
         EQUALS(router.SetPlayerAvatar(1, glm::vec3(0, 0, 0), 7), true);
 
         EQUALS(router.SetPlayerAvatar(1, glm::vec3(3, 0, 0), 7), false);

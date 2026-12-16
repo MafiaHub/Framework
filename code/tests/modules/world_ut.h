@@ -96,85 +96,82 @@ namespace WorldTest {
 } // namespace WorldTest
 
 MODULE(world, {
-    using namespace Framework::Networking::Replication;
-    using namespace WorldTest;
-
     IT("gives an empty handle for an id that does not resolve, and for the wrong type", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
 
-        EQUALS(static_cast<bool>(world.Read<Walker>(walker + 1000)), false);
-        EQUALS(static_cast<bool>(world.Write<Walker>(walker + 1000)), false);
-        EQUALS(static_cast<bool>(world.Read<Prop>(walker)), false);
-        EQUALS(static_cast<bool>(world.Write<Prop>(walker)), false);
-        EQUALS(static_cast<bool>(world.Read<Walker>(walker)), true);
-        EQUALS(static_cast<bool>(world.Read<Walker>(0)), false);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Walker>(walker + 1000)), false);
+        EQUALS(static_cast<bool>(world.Write<WorldTest::Walker>(walker + 1000)), false);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Prop>(walker)), false);
+        EQUALS(static_cast<bool>(world.Write<WorldTest::Prop>(walker)), false);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Walker>(walker)), true);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Walker>(0)), false);
         EQUALS(world.HeldByThisThread(), false);
     });
 
     IT("gives a new entity the Framework's components and its type's", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
-        const auto handle     = world.Read<Walker>(walker);
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
+        const auto handle     = world.Read<WorldTest::Walker>(walker);
         EQUALS(static_cast<bool>(handle), true);
-        EQUALS(handle.Get<ServerId>()->value, walker);
-        EQUALS(handle.Get<EntityType>()->id, EntityTypeId<Walker>());
-        EQUALS(handle.TypeId(), EntityTypeId<Walker>());
-        EQUALS(handle.Has<Transform>(), true);
-        EQUALS(handle.Has<Ownership>(), true);
-        EQUALS(handle.Has<Streaming>(), true);
-        EQUALS(handle.Has<StateBag>(), true);
-        EQUALS(handle.Has<Steps>(), true);
-        EQUALS(handle.Has<Uses>(), false);
-        EQUALS(handle.Get<Ownership>()->owner == MafiaNet::UNASSIGNED_PEER_GUID, true);
+        EQUALS(handle.Get<Framework::Networking::Replication::ServerId>()->value, walker);
+        EQUALS(handle.Get<Framework::Networking::Replication::EntityType>()->id, Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>());
+        EQUALS(handle.TypeId(), Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>());
+        EQUALS(handle.Has<Framework::Networking::Replication::Transform>(), true);
+        EQUALS(handle.Has<Framework::Networking::Replication::Ownership>(), true);
+        EQUALS(handle.Has<Framework::Networking::Replication::Streaming>(), true);
+        EQUALS(handle.Has<Framework::Networking::Replication::StateBag>(), true);
+        EQUALS(handle.Has<WorldTest::Steps>(), true);
+        EQUALS(handle.Has<WorldTest::Uses>(), false);
+        EQUALS(handle.Get<Framework::Networking::Replication::Ownership>()->owner == MafiaNet::UNASSIGNED_PEER_GUID, true);
     });
 
     IT("reads and writes an entity through a handle", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
         {
-            Ref<Walker> handle = world.Write<Walker>(walker);
+            Framework::Networking::Replication::Ref<WorldTest::Walker> handle = world.Write<WorldTest::Walker>(walker);
             EQUALS(static_cast<bool>(handle), true);
             EQUALS(handle.Id(), walker);
-            handle.Set(Steps {7});
-            AddSteps(handle, 1);
-            handle.Modify<Transform>([](Transform &transform) {
+            handle.Set(WorldTest::Steps {7});
+            WorldTest::AddSteps(handle, 1);
+            handle.Modify<Framework::Networking::Replication::Transform>([](Framework::Networking::Replication::Transform &transform) {
                 transform.position.x = 3.0f;
             });
         }
-        ConstRef<Walker> handle = world.Read<Walker>(walker);
+        Framework::Networking::Replication::ConstRef<WorldTest::Walker> handle = world.Read<WorldTest::Walker>(walker);
         EQUALS(static_cast<bool>(handle), true);
-        EQUALS(StepsOf(handle), 8);
-        EQUALS(handle.Get<Transform>()->position.x, 3.0f);
+        EQUALS(WorldTest::StepsOf(handle), 8);
+        EQUALS(handle.Get<Framework::Networking::Replication::Transform>()->position.x, 3.0f);
         EQUALS(handle->is_alive(), true);
     });
 
     IT("takes several entities at once whatever order they are asked in", {
         // On the heap and left there if the threads never finish: a deadlock then fails the test
         // instead of hanging it.
-        auto *fixture    = new Fixture;
+        auto *fixture    = new WorldTest::Fixture;
         auto *finished   = new std::atomic<int>(0);
-        World &world     = fixture->world;
-        const uint64_t a = fixture->Make<Walker>();
-        const uint64_t b = fixture->Make<Prop>();
+        Framework::Networking::Replication::World &world     = fixture->world;
+        const uint64_t a = fixture->Make<WorldTest::Walker>();
+        const uint64_t b = fixture->Make<WorldTest::Prop>();
 
         constexpr int kIterations = 20000;
         std::thread forward([&world, finished, a, b] {
             for (int i = 0; i < kIterations; ++i) {
-                auto [walker, prop] = world.Write<Walker, Prop>(a, b);
-                AddSteps(walker, 1);
-                AddUses(prop, 1);
+                auto [walker, prop] = world.Write<WorldTest::Walker, WorldTest::Prop>(a, b);
+                WorldTest::AddSteps(walker, 1);
+                WorldTest::AddUses(prop, 1);
             }
             ++*finished;
         });
         std::thread backward([&world, finished, a, b] {
             for (int i = 0; i < kIterations; ++i) {
-                auto [prop, walker] = world.Write<Prop, Walker>(b, a);
-                AddSteps(walker, 1);
-                AddUses(prop, 1);
+                auto [prop, walker] = world.Write<WorldTest::Prop, WorldTest::Walker>(b, a);
+                WorldTest::AddSteps(walker, 1);
+                WorldTest::AddUses(prop, 1);
             }
             ++*finished;
         });
@@ -193,34 +190,34 @@ MODULE(world, {
         }
         EQUALS(done, true);
         {
-            auto [walker, prop] = world.Read<Walker, Prop>(a, b);
-            EQUALS(StepsOf(walker), 2 * kIterations);
-            EQUALS(UsesOf(prop), 2 * kIterations);
+            auto [walker, prop] = world.Read<WorldTest::Walker, WorldTest::Prop>(a, b);
+            EQUALS(WorldTest::StepsOf(walker), 2 * kIterations);
+            EQUALS(WorldTest::UsesOf(prop), 2 * kIterations);
         }
         delete finished;
         delete fixture;
     });
 
     IT("fills both handles when one id is asked for twice: they nest on the one lock", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
         {
-            auto [first, second] = world.Write<Walker, Walker>(walker, walker);
+            auto [first, second] = world.Write<WorldTest::Walker, WorldTest::Walker>(walker, walker);
             EQUALS(static_cast<bool>(first), true);
             EQUALS(static_cast<bool>(second), true);
             EQUALS(world.HeldByThisThread(), true);
         }
         EQUALS(world.HeldByThisThread(), false);
-        auto [first, second] = world.Read<Walker, Walker>(walker, walker);
+        auto [first, second] = world.Read<WorldTest::Walker, WorldTest::Walker>(walker, walker);
         EQUALS(static_cast<bool>(first), true);
         EQUALS(static_cast<bool>(second), true);
     });
 
     IT("destroys an entity at once, even from inside a handle's scope, and stops resolving its id", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
         int tornDown          = 0;
         uint64_t named        = 0;
         fixture.manager->SetOnEntityDestroyed([&](uint64_t id) {
@@ -228,30 +225,30 @@ MODULE(world, {
             named = id;
         });
         {
-            const ConstRef<Walker> handle = world.Read<Walker>(walker);
-            EQUALS(StepsOf(handle), 0);
+            const Framework::Networking::Replication::ConstRef<WorldTest::Walker> handle = world.Read<WorldTest::Walker>(walker);
+            EQUALS(WorldTest::StepsOf(handle), 0);
         }
         {
-            Ref<Walker> handle = world.Write<Walker>(walker);
+            Framework::Networking::Replication::Ref<WorldTest::Walker> handle = world.Write<WorldTest::Walker>(walker);
             EQUALS(world.Destroy(walker), true);
             EQUALS(tornDown, 1);
             EQUALS(named, walker);
             EQUALS(world.Destroy(walker), false);
             EQUALS(world.Exists(walker), false);
-            EQUALS(static_cast<bool>(world.Read<Walker>(walker)), false);
+            EQUALS(static_cast<bool>(world.Read<WorldTest::Walker>(walker)), false);
         }
         EQUALS(tornDown, 1);
-        EQUALS(world.IdsOf<AnyEntity>().empty(), true);
+        EQUALS(world.IdsOf<Framework::Networking::Replication::AnyEntity>().empty(), true);
     });
 
     IT("hands a created entity over already held, before any other thread can take it", {
-        Fixture fixture;
-        World &world = fixture.world;
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
         {
-            Ref<Walker> created = world.Create<Walker>();
+            Framework::Networking::Replication::Ref<WorldTest::Walker> created = world.Create<WorldTest::Walker>();
             EQUALS(static_cast<bool>(created), true);
             EQUALS(world.HeldByThisThread(), true);
-            created.Set(Steps {1});
+            created.Set(WorldTest::Steps {1});
         }
         EQUALS(world.HeldByThisThread(), false);
 
@@ -260,16 +257,16 @@ MODULE(world, {
         std::atomic<int> sawUnfinished {0};
         std::thread watcher([&] {
             while (!stop) {
-                world.ForEachRead<Walker>([&](ConstRef<Walker> &walker) {
-                    if (StepsOf(walker) == 0) {
+                world.ForEachRead<WorldTest::Walker>([&](Framework::Networking::Replication::ConstRef<WorldTest::Walker> &walker) {
+                    if (WorldTest::StepsOf(walker) == 0) {
                         ++sawUnfinished;
                     }
                 });
             }
         });
         for (int i = 0; i < 3000; ++i) {
-            Ref<Walker> walker = world.Create<Walker>();
-            walker.Set(Steps {1});
+            Framework::Networking::Replication::Ref<WorldTest::Walker> walker = world.Create<WorldTest::Walker>();
+            walker.Set(WorldTest::Steps {1});
         }
         stop = true;
         watcher.join();
@@ -277,9 +274,9 @@ MODULE(world, {
     });
 
     IT("keeps the tick off a new entity until its creator lets go, its creation callback included", {
-        Fixture fixture;
-        World &world                = fixture.world;
-        ReplicationManager *manager = fixture.manager;
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world                = fixture.world;
+        Framework::Networking::Replication::ReplicationManager *manager = fixture.manager;
         std::atomic<bool> inCallback {false};
         std::atomic<bool> ticking {false};
         std::atomic<bool> ticked {false};
@@ -306,9 +303,9 @@ MODULE(world, {
             ticked = true;
         });
         {
-            Ref<Walker> created = world.Create<Walker>();
+            Framework::Networking::Replication::Ref<WorldTest::Walker> created = world.Create<WorldTest::Walker>();
             letTheTickTry();
-            created.Set(Steps {1});
+            created.Set(WorldTest::Steps {1});
             tickedWhileHeld = ticked;
         }
         tick.join();
@@ -319,9 +316,9 @@ MODULE(world, {
     });
 
     IT("gives an empty handle to a thread that waited for an entity destroyed meanwhile", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
         std::atomic<bool> asking {false};
         std::atomic<bool> answered {false};
         bool resolved          = true;
@@ -329,10 +326,10 @@ MODULE(world, {
         bool destroyed         = false;
         std::thread waiter;
         {
-            const Ref<Walker> handle = world.Write<Walker>(walker);
+            const Framework::Networking::Replication::Ref<WorldTest::Walker> handle = world.Write<WorldTest::Walker>(walker);
             waiter                   = std::thread([&] {
                 asking   = true;
-                resolved = static_cast<bool>(world.Write<Walker>(walker));
+                resolved = static_cast<bool>(world.Write<WorldTest::Walker>(walker));
                 answered = true;
             });
             while (!asking) {
@@ -349,12 +346,12 @@ MODULE(world, {
         EQUALS(answeredWhileHeld, false);
         EQUALS(destroyed, true);
         EQUALS(resolved, false);
-        EQUALS(static_cast<bool>(world.Read<Walker>(walker)), false);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Walker>(walker)), false);
     });
 
     IT("destroys an entity whose creation callback throws, and hands the exception on", {
-        Fixture fixture;
-        World &world  = fixture.world;
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world  = fixture.world;
         int tornDown  = 0;
         uint64_t made = 0;
         fixture.manager->SetOnEntityCreated([&](uint64_t id) {
@@ -366,7 +363,7 @@ MODULE(world, {
         });
         bool threw = false;
         try {
-            const Ref<Walker> created = world.Create<Walker>();
+            const Framework::Networking::Replication::Ref<WorldTest::Walker> created = world.Create<WorldTest::Walker>();
         }
         catch (const std::runtime_error &) {
             threw = true;
@@ -379,23 +376,23 @@ MODULE(world, {
         EQUALS(tornDown, 1);
         EQUALS(world.HeldByThisThread(), false);
         // Nothing is left locked or half made: the next one is created and reached as usual.
-        const uint64_t next = fixture.Make<Walker>();
-        EQUALS(static_cast<bool>(world.Write<Walker>(next)), true);
+        const uint64_t next = fixture.Make<WorldTest::Walker>();
+        EQUALS(static_cast<bool>(world.Write<WorldTest::Walker>(next)), true);
     });
 
     IT("visits every entity of a type with the world held", {
-        Fixture fixture;
-        World &world = fixture.world;
-        fixture.Make<Walker>();
-        fixture.Make<Prop>();
-        fixture.Make<Walker>();
-        fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
+        fixture.Make<WorldTest::Walker>();
+        fixture.Make<WorldTest::Prop>();
+        fixture.Make<WorldTest::Walker>();
+        fixture.Make<WorldTest::Walker>();
 
         int visited     = 0;
         bool alwaysHeld = true;
-        world.ForEach<Walker>([&](Ref<Walker> &walker) {
+        world.ForEach<WorldTest::Walker>([&](Framework::Networking::Replication::Ref<WorldTest::Walker> &walker) {
             ++visited;
-            walker.Set(Steps {5});
+            walker.Set(WorldTest::Steps {5});
             alwaysHeld = alwaysHeld && world.HeldByThisThread();
         });
         EQUALS(visited, 3);
@@ -403,159 +400,159 @@ MODULE(world, {
         EQUALS(world.HeldByThisThread(), false);
 
         int stepped = 0;
-        world.ForEach<Walker>([&](Ref<Walker> &walker) {
-            stepped += StepsOf(walker);
+        world.ForEach<WorldTest::Walker>([&](Framework::Networking::Replication::Ref<WorldTest::Walker> &walker) {
+            stepped += WorldTest::StepsOf(walker);
         });
         EQUALS(stepped, 15);
     });
 
     IT("answers what type an id names and lists a type's ids", {
-        Fixture fixture;
-        World &world           = fixture.world;
-        const uint64_t walkerA = fixture.Make<Walker>();
-        const uint64_t prop    = fixture.Make<Prop>();
-        const uint64_t walkerB = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world           = fixture.world;
+        const uint64_t walkerA = fixture.Make<WorldTest::Walker>();
+        const uint64_t prop    = fixture.Make<WorldTest::Prop>();
+        const uint64_t walkerB = fixture.Make<WorldTest::Walker>();
 
-        EQUALS(world.Is<Walker>(walkerA), true);
-        EQUALS(world.Is<Prop>(walkerA), false);
-        EQUALS(world.Is<AnyEntity>(walkerA), true);
-        EQUALS(world.Is<Walker>(0), false);
-        EQUALS(world.Is<Walker>(walkerB + 1000), false);
-        EQUALS(world.Is<AnyEntity>(walkerB + 1000), false);
+        EQUALS(world.Is<WorldTest::Walker>(walkerA), true);
+        EQUALS(world.Is<WorldTest::Prop>(walkerA), false);
+        EQUALS(world.Is<Framework::Networking::Replication::AnyEntity>(walkerA), true);
+        EQUALS(world.Is<WorldTest::Walker>(0), false);
+        EQUALS(world.Is<WorldTest::Walker>(walkerB + 1000), false);
+        EQUALS(world.Is<Framework::Networking::Replication::AnyEntity>(walkerB + 1000), false);
 
-        const std::vector<uint64_t> walkers = world.IdsOf<Walker>();
+        const std::vector<uint64_t> walkers = world.IdsOf<WorldTest::Walker>();
         EQUALS(walkers.size(), size_t {2});
         EQUALS(walkers.size() == 2 && walkers[0] == std::min(walkerA, walkerB) && walkers[1] == std::max(walkerA, walkerB), true);
-        EQUALS(world.IdsOf<Prop>().size(), size_t {1});
-        EQUALS(world.IdsOf<AnyEntity>().size(), size_t {3});
+        EQUALS(world.IdsOf<WorldTest::Prop>().size(), size_t {1});
+        EQUALS(world.IdsOf<Framework::Networking::Replication::AnyEntity>().size(), size_t {3});
         {
             // With a handle held: both nest on it.
-            const Ref<Prop> held = world.Write<Prop>(prop);
-            EQUALS(world.Is<Walker>(walkerA), true);
-            EQUALS(world.IdsOf<Walker>().size(), size_t {2});
+            const Framework::Networking::Replication::Ref<WorldTest::Prop> held = world.Write<WorldTest::Prop>(prop);
+            EQUALS(world.Is<WorldTest::Walker>(walkerA), true);
+            EQUALS(world.IdsOf<WorldTest::Walker>().size(), size_t {2});
             EQUALS(world.HeldByThisThread(), true);
         }
         world.Destroy(walkerA);
-        EQUALS(world.Is<Walker>(walkerA), false);
-        EQUALS(world.IdsOf<Walker>().size(), size_t {1});
+        EQUALS(world.Is<WorldTest::Walker>(walkerA), false);
+        EQUALS(world.IdsOf<WorldTest::Walker>().size(), size_t {1});
     });
 
     IT("builds a registered state in place", {
-        Fixture fixture;
-        World &world = fixture.world;
-        world.EmplaceState<Ledger>(7);
-        const ConstRef<Ledger> ledger = world.Read<Ledger>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
+        world.EmplaceState<WorldTest::Ledger>(7);
+        const Framework::Networking::Replication::ConstRef<WorldTest::Ledger> ledger = world.Read<WorldTest::Ledger>();
         EQUALS(static_cast<bool>(ledger), true);
         const int start = ledger ? ledger->start : 0;
         EQUALS(start, 7);
     });
 
     IT("reaches registered state alone and together with an entity", {
-        Fixture fixture;
-        World &world = fixture.world;
-        world.RegisterState(std::make_unique<Registry>());
-        const uint64_t walker = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
+        world.RegisterState(std::make_unique<WorldTest::Registry>());
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
 
-        EQUALS(static_cast<bool>(world.Read<Unregistered>()), false);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Unregistered>()), false);
         {
-            Ref<Registry> registry = world.Write<Registry>();
+            Framework::Networking::Replication::Ref<WorldTest::Registry> registry = world.Write<WorldTest::Registry>();
             EQUALS(static_cast<bool>(registry), true);
             registry->records = 4;
         }
         {
-            ConstRef<Registry> registry = world.Read<Registry>();
+            Framework::Networking::Replication::ConstRef<WorldTest::Registry> registry = world.Read<WorldTest::Registry>();
             EQUALS(static_cast<bool>(registry), true);
             EQUALS(registry->records, 4);
         }
         {
-            auto [handle, registry] = world.Write<Walker, Registry>(walker);
+            auto [handle, registry] = world.Write<WorldTest::Walker, WorldTest::Registry>(walker);
             EQUALS(static_cast<bool>(handle), true);
             EQUALS(static_cast<bool>(registry), true);
-            handle.Set(Steps {++registry->records});
+            handle.Set(WorldTest::Steps {++registry->records});
         }
-        auto [registry, handle] = world.Read<Registry, Walker>(walker);
+        auto [registry, handle] = world.Read<WorldTest::Registry, WorldTest::Walker>(walker);
         EQUALS(registry->records, 5);
-        EQUALS(StepsOf(handle), 5);
+        EQUALS(WorldTest::StepsOf(handle), 5);
     });
 
     IT("lets a destruction callback take a handle on another entity", {
-        Fixture fixture;
-        World &world     = fixture.world;
-        const uint64_t a = fixture.Make<Walker>();
-        const uint64_t b = fixture.Make<Walker>();
-        const uint64_t c = fixture.Make<Prop>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world     = fixture.world;
+        const uint64_t a = fixture.Make<WorldTest::Walker>();
+        const uint64_t b = fixture.Make<WorldTest::Walker>();
+        const uint64_t c = fixture.Make<WorldTest::Prop>();
         int tornDown     = 0;
         fixture.manager->SetOnEntityDestroyed([&](uint64_t) {
             ++tornDown;
-            Ref<Prop> other = world.Write<Prop>(c);
+            Framework::Networking::Replication::Ref<WorldTest::Prop> other = world.Write<WorldTest::Prop>(c);
             if (other) {
-                AddUses(other, 1);
+                WorldTest::AddUses(other, 1);
             }
         });
         {
-            auto [first, second] = world.Write<Walker, Walker>(a, b);
+            auto [first, second] = world.Write<WorldTest::Walker, WorldTest::Walker>(a, b);
             EQUALS(world.Destroy(a), true);
             EQUALS(world.Destroy(b), true);
         }
         fixture.manager->SetOnEntityDestroyed({});
         EQUALS(tornDown, 2);
-        EQUALS(UsesOf(world.Read<Prop>(c)), 2);
+        EQUALS(WorldTest::UsesOf(world.Read<WorldTest::Prop>(c)), 2);
     });
 
     IT("reaches an entity of any type, and creates one by type id", {
-        Fixture fixture;
-        World &world          = fixture.world;
-        const uint64_t walker = fixture.Make<Walker>();
-        const uint64_t prop   = fixture.Make<Prop>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world          = fixture.world;
+        const uint64_t walker = fixture.Make<WorldTest::Walker>();
+        const uint64_t prop   = fixture.Make<WorldTest::Prop>();
         {
-            const Ref<AnyEntity> any = world.Write<AnyEntity>(prop);
+            const Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> any = world.Write<Framework::Networking::Replication::AnyEntity>(prop);
             EQUALS(static_cast<bool>(any), true);
             EQUALS(any.Id(), prop);
-            EQUALS(any.TypeId(), EntityTypeId<Prop>());
+            EQUALS(any.TypeId(), Framework::Networking::Replication::EntityTypeId<WorldTest::Prop>());
         }
-        EQUALS(static_cast<bool>(world.Read<AnyEntity>(walker + prop + 1)), false);
+        EQUALS(static_cast<bool>(world.Read<Framework::Networking::Replication::AnyEntity>(walker + prop + 1)), false);
         {
-            auto [base, typed] = world.Read<AnyEntity, Prop>(walker, prop);
+            auto [base, typed] = world.Read<Framework::Networking::Replication::AnyEntity, WorldTest::Prop>(walker, prop);
             EQUALS(static_cast<bool>(base), true);
             EQUALS(static_cast<bool>(typed), true);
         }
         int visited = 0;
-        world.ForEach<AnyEntity>([&](Ref<AnyEntity> &) {
+        world.ForEach<Framework::Networking::Replication::AnyEntity>([&](Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> &) {
             ++visited;
         });
         EQUALS(visited, 2);
 
         uint64_t made = 0;
         {
-            const Ref<AnyEntity> created = world.Create(EntityTypeId<Prop>());
+            const Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> created = world.Create(Framework::Networking::Replication::EntityTypeId<WorldTest::Prop>());
             EQUALS(static_cast<bool>(created), true);
             made = created.Id();
         }
-        EQUALS(static_cast<bool>(world.Read<Prop>(made)), true);
+        EQUALS(static_cast<bool>(world.Read<WorldTest::Prop>(made)), true);
         EQUALS(static_cast<bool>(world.Create(0x12345678u)), false);
     });
 
     IT("tells a state-change handler of a write at once, with the writer still holding the entity", {
-        Fixture fixture;
-        World &world            = fixture.world;
-        const uint64_t walker   = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world            = fixture.world;
+        const uint64_t walker   = fixture.Make<WorldTest::Walker>();
         int calls               = 0;
         bool heldInHandler      = false;
         uint64_t namedEntity    = 0;
         bool reachedTheEntity   = false;
-        const auto subscription = fixture.manager->AddStateChangeHandler({}, [&](const StateChange &change) {
+        const auto subscription = fixture.manager->AddStateChangeHandler({}, [&](const Framework::Networking::Replication::StateChange &change) {
             ++calls;
             heldInHandler = world.HeldByThisThread();
             namedEntity   = change.entity;
             // What a script's handler does: read the entity it was told about, which nests.
-            reachedTheEntity = static_cast<bool>(world.Read<Walker>(change.entity));
+            reachedTheEntity = static_cast<bool>(world.Read<WorldTest::Walker>(change.entity));
         });
         {
-            const Ref<Walker> held = world.Write<Walker>(walker);
-            StateValue value;
-            value.type   = StateValue::Type::Number;
+            const Framework::Networking::Replication::Ref<WorldTest::Walker> held = world.Write<WorldTest::Walker>(walker);
+            Framework::Networking::Replication::StateValue value;
+            value.type   = Framework::Networking::Replication::StateValue::Type::Number;
             value.number = 4.0;
-            EQUALS(StateBag::Set(held.Entity(), "fuel", value) == StateBag::WriteResult::Applied, true);
+            EQUALS(Framework::Networking::Replication::StateBag::Set(held.Entity(), "fuel", value) == Framework::Networking::Replication::StateBag::WriteResult::Applied, true);
             EQUALS(calls, 1);
         }
         fixture.manager->RemoveStateChangeHandler(subscription);
@@ -566,79 +563,79 @@ MODULE(world, {
     });
 
     IT("keeps the viewer map by id, and moves the Avatar component with it", {
-        Fixture fixture;
-        World &world                  = fixture.world;
-        ReplicationManager *manager   = fixture.manager;
-        const uint64_t first          = fixture.Make<Walker>();
-        const uint64_t second         = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world                  = fixture.world;
+        Framework::Networking::Replication::ReplicationManager *manager   = fixture.manager;
+        const uint64_t first          = fixture.Make<WorldTest::Walker>();
+        const uint64_t second         = fixture.Make<WorldTest::Walker>();
         const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(81));
         EQUALS(manager->GetViewerId(guid), uint64_t {0});
 
         manager->SetViewer(guid, first);
         EQUALS(manager->GetViewerId(guid), first);
-        EQUALS(world.Read<Walker>(first).Has<Avatar>(), true);
-        EQUALS(world.Read<Walker>(first).Get<Avatar>()->player == guid, true);
+        EQUALS(world.Read<WorldTest::Walker>(first).Has<Framework::Networking::Replication::Avatar>(), true);
+        EQUALS(world.Read<WorldTest::Walker>(first).Get<Framework::Networking::Replication::Avatar>()->player == guid, true);
 
         // A replaced avatar loses the component at once.
         manager->SetViewer(guid, second);
         EQUALS(manager->GetViewerId(guid), second);
-        EQUALS(world.Read<Walker>(first).Has<Avatar>(), false);
-        EQUALS(world.Read<Walker>(second).Has<Avatar>(), true);
+        EQUALS(world.Read<WorldTest::Walker>(first).Has<Framework::Networking::Replication::Avatar>(), false);
+        EQUALS(world.Read<WorldTest::Walker>(second).Has<Framework::Networking::Replication::Avatar>(), true);
         EQUALS(manager->GetViewerIds().size(), size_t {1});
 
         // From inside a handle's scope too: the calls nest on it.
         {
-            const Ref<Walker> held = world.Write<Walker>(first);
+            const Framework::Networking::Replication::Ref<WorldTest::Walker> held = world.Write<WorldTest::Walker>(first);
             manager->SetViewer(guid, held.Id());
-            EQUALS(held.Has<Avatar>(), true);
+            EQUALS(held.Has<Framework::Networking::Replication::Avatar>(), true);
         }
-        EQUALS(world.Read<Walker>(second).Has<Avatar>(), false);
+        EQUALS(world.Read<WorldTest::Walker>(second).Has<Framework::Networking::Replication::Avatar>(), false);
 
         manager->ClearViewer(guid);
         EQUALS(manager->GetViewerId(guid), uint64_t {0});
         EQUALS(manager->GetViewerIds().empty(), true);
-        EQUALS(world.Read<Walker>(first).Has<Avatar>(), false);
+        EQUALS(world.Read<WorldTest::Walker>(first).Has<Framework::Networking::Replication::Avatar>(), false);
     });
 
     IT("sets a player's avatar up through its handle, and leaves an empty handle alone", {
-        Fixture fixture;
-        World &world                  = fixture.world;
-        ReplicationManager &manager   = *fixture.manager;
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world                  = fixture.world;
+        Framework::Networking::Replication::ReplicationManager &manager   = *fixture.manager;
         const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(91));
         uint64_t avatar               = 0;
         uint64_t prop                 = 0;
         {
-            const Ref<Walker> created = world.Create<Walker>();
-            Framework::World::Archetypes::PlayerArchetype().SetupServer<Walker>(manager, created, guid);
+            const Framework::Networking::Replication::Ref<WorldTest::Walker> created = world.Create<WorldTest::Walker>();
+            Framework::World::Archetypes::PlayerArchetype().SetupServer<WorldTest::Walker>(manager, created, guid);
             avatar = created.Id();
         }
         {
             // No such connection: the server keeps the entity.
-            const Ref<Prop> created = world.Create<Prop>();
-            Framework::World::Archetypes::StreamingArchetype().SetupServer<Prop>(manager, created, guid);
+            const Framework::Networking::Replication::Ref<WorldTest::Prop> created = world.Create<WorldTest::Prop>();
+            Framework::World::Archetypes::StreamingArchetype().SetupServer<WorldTest::Prop>(manager, created, guid);
             prop = created.Id();
         }
-        Framework::World::Archetypes::PlayerArchetype().SetupServer<Walker>(manager, world.Write<Walker>(avatar + prop + 1), guid);
+        Framework::World::Archetypes::PlayerArchetype().SetupServer<WorldTest::Walker>(manager, world.Write<WorldTest::Walker>(avatar + prop + 1), guid);
 
         EQUALS(manager.GetViewerId(guid), avatar);
         EQUALS(manager.GetViewerIds().size(), size_t {1});
-        EQUALS(world.Read<Walker>(avatar).Has<Avatar>(), true);
-        EQUALS(world.Read<Prop>(prop).Has<Avatar>(), false);
+        EQUALS(world.Read<WorldTest::Walker>(avatar).Has<Framework::Networking::Replication::Avatar>(), true);
+        EQUALS(world.Read<WorldTest::Prop>(prop).Has<Framework::Networking::Replication::Avatar>(), false);
         EQUALS(manager.GetOwner(prop) == MafiaNet::UNASSIGNED_PEER_GUID, true);
     });
 
     IT("says whether an id names an entity, from inside a handle's scope too", {
-        Fixture fixture;
-        World &world     = fixture.world;
-        const uint64_t a = fixture.Make<Walker>();
-        const uint64_t b = fixture.Make<Prop>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world     = fixture.world;
+        const uint64_t a = fixture.Make<WorldTest::Walker>();
+        const uint64_t b = fixture.Make<WorldTest::Prop>();
 
         EQUALS(world.Exists(a), true);
         EQUALS(world.Exists(b), true);
         EQUALS(world.Exists(0), false);
         EQUALS(world.Exists(b + 1000), false);
         {
-            const auto walker = world.Write<Walker>(a);
+            const auto walker = world.Write<WorldTest::Walker>(a);
             EQUALS(world.Exists(a), true);
             EQUALS(world.Exists(b), true);
             EQUALS(world.Destroy(a), true);
@@ -650,52 +647,52 @@ MODULE(world, {
     });
 
     IT("says what type an id names", {
-        Fixture fixture;
-        World &world     = fixture.world;
-        const uint64_t a = fixture.Make<Walker>();
-        const uint64_t b = fixture.Make<Prop>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world     = fixture.world;
+        const uint64_t a = fixture.Make<WorldTest::Walker>();
+        const uint64_t b = fixture.Make<WorldTest::Prop>();
 
-        EQUALS(world.TypeIdOf(a), EntityTypeId<Walker>());
-        EQUALS(world.TypeIdOf(b), EntityTypeId<Prop>());
+        EQUALS(world.TypeIdOf(a), Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>());
+        EQUALS(world.TypeIdOf(b), Framework::Networking::Replication::EntityTypeId<WorldTest::Prop>());
         EQUALS(world.TypeIdOf(b + 1000), 0u);
         uint32_t whileHeld = 0;
         {
-            auto [walker, prop] = world.Write<Walker, Prop>(a, b);
+            auto [walker, prop] = world.Write<WorldTest::Walker, WorldTest::Prop>(a, b);
             whileHeld           = world.TypeIdOf(a);
         }
-        EQUALS(whileHeld, EntityTypeId<Walker>());
+        EQUALS(whileHeld, Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>());
         EQUALS(world.Destroy(a), true);
         EQUALS(world.TypeIdOf(a), 0u);
     });
 
     IT("gives an entity's id through either kind of handle, and 0 through an empty one", {
-        Fixture fixture;
-        World &world     = fixture.world;
-        const uint64_t a = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world     = fixture.world;
+        const uint64_t a = fixture.Make<WorldTest::Walker>();
 
-        EQUALS(world.Read<Walker>(a).Id(), a);
-        EQUALS(world.Write<Walker>(a).Id(), a);
-        EQUALS(world.Read<Walker>(a + 1000).Id(), uint64_t {0});
-        const Ref<Walker> empty;
+        EQUALS(world.Read<WorldTest::Walker>(a).Id(), a);
+        EQUALS(world.Write<WorldTest::Walker>(a).Id(), a);
+        EQUALS(world.Read<WorldTest::Walker>(a + 1000).Id(), uint64_t {0});
+        const Framework::Networking::Replication::Ref<WorldTest::Walker> empty;
         EQUALS(empty.Id(), uint64_t {0});
         EQUALS(empty.TypeId(), 0u);
-        EQUALS(world.Read<AnyEntity>(a).Id(), a);
+        EQUALS(world.Read<Framework::Networking::Replication::AnyEntity>(a).Id(), a);
     });
 
     IT("lets a handle go before the end of its scope", {
-        Fixture fixture;
-        World &world     = fixture.world;
-        const uint64_t a = fixture.Make<Walker>();
-        const uint64_t b = fixture.Make<Prop>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world     = fixture.world;
+        const uint64_t a = fixture.Make<WorldTest::Walker>();
+        const uint64_t b = fixture.Make<WorldTest::Prop>();
 
-        auto prop = world.Read<Prop>(b);
+        auto prop = world.Read<WorldTest::Prop>(b);
         EQUALS(world.HeldByThisThread(), true);
         prop.Reset();
         EQUALS(static_cast<bool>(prop), false);
         EQUALS(prop.Id(), uint64_t {0});
         EQUALS(world.HeldByThisThread(), false);
         // Which is what makes asking to write legal after a read.
-        auto walker = world.Write<Walker>(a);
+        auto walker = world.Write<WorldTest::Walker>(a);
         EQUALS(static_cast<bool>(walker), true);
         walker.Reset();
         EQUALS(world.HeldByThisThread(), false);
@@ -703,25 +700,25 @@ MODULE(world, {
         prop.Reset();
         walker.Reset();
         EQUALS(world.HeldByThisThread(), false);
-        EQUALS(static_cast<bool>(world.Write<Walker>(a)), true);
+        EQUALS(static_cast<bool>(world.Write<WorldTest::Walker>(a)), true);
     });
 
     IT("visits entities for reading, and stops a walk when its callback says so", {
-        Fixture fixture;
-        World &world = fixture.world;
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
         std::vector<uint64_t> walkers;
         for (int i = 0; i < 5; ++i) {
-            walkers.push_back(fixture.Make<Walker>());
+            walkers.push_back(fixture.Make<WorldTest::Walker>());
         }
-        fixture.Make<Prop>();
+        fixture.Make<WorldTest::Prop>();
 
         // Reading: every walker, by ascending id, shared with another reader.
         std::vector<uint64_t> read;
         std::atomic<int> shared {0};
-        world.ForEachRead<Walker>([&](ConstRef<Walker> &walker) {
+        world.ForEachRead<WorldTest::Walker>([&](Framework::Networking::Replication::ConstRef<WorldTest::Walker> &walker) {
             read.push_back(walker.Id());
             std::thread other([&] {
-                if (world.Read<Walker>(read.back())) {
+                if (world.Read<WorldTest::Walker>(read.back())) {
                     ++shared;
                 }
             });
@@ -731,40 +728,40 @@ MODULE(world, {
         EQUALS(shared.load(), 5);
 
         int visited = 0;
-        world.ForEachRead<Walker>([&](ConstRef<Walker> &) {
-            return ++visited == 3 ? Walk::Stop : Walk::Continue;
+        world.ForEachRead<WorldTest::Walker>([&](Framework::Networking::Replication::ConstRef<WorldTest::Walker> &) {
+            return ++visited == 3 ? Framework::Networking::Replication::Walk::Stop : Framework::Networking::Replication::Walk::Continue;
         });
         EQUALS(visited, 3);
         int written = 0;
-        world.ForEach<Walker>([&](Ref<Walker> &walker) {
-            AddSteps(walker, 1);
-            return ++written == 3 ? Walk::Stop : Walk::Continue;
+        world.ForEach<WorldTest::Walker>([&](Framework::Networking::Replication::Ref<WorldTest::Walker> &walker) {
+            WorldTest::AddSteps(walker, 1);
+            return ++written == 3 ? Framework::Networking::Replication::Walk::Stop : Framework::Networking::Replication::Walk::Continue;
         });
         EQUALS(written, 3);
         int stepped = 0;
-        world.ForEach<Walker>([&](Ref<Walker> &walker) {
-            stepped += StepsOf(walker);
+        world.ForEach<WorldTest::Walker>([&](Framework::Networking::Replication::Ref<WorldTest::Walker> &walker) {
+            stepped += WorldTest::StepsOf(walker);
         });
         EQUALS(stepped, 3);
         EQUALS(world.HeldByThisThread(), false);
     });
 
     IT("runs work put off until the thread holds nothing", {
-        Fixture fixture;
-        World &world     = fixture.world;
-        const uint64_t a = fixture.Make<Walker>();
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world     = fixture.world;
+        const uint64_t a = fixture.Make<WorldTest::Walker>();
         int ran          = 0;
-        World::WhenNoneHeld([&] {
+        Framework::Networking::Replication::World::WhenNoneHeld([&] {
             ++ran;
         });
         EQUALS(ran, 1);
         {
-            auto walker = world.Write<Walker>(a);
-            World::WhenNoneHeld([&] {
+            auto walker = world.Write<WorldTest::Walker>(a);
+            Framework::Networking::Replication::World::WhenNoneHeld([&] {
                 ++ran;
             });
             {
-                auto again = world.Read<Walker>(a);
+                auto again = world.Read<WorldTest::Walker>(a);
             }
             EQUALS(ran, 1);
         }

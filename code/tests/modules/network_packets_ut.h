@@ -111,7 +111,6 @@ namespace NetworkPacketsTest {
 // id mid-timestamp and faked an ID_CONNECTION_LOST), plus serialize/deserialize round-trips of the
 // RPC payloads so a write/read asymmetry can't slip through.
 MODULE(network_packets, {
-    using Framework::Networking::NetworkPeer;
     namespace RPC = Framework::Networking::RPC;
 
     IT("resolves the packet id after a full ID_TIMESTAMP + Time prefix", {
@@ -123,7 +122,7 @@ MODULE(network_packets, {
         buf.push_back(static_cast<uint8_t>(ID_ECS_REPLICATION));
         buf.push_back(0x42);
 
-        const int offset = NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size()));
+        const int offset = Framework::Networking::NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size()));
         EQUALS(offset, 1 + static_cast<int>(sizeof(MafiaNet::Time)));
         // The decisive check: the byte at the offset is the real id, not a timestamp byte.
         EQUALS(buf[static_cast<size_t>(offset)], static_cast<uint8_t>(ID_ECS_REPLICATION));
@@ -131,29 +130,29 @@ MODULE(network_packets, {
 
     IT("returns offset 0 for a packet without a timestamp", {
         std::vector<uint8_t> buf = {static_cast<uint8_t>(ID_CONNECTION_REQUEST_ACCEPTED), 0x01, 0x02};
-        EQUALS(NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size())), 0);
+        EQUALS(Framework::Networking::NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size())), 0);
     });
 
     IT("rejects a truncated ID_TIMESTAMP frame", {
         // Starts with ID_TIMESTAMP but can't hold the 8-byte Time plus a real id: malformed -> -1.
         std::vector<uint8_t> buf = {static_cast<uint8_t>(ID_TIMESTAMP), 0x00, 0x01};
-        EQUALS(NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size())), -1);
+        EQUALS(Framework::Networking::NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size())), -1);
     });
 
     IT("rejects an empty datagram", {
-        EQUALS(NetworkPeer::ResolvePacketDataOffset(nullptr, 0), -1);
+        EQUALS(Framework::Networking::NetworkPeer::ResolvePacketDataOffset(nullptr, 0), -1);
     });
 
     IT("lets only application ids sit behind a timestamp", {
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_ECS_REPLICATION), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_USER_PACKET_ENUM), true);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_USER_PACKET_ENUM + 5), true);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_NEW_INCOMING_CONNECTION), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_CONNECTION_LOST), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_DISCONNECTION_NOTIFICATION), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_SESSION_CONFIG_REQUEST), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_SESSION_CONFIG_ABANDONED), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_READY_EVENT_SET), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_ECS_REPLICATION), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_USER_PACKET_ENUM), true);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_USER_PACKET_ENUM + 5), true);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_NEW_INCOMING_CONNECTION), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_CONNECTION_LOST), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_DISCONNECTION_NOTIFICATION), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_SESSION_CONFIG_REQUEST), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_SESSION_CONFIG_ABANDONED), false);
+        EQUALS(Framework::Networking::NetworkPeer::IsAllowedBehindTimestamp(ID_READY_EVENT_SET), false);
     });
 
     IT("dispatches voice frames without unknown-packet spam and logs unclaimed packets", {
@@ -221,11 +220,10 @@ MODULE(network_packets, {
     });
 
     IT("hands a server handler the sender and the world", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
-        Replication::World &world = net.server.GetReplicationManager()->GetWorld();
+        Framework::Networking::Replication::World &world = net.server.GetReplicationManager()->GetWorld();
         uint64_t avatarId         = 0;
         {
             auto avatar = world.Create<NetworkPacketsTest::Avatar>();
@@ -236,10 +234,10 @@ MODULE(network_packets, {
         int calls = 0;
         MafiaNet::PeerGuid seenGuid = MafiaNet::UNASSIGNED_PEER_GUID;
         uint64_t seenAvatar = 0;
-        const Replication::World *seenWorld = nullptr;
+        const Framework::Networking::Replication::World *seenWorld = nullptr;
         bool seenSlot       = false;
         std::string seenText;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Sender sender, Replication::World &handlerWorld) {
+        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
             ++calls;
             seenGuid   = sender.Guid();
             seenWorld  = &handlerWorld;
@@ -271,7 +269,6 @@ MODULE(network_packets, {
     });
 
     IT("warns of a handler that holds up the packets behind it, once for a burst, naming its RPC", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
@@ -291,7 +288,7 @@ MODULE(network_packets, {
 
         int calls = 0;
         int sleepMs = 30;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &, Sender, Replication::World &) {
+        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
             ++calls;
             std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
         });
@@ -338,7 +335,6 @@ MODULE(network_packets, {
     });
 
     IT("tells a payload whose read ran past what was sent from one that was all there", {
-        using namespace Framework::Networking;
         RPC::ChatMessage sent {};
         sent.text   = "Lumos";
         sent.author = "Hermione";
@@ -396,7 +392,6 @@ MODULE(network_packets, {
     });
 
     IT("accepts a payload of quantized values, which do not write back the bits they were read from", {
-        using namespace Framework::Networking;
         // A compressed float keeps 16 bits and a normalized quaternion three 16-bit components: decoded and
         // written again, neither gives the same bits for every input, and a Serialize that changes what it
         // writes gives the handler something else than was sent. Only the read counts.
@@ -423,14 +418,13 @@ MODULE(network_packets, {
     });
 
     IT("hands a handler every quantized payload a client sends", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
         std::vector<bool> seen(1000, false);
         int calls      = 0;
         int mismatched = 0;
-        net.server.RegisterRPC<NetworkPacketsTest::Quantized>([&](const NetworkPacketsTest::Quantized &payload, Sender, Replication::World &) {
+        net.server.RegisterRPC<NetworkPacketsTest::Quantized>([&](const NetworkPacketsTest::Quantized &payload, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
             ++calls;
             NetworkPacketsTest::Quantized expected;
             expected.Set(payload.sequence);
@@ -456,7 +450,6 @@ MODULE(network_packets, {
     });
 
     IT("drops an RPC whose payload was cut short before its handler, counts it and says so", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
@@ -475,11 +468,11 @@ MODULE(network_packets, {
         logger->set_level(spdlog::level::warn);
 
         std::vector<std::string> texts;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Sender, Replication::World &) {
+        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
             texts.push_back(message.text);
         });
         int rawCalls = 0;
-        net.server.RegisterRawRPC(FW_RPC_IDENTIFIER("Test::NetworkPackets::Raw"), [&](MafiaNet::BitStream *, Sender, Replication::World &) {
+        net.server.RegisterRawRPC(FW_RPC_IDENTIFIER("Test::NetworkPackets::Raw"), [&](MafiaNet::BitStream *, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
             ++rawCalls;
         });
 
@@ -521,7 +514,6 @@ MODULE(network_packets, {
     });
 
     IT("loses only its own packet when a handler throws, with nothing left held", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
@@ -539,7 +531,7 @@ MODULE(network_packets, {
         logger->sinks().push_back(logs);
         logger->set_level(spdlog::level::err);
 
-        Replication::World &world = net.server.GetReplicationManager()->GetWorld();
+        Framework::Networking::Replication::World &world = net.server.GetReplicationManager()->GetWorld();
         uint64_t avatarId         = 0;
         {
             auto avatar = world.Create<NetworkPacketsTest::Avatar>();
@@ -548,11 +540,11 @@ MODULE(network_packets, {
         }
         std::vector<std::string> handled;
         int deferredRan = 0;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Sender sender, Replication::World &handlerWorld) {
+        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
             auto avatar = handlerWorld.Write<NetworkPacketsTest::Avatar>(sender.Avatar());
             if (message.text == "throw") {
                 // With an entity held and work put off until it is let go, as a real handler may have.
-                Replication::World::WhenNoneHeld([&] {
+                Framework::Networking::Replication::World::WhenNoneHeld([&] {
                     ++deferredRan;
                 });
                 throw std::runtime_error("the handler gave up");
@@ -593,13 +585,12 @@ MODULE(network_packets, {
     });
 
     IT("gives a sender without an avatar the id 0", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
         int calls = 0;
         uint64_t seenAvatar = 1;
-        net.server.RegisterRawRPC(RPC::ChatMessage::kIdentifier, [&](MafiaNet::BitStream *, Sender sender, Replication::World &) {
+        net.server.RegisterRawRPC(RPC::ChatMessage::kIdentifier, [&](MafiaNet::BitStream *, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             ++calls;
             seenAvatar = sender.Avatar();
         });
@@ -611,12 +602,11 @@ MODULE(network_packets, {
     });
 
     IT("replies to the sender only", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
-        auto bystander = std::make_unique<NetworkClient>("127.0.0.1");
-        bystander->SetBuildToken(NetworkPeer::kBuildVerificationDisabledToken);
+        auto bystander = std::make_unique<Framework::Networking::NetworkClient>("127.0.0.1");
+        bystander->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
         EQUALS(static_cast<bool>(bystander->Connect("127.0.0.1", net.rig.port, "", "")), true);
         EQUALS(net.rig.PumpUntil([&] {
             bystander->Update();
@@ -632,7 +622,7 @@ MODULE(network_packets, {
         bystander->RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &, MafiaNet::Packet *) {
             ++bystanderGot;
         });
-        net.server.RegisterRPC<RPC::ChatMessage>([](const RPC::ChatMessage &message, Sender sender, Replication::World &) {
+        net.server.RegisterRPC<RPC::ChatMessage>([](const RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             RPC::ChatMessage reply {};
             reply.text = "re: " + message.text;
             sender.Reply(reply);
@@ -658,18 +648,17 @@ MODULE(network_packets, {
     });
 
     IT("drops the sender with the reason given", {
-        using namespace Framework::Networking;
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
-        net.server.RegisterRPC<RPC::ChatMessage>([](const RPC::ChatMessage &, Sender sender, Replication::World &) {
+        net.server.RegisterRPC<RPC::ChatMessage>([](const RPC::ChatMessage &, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             sender.Drop("Chat is closed.");
         });
 
         RPC::ChatMessage message {};
         net.client.BroadcastRPC(message);
         EQUALS(net.rig.PumpUntil([&] { return net.rig.seen.clientDisconnected && net.server.GetPlayerCount() == 0u; }), true);
-        EQUALS(net.rig.seen.reason == DisconnectionReason::KICKED_CUSTOM, true);
+        EQUALS(net.rig.seen.reason == Framework::Networking::DisconnectionReason::KICKED_CUSTOM, true);
         STREQUALS(net.rig.seen.customReason.c_str(), "Chat is closed.");
     });
 
@@ -773,15 +762,14 @@ MODULE(network_packets, {
 
     // RakString's 16-bit length once cut these: 65536 bytes came out empty, 70000 as its first 4464.
     IT("round-trips script events past 64 KiB, up to the limit", {
-        using Framework::Integrations::Shared::RPC::EmitScriptEvent;
-        for (const size_t size : {size_t {0}, size_t {65535}, size_t {65536}, size_t {70000}, size_t {131072}, EmitScriptEvent::kMaxPayloadBytes}) {
+        for (const size_t size : {size_t {0}, size_t {65535}, size_t {65536}, size_t {70000}, size_t {131072}, Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxPayloadBytes}) {
             std::string json = "\"" + std::string(size >= 2 ? size - 2 : 0, 'x') + "\"";
             json.resize(size);
-            EmitScriptEvent out;
+            Framework::Integrations::Shared::RPC::EmitScriptEvent out;
             out.FromParameters("hmp:save", json);
             MafiaNet::BitStream bs;
             out.Serialize(&bs, true);
-            EmitScriptEvent in;
+            Framework::Integrations::Shared::RPC::EmitScriptEvent in;
             EQUALS(RPC::ReadChecked(&bs, in), true);
             STREQUALS(in.GetEventName().c_str(), "hmp:save");
             EQUALS(in.GetPayload().size(), size);
@@ -790,32 +778,29 @@ MODULE(network_packets, {
     });
 
     IT("says an event over a limit does not fit", {
-        using Framework::Integrations::Shared::RPC::EmitScriptEvent;
-        EQUALS(EmitScriptEvent::Fits("e", std::string(EmitScriptEvent::kMaxPayloadBytes, 'x')), true);
-        EQUALS(EmitScriptEvent::Fits("e", std::string(EmitScriptEvent::kMaxPayloadBytes + 1, 'x')), false);
-        EQUALS(EmitScriptEvent::Fits(std::string(EmitScriptEvent::kMaxNameBytes + 1, 'e'), "{}"), false);
+        EQUALS(Framework::Integrations::Shared::RPC::EmitScriptEvent::Fits("e", std::string(Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxPayloadBytes, 'x')), true);
+        EQUALS(Framework::Integrations::Shared::RPC::EmitScriptEvent::Fits("e", std::string(Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxPayloadBytes + 1, 'x')), false);
+        EQUALS(Framework::Integrations::Shared::RPC::EmitScriptEvent::Fits(std::string(Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxNameBytes + 1, 'e'), "{}"), false);
     });
 
     IT("never sends part of an event over the limit", {
-        using Framework::Integrations::Shared::RPC::EmitScriptEvent;
-        EmitScriptEvent out;
-        out.FromParameters("e", std::string(EmitScriptEvent::kMaxPayloadBytes + 1, 'x'));
+        Framework::Integrations::Shared::RPC::EmitScriptEvent out;
+        out.FromParameters("e", std::string(Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxPayloadBytes + 1, 'x'));
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
-        EmitScriptEvent in;
+        Framework::Integrations::Shared::RPC::EmitScriptEvent in;
         EQUALS(RPC::ReadChecked(&bs, in), true);
         EQUALS(in.GetEventName().empty() && in.GetPayload().empty(), true);
     });
 
     IT("refuses a script event whose length is over the limit or past what was sent", {
-        using Framework::Integrations::Shared::RPC::EmitScriptEvent;
         {
             // Announces 4 GiB: nothing is allocated, and the event comes out empty, which receivers drop.
             MafiaNet::BitStream bs;
             bs.Write(uint32_t {1});
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("e"), 1);
             bs.Write(uint32_t {0xFFFFFFFF});
-            EmitScriptEvent in;
+            Framework::Integrations::Shared::RPC::EmitScriptEvent in;
             RPC::ReadChecked(&bs, in);
             EQUALS(in.GetEventName().empty() && in.GetPayload().empty(), true);
         }
@@ -824,9 +809,9 @@ MODULE(network_packets, {
             MafiaNet::BitStream bs;
             bs.Write(uint32_t {1});
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("e"), 1);
-            bs.Write(static_cast<uint32_t>(EmitScriptEvent::kMaxPayloadBytes));
+            bs.Write(static_cast<uint32_t>(Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxPayloadBytes));
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("0123456789"), 10);
-            EmitScriptEvent in;
+            Framework::Integrations::Shared::RPC::EmitScriptEvent in;
             EQUALS(RPC::ReadChecked(&bs, in), false);
         }
         {
@@ -836,7 +821,7 @@ MODULE(network_packets, {
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("e"), 1);
             bs.Write(uint32_t {4096});
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("0123456789"), 10);
-            const EmitScriptEvent in = RPC::Read<EmitScriptEvent>(&bs);
+            const Framework::Integrations::Shared::RPC::EmitScriptEvent in = RPC::Read<Framework::Integrations::Shared::RPC::EmitScriptEvent>(&bs);
             EQUALS(in.GetEventName().empty() && in.GetPayload().empty(), true);
         }
     });

@@ -32,8 +32,6 @@
 // network behind it: the shape the server has once packets are handled on their own thread. Nothing
 // here is timing-dependent, so it is also what a ThreadSanitizer job runs.
 namespace ReplicationThreadsTest {
-    using namespace Framework::Networking::Replication;
-
     struct Avatar final {
         static constexpr const char *kTypeName = "Test::Threads::Avatar";
     };
@@ -58,16 +56,16 @@ namespace ReplicationThreadsTest {
         uint64_t created = 0;
     };
 
-    inline void MoveTo(Ref<AnyEntity> &entity, const glm::vec3 &position) {
-        entity.Modify<Transform>([&](Transform &transform) {
+    inline void MoveTo(Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> &entity, const glm::vec3 &position) {
+        entity.Modify<Framework::Networking::Replication::Transform>([&](Framework::Networking::Replication::Transform &transform) {
             transform.position = position;
             transform.velocity = glm::vec3(1.0f, 0.0f, 0.0f);
         });
     }
 
     // What a packet handler or a script does, over and over: create, write, hand over, flag, destroy.
-    inline void UseTheWorld(ReplicationManager *manager, uint32_t seed, const std::atomic<bool> &stop, Ledger &ledger) {
-        World &world = manager->GetWorld();
+    inline void UseTheWorld(Framework::Networking::Replication::ReplicationManager *manager, uint32_t seed, const std::atomic<bool> &stop, Ledger &ledger) {
+        Framework::Networking::Replication::World &world = manager->GetWorld();
         std::mt19937 rng(seed);
         const auto pick = [&rng](size_t count) {
             return static_cast<size_t>(rng() % count);
@@ -82,7 +80,7 @@ namespace ReplicationThreadsTest {
             switch (rng() % 10) {
             case 0:
             case 1: {
-                Ref<AnyEntity> created = world.Create((rng() & 1) != 0 ? EntityTypeId<Mob>() : EntityTypeId<Prop>());
+                Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> created = world.Create((rng() & 1) != 0 ? Framework::Networking::Replication::EntityTypeId<Mob>() : Framework::Networking::Replication::EntityTypeId<Prop>());
                 MoveTo(created, somewhere());
                 ledger.alive.push_back(created.Id());
                 ++ledger.created;
@@ -102,19 +100,19 @@ namespace ReplicationThreadsTest {
             }
             case 3: {
                 // A player walks: its avatar is what interest is centred on.
-                if (Ref<AnyEntity> held = world.Write(manager->GetViewerId(anyPlayer()))) {
+                if (Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> held = world.Write(manager->GetViewerId(anyPlayer()))) {
                     MoveTo(held, somewhere());
                 }
                 break;
             }
             case 4: {
                 if (!ledger.alive.empty()) {
-                    if (Ref<AnyEntity> held = world.Write(ledger.alive[pick(ledger.alive.size())])) {
+                    if (Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> held = world.Write(ledger.alive[pick(ledger.alive.size())])) {
                         MoveTo(held, somewhere());
-                        StateValue value;
-                        value.type   = StateValue::Type::Number;
+                        Framework::Networking::Replication::StateValue value;
+                        value.type   = Framework::Networking::Replication::StateValue::Type::Number;
                         value.number = static_cast<double>(rng() % 100);
-                        StateBag::Set(held.Entity(), (rng() & 1) != 0 ? "fuel" : "paint", value, (rng() & 3) == 0 ? StateScope::Owner : StateScope::Broadcast);
+                        Framework::Networking::Replication::StateBag::Set(held.Entity(), (rng() & 1) != 0 ? "fuel" : "paint", value, (rng() & 3) == 0 ? Framework::Networking::Replication::StateScope::Owner : Framework::Networking::Replication::StateScope::Broadcast);
                     }
                 }
                 break;
@@ -127,7 +125,7 @@ namespace ReplicationThreadsTest {
                     if ((rng() & 1) != 0) {
                         manager->SetOwner(id, owner);
                     }
-                    else if (const Ref<AnyEntity> held = world.Write(id)) {
+                    else if (const Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> held = world.Write(id)) {
                         manager->SetOwner(held.Entity(), owner);
                         manager->ForceState(held.Entity());
                     }
@@ -137,11 +135,11 @@ namespace ReplicationThreadsTest {
             case 6: {
                 // Who may see it, and where it is.
                 if (!ledger.alive.empty()) {
-                    if (const Ref<AnyEntity> held = world.Write(ledger.alive[pick(ledger.alive.size())])) {
+                    if (const Framework::Networking::Replication::Ref<Framework::Networking::Replication::AnyEntity> held = world.Write(ledger.alive[pick(ledger.alive.size())])) {
                         if ((rng() & 1) != 0) {
-                            ViewerFilter filter;
+                            Framework::Networking::Replication::ViewerFilter filter;
                             filter.except.push_back(anyPlayer());
-                            manager->SetViewerFilter(held.Entity(), (rng() & 1) != 0 ? filter : ViewerFilter {});
+                            manager->SetViewerFilter(held.Entity(), (rng() & 1) != 0 ? filter : Framework::Networking::Replication::ViewerFilter {});
                         }
                         else {
                             manager->SetStreamTarget(held.Id(), (rng() & 3) == 0 ? anyPlayer() : MafiaNet::UNASSIGNED_PEER_GUID);
@@ -156,7 +154,7 @@ namespace ReplicationThreadsTest {
                 const MafiaNet::PeerGuid player = anyPlayer();
                 const uint64_t old              = manager->GetViewerId(player);
                 {
-                    Ref<Avatar> avatar = world.Create<Avatar>();
+                    Framework::Networking::Replication::Ref<Avatar> avatar = world.Create<Avatar>();
                     MoveTo(avatar, somewhere());
                     ++ledger.created;
                     manager->SetViewer(player, avatar.Id());
@@ -183,9 +181,9 @@ namespace ReplicationThreadsTest {
             default: {
                 // Reads, several at once.
                 if (ledger.alive.size() >= 2) {
-                    auto [first, second] = world.Read<AnyEntity, AnyEntity>(ledger.alive[pick(ledger.alive.size())], ledger.alive[pick(ledger.alive.size())]);
+                    auto [first, second] = world.Read<Framework::Networking::Replication::AnyEntity, Framework::Networking::Replication::AnyEntity>(ledger.alive[pick(ledger.alive.size())], ledger.alive[pick(ledger.alive.size())]);
                     if (first && second) {
-                        (void)glm::distance(first.Get<Transform>()->position, second.Get<Transform>()->position);
+                        (void)glm::distance(first.Get<Framework::Networking::Replication::Transform>()->position, second.Get<Framework::Networking::Replication::Transform>()->position);
                     }
                 }
                 break;
@@ -196,22 +194,20 @@ namespace ReplicationThreadsTest {
 } // namespace ReplicationThreadsTest
 
 MODULE(replication_threads, {
-    using namespace ReplicationThreadsTest;
-
     IT("keeps the world whole while two threads use it and a third runs the tick", {
-        EntityRegistry::Get().Register<ReplicationThreadsTest::Avatar>();
-        EntityRegistry::Get().Register<Prop>();
-        EntityRegistry::Get().Register<Mob>();
+        Framework::Networking::Replication::EntityRegistry::Get().Register<ReplicationThreadsTest::Avatar>();
+        Framework::Networking::Replication::EntityRegistry::Get().Register<ReplicationThreadsTest::Prop>();
+        Framework::Networking::Replication::EntityRegistry::Get().Register<ReplicationThreadsTest::Mob>();
         TestWorld::Server server(false);
-        ReplicationManager *manager = server.manager;
+        Framework::Networking::Replication::ReplicationManager *manager = server.manager;
         manager->ConfigureGrid(100.0f, -1000.0f, 1000.0f);
         manager->Start();
-        World &world = server.world;
+        Framework::Networking::Replication::World &world = server.world;
 
-        for (int player = 0; player < kPlayers; ++player) {
-            Ref<ReplicationThreadsTest::Avatar> avatar = world.Create<ReplicationThreadsTest::Avatar>();
-            MoveTo(avatar, glm::vec3(static_cast<float>(player * 30), 0.0f, 0.0f));
-            manager->SetViewer(PlayerGuid(player), avatar.Id());
+        for (int player = 0; player < ReplicationThreadsTest::kPlayers; ++player) {
+            Framework::Networking::Replication::Ref<ReplicationThreadsTest::Avatar> avatar = world.Create<ReplicationThreadsTest::Avatar>();
+            ReplicationThreadsTest::MoveTo(avatar, glm::vec3(static_cast<float>(player * 30), 0.0f, 0.0f));
+            manager->SetViewer(ReplicationThreadsTest::PlayerGuid(player), avatar.Id());
         }
 
         // Handlers as a game hangs them: told by id, they read the entity through the world.
@@ -220,7 +216,7 @@ MODULE(replication_threads, {
         manager->SetOnEntityDestroyed([&](uint64_t) {
             ++tornDown;
         });
-        const auto stateHandler = manager->AddStateChangeHandler({}, [&](const StateChange &change) {
+        const auto stateHandler = manager->AddStateChangeHandler({}, [&](const Framework::Networking::Replication::StateChange &change) {
             ++stateChanges;
             (void)static_cast<bool>(world.Read(change.entity));
         });
@@ -231,13 +227,13 @@ MODULE(replication_threads, {
         std::thread tick([&] {
             while (!stop) {
                 manager->Update();
-                World::Settle();
+                Framework::Networking::Replication::World::Settle();
                 heldAfterTick += world.HeldByThisThread() ? 1 : 0;
                 ++ticks;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         });
-        Ledger ledgers[2];
+        ReplicationThreadsTest::Ledger ledgers[2];
         bool heldAfterUse[2] = {false, false};
         std::thread users[2];
         for (int user = 0; user < 2; ++user) {
@@ -255,14 +251,14 @@ MODULE(replication_threads, {
 
         // One more tick on this thread, with nobody else about.
         manager->Update();
-        World::Settle();
+        Framework::Networking::Replication::World::Settle();
         manager->RemoveStateChangeHandler(stateHandler);
 
-        uint64_t created    = kPlayers;
+        uint64_t created    = ReplicationThreadsTest::kPlayers;
         uint64_t destroyed  = 0;
         uint64_t unresolved = 0;
         uint64_t stillThere = 0;
-        for (const Ledger &ledger : ledgers) {
+        for (const ReplicationThreadsTest::Ledger &ledger : ledgers) {
             created += ledger.created;
             destroyed += ledger.destroyed.size();
             for (const uint64_t id : ledger.alive) {
@@ -272,7 +268,7 @@ MODULE(replication_threads, {
                 stillThere += world.Exists(id) ? 1 : 0;
             }
         }
-        const uint64_t counted = world.IdsOf<AnyEntity>().size();
+        const uint64_t counted = world.IdsOf<Framework::Networking::Replication::AnyEntity>().size();
         uint64_t viewersGone   = 0;
         const auto viewers     = manager->GetViewerIds();
         for (const auto &[guid, id] : viewers) {
@@ -282,13 +278,13 @@ MODULE(replication_threads, {
         manager->SetOnEntityDestroyed({});
 
         EQUALS(ticks.load() > 0, true);
-        EQUALS(created > static_cast<uint64_t>(kPlayers), true);
+        EQUALS(created > static_cast<uint64_t>(ReplicationThreadsTest::kPlayers), true);
         EQUALS(stateChanges.load() > 0, true);
         EQUALS(unresolved, uint64_t {0});
         EQUALS(stillThere, uint64_t {0});
         EQUALS(counted, created - destroyed);
         EQUALS(tornDownCount, destroyed);
-        EQUALS(viewers.size(), static_cast<size_t>(kPlayers));
+        EQUALS(viewers.size(), static_cast<size_t>(ReplicationThreadsTest::kPlayers));
         EQUALS(viewersGone, uint64_t {0});
         EQUALS(heldAfterTick.load(), uint64_t {0});
         EQUALS(heldAfterUse[0] || heldAfterUse[1], false);

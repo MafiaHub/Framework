@@ -20,8 +20,6 @@
 #include <vector>
 
 namespace FontsTests {
-    using Framework::Integrations::Client::Scripting::Builtins::Fonts;
-
     // Only the four-byte tag is read before the atlas parses a face, so a tag and padding stand in for a font.
     inline std::string Face(const char (&tag)[5], size_t size = 256) {
         std::string bytes(tag, 4);
@@ -51,18 +49,17 @@ namespace FontsTests {
 
 MODULE(fonts, {
     IT("registers a family from the resource's own files and refuses anything else", {
-        using namespace FontsTests;
         auto &vfs = Framework::Utils::Vfs::Get();
         EQUALS(vfs.Init(nullptr), true);
-        const std::string regular = Face("\0\1\0\0"), bold = Face("OTTO", 300);
-        EQUALS(Mount("typefaces",
-                   {{"client.js", kScript}, {"fonts/regular.ttf", regular}, {"fonts/bold.otf", bold}, {"fonts/web.woff2", Face("wOF2")}, {"fonts/notes.txt", std::string(256, 'x')}, {"fonts/huge.ttf", Face("true", Fonts::kMaxFileBytes + 1)}}),
+        const std::string regular = FontsTests::Face("\0\1\0\0"), bold = FontsTests::Face("OTTO", 300);
+        EQUALS(FontsTests::Mount("typefaces",
+                   {{"client.js", FontsTests::kScript}, {"fonts/regular.ttf", regular}, {"fonts/bold.otf", bold}, {"fonts/web.woff2", FontsTests::Face("wOF2")}, {"fonts/notes.txt", std::string(256, 'x')}, {"fonts/huge.ttf", FontsTests::Face("true", Framework::Integrations::Client::Scripting::Builtins::Fonts::kMaxFileBytes + 1)}}),
             true);
-        EQUALS(Mount("neighbour", {{"client.js", "void 0;"}, {"secret.ttf", Face("true")}}), true);
+        EQUALS(FontsTests::Mount("neighbour", {{"client.js", "void 0;"}, {"secret.ttf", FontsTests::Face("true")}}), true);
 
-        std::vector<Registered> registered;
+        std::vector<FontsTests::Registered> registered;
         int cleared = 0;
-        Fonts::SetTarget(
+        Framework::Integrations::Client::Scripting::Builtins::Fonts::SetTarget(
             [&](const std::string &family, Framework::External::ImGUI::FontFamilySource faces) {
                 registered.push_back({family, std::move(faces)});
             },
@@ -81,7 +78,7 @@ MODULE(fonts, {
             {
                 Framework::Scripting::EngineScope scope(&engine);
                 const auto context = scope.Context();
-                Fonts::Register(scope.Isolate(), context, context->Global(), &manager);
+                Framework::Integrations::Client::Scripting::Builtins::Fonts::Register(scope.Isolate(), context, context->Global(), &manager);
             }
             EQUALS(manager.DiscoverResources(), 2u);
             EQUALS(static_cast<bool>(manager.StartAll()), true);
@@ -118,12 +115,12 @@ MODULE(fonts, {
             // A refused call registers none of its faces.
             EQUALS(registered.size(), 2u);
 
-            Fonts::Reset();
+            Framework::Integrations::Client::Scripting::Builtins::Fonts::Reset();
             EQUALS(cleared, 1);
             manager.StopAll();
-            Fonts::Shutdown();
+            Framework::Integrations::Client::Scripting::Builtins::Fonts::Shutdown();
         }
-        Fonts::SetTarget({}, {});
+        Framework::Integrations::Client::Scripting::Builtins::Fonts::SetTarget({}, {});
         engine.Shutdown();
         vfs.Unmount("typefaces.zip");
         vfs.Unmount("neighbour.zip");

@@ -16,13 +16,11 @@
 #include <vector>
 
 namespace D3D12BackendTests {
-    using Microsoft::WRL::ComPtr;
-
     // Stands in for the game's swapchain. After Free() it models freed memory: the game
     // destroyed it and kept ticking, and any call into it is a use-after-free.
     class FakeSwapChain final: public IDXGISwapChain3 {
-        ComPtr<ID3D12Device> _device;
-        ComPtr<ID3D12Resource> _buffer;
+        Microsoft::WRL::ComPtr<ID3D12Device> _device;
+        Microsoft::WRL::ComPtr<ID3D12Resource> _buffer;
         DXGI_SWAP_CHAIN_DESC1 _desc {};
         bool _freed = false;
 
@@ -215,12 +213,12 @@ namespace D3D12BackendTests {
     };
 
     struct Device {
-        ComPtr<ID3D12Device> device;
-        ComPtr<ID3D12CommandQueue> queue;
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
 
         bool Create() {
-            ComPtr<IDXGIFactory4> factory;
-            ComPtr<IDXGIAdapter> adapter;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+            Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
             if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)))) {
                 return false;
             }
@@ -285,20 +283,18 @@ namespace D3D12BackendTests {
 } // namespace D3D12BackendTests
 
 MODULE(d3d12_backend, {
-    using namespace D3D12BackendTests;
-
     IT("answers back buffer queries without touching a swapchain the game already freed", {
-        Device warp;
+        D3D12BackendTests::Device warp;
         EQUALS(warp.Create(), true);
 
-        FakeSwapChain chain(warp.device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720);
+        D3D12BackendTests::FakeSwapChain chain(warp.device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720);
         Framework::Graphics::RendererConfiguration opts {};
         opts.d3d12.swapchain    = &chain;
         opts.d3d12.commandQueue = warp.queue.Get();
 
         Framework::Graphics::D3D12Backend backend;
         EQUALS(backend.Init(opts), true);
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720), true);
 
         // ResizeBuffers keeps the pointer; the next frame picks the change up.
         chain.Resize(DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080);
@@ -309,18 +305,18 @@ MODULE(d3d12_backend, {
         const bool drained = backend.WaitForGpu();
         EQUALS(acquired, true);
         EQUALS(drained, true);
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
 
         // The game frees its swapchain (exit, mode change) and keeps ticking before any Present.
         chain.Free();
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
         EQUALS(backend.GetCurrentFrameIndex(), 1u);
         EQUALS(chain.callsAfterFree, 0);
 
         // The next Present hands over the replacement.
-        FakeSwapChain replacement(warp.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440);
+        D3D12BackendTests::FakeSwapChain replacement(warp.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440);
         backend.SetSwapChain(&replacement);
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440), true);
 
         backend.Shutdown();
         EQUALS(chain.callsAfterFree, 0);

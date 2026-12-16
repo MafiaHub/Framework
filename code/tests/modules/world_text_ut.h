@@ -20,10 +20,8 @@ namespace WorldTextTest {
 } // namespace WorldTextTest
 
 MODULE(world_text, {
-    using namespace WorldTextTest;
-
     IT("markup without tags is one plain run", {
-        const auto runs = W::ParseWorldTextMarkup("Gryffindor");
+        const auto runs = WorldTextTest::W::ParseWorldTextMarkup("Gryffindor");
         UEQUALS(runs.size(), 1u);
         EQUALS((runs[0].text == "Gryffindor"), true);
         EQUALS((!runs[0].color.has_value()), true);
@@ -31,7 +29,7 @@ MODULE(world_text, {
     });
 
     IT("markup colour tags set and reset the colour", {
-        const auto runs = W::ParseWorldTextMarkup("{#ff0000}Red{#}Base{#00ff0080}Half");
+        const auto runs = WorldTextTest::W::ParseWorldTextMarkup("{#ff0000}Red{#}Base{#00ff0080}Half");
         UEQUALS(runs.size(), 3u);
         UEQUALS(*runs[0].color, 0xFFFF0000u);
         EQUALS((!runs[1].color.has_value()), true);
@@ -40,7 +38,7 @@ MODULE(world_text, {
     });
 
     IT("markup bold and italic toggle independently", {
-        const auto runs = W::ParseWorldTextMarkup("{b}B{i}BI{/b}I{/i}N");
+        const auto runs = WorldTextTest::W::ParseWorldTextMarkup("{b}B{i}BI{/b}I{/i}N");
         UEQUALS(runs.size(), 4u);
         EQUALS((runs[0].bold && !runs[0].italic), true);
         EQUALS((runs[1].bold && runs[1].italic), true);
@@ -49,24 +47,24 @@ MODULE(world_text, {
     });
 
     IT("markup keeps escaped, unknown and unterminated braces as text", {
-        const auto runs = W::ParseWorldTextMarkup("{{a} {name} {#12} {open");
+        const auto runs = WorldTextTest::W::ParseWorldTextMarkup("{{a} {name} {#12} {open");
         UEQUALS(runs.size(), 1u);
         EQUALS((runs[0].text == "{a} {name} {#12} {open"), true);
     });
 
     IT("hex colours need their leading #", {
-        EQUALS((!W::Detail::ParseHexColor("1234567").has_value()), true);
-        EQUALS((!W::Detail::ParseHexColor("x00ff00").has_value()), true);
-        UEQUALS(*W::Detail::ParseHexColor("#00ff00"), 0xFF00FF00u);
+        EQUALS((!WorldTextTest::W::Detail::ParseHexColor("1234567").has_value()), true);
+        EQUALS((!WorldTextTest::W::Detail::ParseHexColor("x00ff00").has_value()), true);
+        UEQUALS(*WorldTextTest::W::Detail::ParseHexColor("#00ff00"), 0xFF00FF00u);
     });
 
     IT("utf8 decodes every sequence length", {
         const std::string text = "A\xC3\xAD\xE6\x97\xA5\xF0\x9F\x98\x80";
         size_t i               = 0;
-        const uint32_t a       = W::DecodeUtf8(text, i);
-        const uint32_t b       = W::DecodeUtf8(text, i);
-        const uint32_t c       = W::DecodeUtf8(text, i);
-        const uint32_t d       = W::DecodeUtf8(text, i);
+        const uint32_t a       = WorldTextTest::W::DecodeUtf8(text, i);
+        const uint32_t b       = WorldTextTest::W::DecodeUtf8(text, i);
+        const uint32_t c       = WorldTextTest::W::DecodeUtf8(text, i);
+        const uint32_t d       = WorldTextTest::W::DecodeUtf8(text, i);
         UEQUALS(a, 0x41u);
         UEQUALS(b, 0xEDu);
         UEQUALS(c, 0x65E5u);
@@ -77,18 +75,18 @@ MODULE(world_text, {
     IT("utf8 replaces malformed input one byte at a time", {
         const std::string truncated = "\xE6\x97";
         size_t i                    = 0;
-        const uint32_t cut          = W::DecodeUtf8(truncated, i);
+        const uint32_t cut          = WorldTextTest::W::DecodeUtf8(truncated, i);
         UEQUALS(cut, 0xFFFDu);
         UEQUALS(i, 1u);
 
         const std::string overlong = "\xC0\x80";
         i                          = 0;
-        const uint32_t padded      = W::DecodeUtf8(overlong, i);
+        const uint32_t padded      = WorldTextTest::W::DecodeUtf8(overlong, i);
         UEQUALS(padded, 0xFFFDu);
 
         const std::string surrogate = "\xED\xA0\x80";
         i                           = 0;
-        const uint32_t half         = W::DecodeUtf8(surrogate, i);
+        const uint32_t half         = WorldTextTest::W::DecodeUtf8(surrogate, i);
         UEQUALS(half, 0xFFFDu);
     });
 });
