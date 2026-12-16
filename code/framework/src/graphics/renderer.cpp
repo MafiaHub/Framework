@@ -41,6 +41,7 @@ namespace Framework::Graphics {
         else if (_config.backend == RendererBackend::BACKEND_D3D_12) {
             _d3d12Backend = std::make_unique<D3D12Backend>();
             if (!_d3d12Backend->Init(_config)) {
+                _d3d12Backend->Shutdown(); // what Init got to before it failed
                 _d3d12Backend.reset();
                 return Error("Failed to initialize the D3D12 graphics backend");
             }

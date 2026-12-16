@@ -28,13 +28,18 @@ namespace SharedCopyD3D12Tests {
     constexpr uint32_t kGreen  = 0xFF00FF00;
     constexpr uint32_t kBlue   = 0xFF0000FF;
     constexpr uint32_t kNoDraw = 0;
+    constexpr uint32_t kNotRun = 1; // the GPU never finished the frame, so there is nothing to read
 
     // What one game frame drew from a copy. Read it once the frame has run.
     struct Drawn {
         ComPtr<ID3D12Resource> readback;
         UINT width = 0;
+        bool ran   = true;
 
         uint32_t Pixel(UINT x, UINT y) const {
+            if (!ran) {
+                return kNotRun;
+            }
             if (!readback) {
                 return kNoDraw;
             }
@@ -176,7 +181,7 @@ namespace SharedCopyD3D12Tests {
             backend.Begin();
             auto drawn = Draw(copy);
             backend.End();
-            (void)backend.WaitForGpu();
+            drawn.ran = backend.WaitForGpu();
             return drawn;
         }
 

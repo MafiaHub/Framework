@@ -37,7 +37,7 @@ namespace Framework::Graphics {
             _frameBufferCount = desc.BufferCount;
 
             _frameContext.clear();
-            _frameContext.resize(desc.BufferCount);
+            _frameContext.resize(kFramesInFlight);
 
             std::lock_guard lock(_backBufferDescMutex);
             _backBufferDesc = {desc.Format, desc.Width, desc.Height, D3D12UICompositor::OutputOf(desc.Format, _outputColorSpace.load(std::memory_order_relaxed))};
@@ -69,7 +69,7 @@ namespace Framework::Graphics {
         {
             D3D12_DESCRIPTOR_HEAP_DESC desc {};
             desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-            desc.NumDescriptors = _frameBufferCount;
+            desc.NumDescriptors = kFramesInFlight;
             desc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
             desc.NodeMask       = 1;
 
@@ -81,14 +81,14 @@ namespace Framework::Graphics {
             D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = _rtvHeap->GetCPUDescriptorHandleForHeapStart();
 
             // reserve one RTV slot per frame; the back buffer is bound fresh in Begin()
-            for (UINT i = 0; i < _frameBufferCount; i++) {
+            for (UINT i = 0; i < kFramesInFlight; i++) {
                 _frameContext[i]._mainRenderTargetDescriptor = rtvHandle;
                 rtvHandle.ptr += rtvDescriptorSize;
             }
         }
 
         {
-            for (size_t i = 0; i < _frameBufferCount; i++) {
+            for (size_t i = 0; i < kFramesInFlight; i++) {
                 if (pD3DDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&_frameContext[i]._commandAllocator)) != S_OK) {
                     return false;
                 }
@@ -140,6 +140,7 @@ namespace Framework::Graphics {
                 frameContext._commandAllocator = nullptr;
             }
         }
+        _commandQueue.Reset();
         if (_device) {
             _device->Release();
             _device = nullptr;
@@ -165,14 +166,34 @@ namespace Framework::Graphics {
         // Every frame: ResizeBuffers keeps the pointer, and a new swapchain can reuse a freed one's address.
         RefreshBackBufferDesc();
 
-        const UINT idx = _swapChain->GetCurrentBackBufferIndex();
-        // _frameContext/RTV heap are sized to Init's buffer count; a replacement
-        // swapchain (SetSwapChain) with a larger count would index out of range
-        if (idx >= _frameContext.size()) {
+        _currentFrameIndex = _swapChain->GetCurrentBackBufferIndex();
+
+        // A removed device completes every fence with UINT64_MAX.
+        const UINT64 finished = _frameFence->GetCompletedValue();
+        if (finished == UINT64_MAX) {
+            if (!_removedLogged) {
+                _removedLogged = true;
+                Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::Begin, device removed ({:#x}); the overlay stops drawing", static_cast<unsigned>(_device->GetDeviceRemovedReason()));
+            }
             return;
         }
-        _currentFrameIndex              = idx;
-        const auto &currentFrameContext = _frameContext[idx];
+        // The next End makes up for a Signal that failed, but after a whole ring of them this frame, and with it that End, would never come
+        if (_signalOwed) {
+            _signalOwed = FAILED(_commandQueue->Signal(_frameFence, _frameFenceValue));
+        }
+        // Skipped, not waited for: a frame generation provider presents from its own thread, and the
+        // queue may be waiting for that thread.
+        const bool busy = finished + kFramesInFlight < GetPendingFrameFenceValue();
+        _skippedFrames += busy;
+        if (const UINT64 now = GetTickCount64(); _skippedFrames > 0 && now - _skipsLoggedAt >= 60'000) {
+            Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->warn("D3D12Backend::Begin, {} overlay frames skipped, the GPU still ran the one {} frames back", _skippedFrames, kFramesInFlight);
+            _skippedFrames = 0;
+            _skipsLoggedAt = now;
+        }
+        if (busy) {
+            return;
+        }
+        const auto &currentFrameContext = CurrentFrameContext();
         if (FAILED(currentFrameContext._commandAllocator->Reset())) {
             Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::Begin, command allocator Reset failed; skipping frame");
             return;
@@ -181,7 +202,7 @@ namespace Framework::Graphics {
         // acquire the back buffer fresh, release in End(); never held across
         // frames so our ref doesn't block the game's ResizeBuffers
         _currentBackBuffer = nullptr;
-        if (FAILED(_swapChain->GetBuffer(idx, IID_PPV_ARGS(&_currentBackBuffer)))) {
+        if (FAILED(_swapChain->GetBuffer(_currentFrameIndex, IID_PPV_ARGS(&_currentBackBuffer)))) {
             _currentBackBuffer = nullptr;
             Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::Begin, GetBuffer failed; skipping frame");
             return;
@@ -195,11 +216,17 @@ namespace Framework::Graphics {
         _barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
         _barrier.Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
+        // A list whose Close failed never resets again, so a new one takes its place
         if (FAILED(_commandList->Reset(currentFrameContext._commandAllocator, nullptr))) {
-            Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::Begin, command list Reset failed; skipping frame");
-            _currentBackBuffer->Release();
-            _currentBackBuffer = nullptr;
-            return;
+            ID3D12GraphicsCommandList *list = nullptr;
+            if (FAILED(_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, currentFrameContext._commandAllocator, nullptr, IID_PPV_ARGS(&list)))) {
+                Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::Begin, command list Reset failed; skipping frame");
+                _currentBackBuffer->Release();
+                _currentBackBuffer = nullptr;
+                return;
+            }
+            _commandList->Release();
+            _commandList = list;
         }
         _commandList->ResourceBarrier(1, &_barrier);
         _commandList->OMSetRenderTargets(1, &currentFrameContext._mainRenderTargetDescriptor, FALSE, nullptr);
@@ -222,7 +249,7 @@ namespace Framework::Graphics {
             Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::End, command list Close failed; dropping frame");
         }
         // Signalled even for a dropped frame, so a value handed out is always reached.
-        _commandQueue->Signal(_frameFence, ++_frameFenceValue);
+        _signalOwed = FAILED(_commandQueue->Signal(_frameFence, ++_frameFenceValue));
 
         // Drop our per-frame reference; the swapchain still owns the buffer.
         _currentBackBuffer->Release();
@@ -232,7 +259,7 @@ namespace Framework::Graphics {
     void D3D12Backend::Update() {}
 
     int D3D12Backend::NumFramesInFlight() const {
-        return _frameBufferCount;
+        return kFramesInFlight;
     }
 
     DXGI_FORMAT D3D12Backend::GetBackBufferFormat() const {

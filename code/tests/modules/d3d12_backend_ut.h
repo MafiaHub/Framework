@@ -10,7 +10,10 @@
 
 #include <graphics/backend/d3d12.h>
 
+#include <chrono>
 #include <dxgi1_4.h>
+#include <memory>
+#include <vector>
 
 namespace D3D12BackendTests {
     using Microsoft::WRL::ComPtr;
@@ -32,6 +35,8 @@ namespace D3D12BackendTests {
 
       public:
         int callsAfterFree = 0;
+        // Not 0, the backend's default, so a cached index is told apart from none.
+        UINT currentIndex = 1;
 
         FakeSwapChain(ID3D12Device *device, DXGI_FORMAT format, UINT width, UINT height): _device(device) {
             _desc.BufferCount      = 2;
@@ -103,10 +108,9 @@ namespace D3D12BackendTests {
             *desc = _desc;
             return S_OK;
         }
-        // Not 0, the backend's default, so a cached index is told apart from none.
         UINT STDMETHODCALLTYPE GetCurrentBackBufferIndex() override {
             Touch();
-            return 1;
+            return currentIndex;
         }
 
         // Not used by the backend.
@@ -228,6 +232,51 @@ namespace D3D12BackendTests {
         }
     };
 
+    // The backend on a queue the test can hold up, like a GPU that has fallen behind.
+    struct Overlay {
+        Device warp;
+        ComPtr<ID3D12Fence> gate;
+        std::unique_ptr<FakeSwapChain> chain;
+        Framework::Graphics::D3D12Backend backend;
+        // Frames Begin handed out while a list it promises has finished still ran.
+        int handedOutInUse = 0;
+
+        ~Overlay() {
+            backend.Shutdown();
+        }
+
+        bool Create() {
+            if (!warp.Create() || FAILED(warp.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)))) {
+                return false;
+            }
+            chain = std::make_unique<FakeSwapChain>(warp.device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, 64, 64);
+            Framework::Graphics::RendererConfiguration opts {};
+            opts.d3d12.swapchain    = chain.get();
+            opts.d3d12.commandQueue = warp.queue.Get();
+            return backend.Init(opts);
+        }
+
+        // One frame as a Present hook runs it. True when Begin handed it out.
+        bool Frame(UINT index) {
+            chain->currentIndex = index;
+            backend.Begin();
+            const bool acquired = backend.GetCurrentBackBuffer() != nullptr;
+            handedOutInUse += acquired && backend.GetFrameFence()->GetCompletedValue() + backend.NumFramesInFlight() < backend.GetPendingFrameFenceValue();
+            backend.End();
+            return acquired;
+        }
+
+        // The queue runs nothing submitted after this until the gate reaches the value.
+        void HoldUntil(UINT64 value) {
+            warp.queue->Wait(gate.Get(), value);
+        }
+
+        bool ReleaseAndDrain() {
+            gate->Signal(UINT64_MAX - 1);
+            return backend.WaitForGpu();
+        }
+    };
+
     inline bool HasBackBuffer(const Framework::Graphics::D3D12Backend &backend, DXGI_FORMAT format, UINT width, UINT height) {
         UINT actualWidth  = 0;
         UINT actualHeight = 0;
@@ -275,5 +324,145 @@ MODULE(d3d12_backend, {
 
         backend.Shutdown();
         EQUALS(chain.callsAfterFree, 0);
+    });
+
+    // Each test below lets the queue run and drains it before any check can fail.
+
+    IT("draws every present of 4x frame generation while the GPU is three game frames behind", {
+        Overlay overlay;
+        EQUALS(overlay.Create(), true);
+
+        constexpr UINT64 kPresents = 60;
+        constexpr UINT64 kBehind   = 4 * 3;
+        std::vector<UINT64> lastList; // of ours, as of each present
+        UINT64 drawn = 0;
+        for (UINT64 present = 0; present < kPresents; ++present) {
+            // The provider's queue goes on only once a later Present has returned: waiting in Begin would hang.
+            overlay.HoldUntil(present + kBehind + 1);
+            drawn += overlay.Frame(static_cast<UINT>(present % 2));
+            lastList.push_back(overlay.backend.GetPendingFrameFenceValue() - 1);
+            overlay.gate->Signal(present + 1);
+            if (present >= kBehind) {
+                overlay.backend.GetFrameFence()->SetEventOnCompletion(lastList[present - kBehind], nullptr);
+            }
+        }
+        const bool drained = overlay.ReleaseAndDrain();
+
+        EQUALS(drained, true);
+        EQUALS(overlay.handedOutInUse, 0);
+        EQUALS(drawn, kPresents);
+    });
+
+    IT("skips frames without waiting while the GPU is stuck, and draws again after it", {
+        Overlay overlay;
+        EQUALS(overlay.Create(), true);
+        const int contexts = overlay.backend.NumFramesInFlight();
+
+        overlay.HoldUntil(1);
+        const auto start = std::chrono::steady_clock::now();
+        int acquired     = 0;
+        for (int i = 0; i < contexts * 4; ++i) {
+            acquired += overlay.Frame(static_cast<UINT>(i % 2));
+        }
+        const auto stuckMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        const bool drained = overlay.ReleaseAndDrain();
+        int resumed        = 0;
+        for (int i = 0; i < contexts; ++i) {
+            resumed += overlay.Frame(static_cast<UINT>(i % 2));
+        }
+        const bool idle = overlay.backend.WaitForGpu();
+
+        EQUALS(drained, true);
+        EQUALS(idle, true);
+        EQUALS(overlay.handedOutInUse, 0);
+        EQUALS(acquired, contexts);
+        LESSER(stuckMs, 1000);
+        EQUALS(resumed, contexts);
+    });
+
+    IT("holds the command queue from Init to Shutdown, as the game may free its own first", {
+        Overlay freedFirst;
+        EQUALS(freedFirst.Create(), true);
+        const bool held    = freedFirst.warp.queue.Reset() > 0;
+        const bool drained = held && freedFirst.backend.WaitForGpu();
+        EQUALS(held, true);
+        EQUALS(drained, true);
+
+        Overlay freedLast;
+        EQUALS(freedLast.Create(), true);
+        freedLast.backend.Shutdown();
+        EQUALS(freedLast.warp.queue.Reset(), 0ul);
+    });
+
+    IT("draws on a replacement swapchain with more buffers than the first", {
+        Overlay overlay;
+        EQUALS(overlay.Create(), true);
+        const bool acquired = overlay.Frame(5);
+        const bool drained  = overlay.backend.WaitForGpu();
+        EQUALS(acquired, true);
+        EQUALS(drained, true);
+    });
+
+    IT("draws again after a command list that failed to close", {
+        Overlay overlay;
+        EQUALS(overlay.Create(), true);
+
+        overlay.backend.Begin();
+        auto *broken = overlay.backend.GetGraphicsCommandList();
+        D3D12_RESOURCE_BARRIER barrier {}; // of no resource, which Close answers with an error
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        broken->ResourceBarrier(1, &barrier);
+        overlay.backend.End();
+        int drawn    = 0;
+        bool drained = true;
+        for (int i = 0; i < overlay.backend.NumFramesInFlight() + 1; ++i) {
+            drawn += overlay.Frame(static_cast<UINT>(i % 2));
+            // Each one, or a slow WARP falls a whole ring behind and a frame is skipped
+            drained = overlay.backend.WaitForGpu() && drained;
+        }
+
+        // A frame is handed out and signalled even when its list is dropped, so the GPU itself shows that one ran
+        D3D12_HEAP_PROPERTIES heap {};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC desc {};
+        desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width            = sizeof(UINT);
+        desc.Height           = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels        = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> written;
+        overlay.warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&written));
+        overlay.backend.Begin();
+        ComPtr<ID3D12GraphicsCommandList2> list;
+        overlay.backend.GetGraphicsCommandList()->QueryInterface(IID_PPV_ARGS(&list));
+        const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write {written->GetGPUVirtualAddress(), 42};
+        list->WriteBufferImmediate(1, &write, nullptr);
+        overlay.backend.End();
+        drained      = overlay.backend.WaitForGpu() && drained;
+        void *mapped = nullptr;
+        written->Map(0, nullptr, &mapped);
+        const UINT ran = *static_cast<const UINT *>(mapped);
+        written->Unmap(0, nullptr);
+
+        EQUALS(drained, true);
+        EQUALS(drawn, overlay.backend.NumFramesInFlight() + 1);
+        EQUALS(ran, 42u);
+        EQUALS(overlay.backend.GetFrameFence()->GetCompletedValue(), overlay.backend.GetPendingFrameFenceValue() - 1);
+    });
+
+    IT("stops drawing once the device is removed", {
+        Overlay overlay;
+        EQUALS(overlay.Create(), true);
+        ComPtr<ID3D12Device5> device;
+        EQUALS(SUCCEEDED(overlay.warp.device.As(&device)), true);
+
+        const bool before = overlay.Frame(0);
+        device->RemoveDevice();
+        const bool after = overlay.Frame(1);
+
+        EQUALS(before, true);
+        EQUALS(after, false);
     });
 });

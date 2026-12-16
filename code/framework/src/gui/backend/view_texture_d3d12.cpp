@@ -17,8 +17,8 @@
 
 namespace Framework::GUI {
     namespace {
-        // ImGui takes its font textures from the views' slots and writes through a null handle when there is none. It
-        // keeps each outgrown atlas for a whole ring of frames, so a burst of new glyphs needs several at once.
+        // ImGui's font atlas takes its slots from the views', and without one the whole overlay stays away. Each outgrown
+        // atlas keeps its slot until the GPU is done with it, so a burst of new glyphs needs several at once.
         constexpr size_t kSlotsLeftForImGui = 8;
     } // namespace
 

@@ -32,8 +32,13 @@ if(WIN32)
         ../framework/src/graphics/backend/d3d12_ui_compositor.cpp
         ../framework/src/gui/backend/shared_copy_d3d12.cpp
         ../framework/src/gui/backend/view_texture_d3d12.cpp
+        ../framework/src/external/imgui/dx12_textures.cpp
         ../framework/src/external/epic/manifest.cpp)
     target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui)
+    # As for FrameworkClient: imgui's D3D12 backend is x64-only.
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+        target_compile_definitions(FrameworkTests PRIVATE FW_IMGUI_DX12)
+    endif()
 
     add_executable(FrameworkSentryTests sentry_ut.cpp)
     target_include_directories(FrameworkSentryTests PRIVATE ../framework/src)
