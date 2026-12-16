@@ -23,6 +23,7 @@
 #include "networking/rpc/rpc_identifier.h"
 #include "networking/rpc/server_resources.h"
 #include "networking/sender.h"
+#include "networking/server_fingerprint.h"
 
 #include <mafianet/bit_stream.h>
 
@@ -863,5 +864,52 @@ MODULE(network_packets, {
         STREQUALS(in.resources[0].version.c_str(), "1.0.0");
         STREQUALS(in.resources[1].name.c_str(), "wizard-test");
         STREQUALS(in.resources[1].version.c_str(), "0.0.1");
+    });
+
+    IT("carries the server fingerprint after the resource list", {
+        RPC::ServerResources out {};
+        out.resources.push_back({"gamemode", "1.0.0"});
+        out.serverFingerprint = Framework::Networking::ServerFingerprint("push-token");
+
+        MafiaNet::BitStream bs;
+        out.Serialize(&bs, true);
+        const RPC::ServerResources in = RPC::Read<RPC::ServerResources>(&bs);
+        EQUALS(in.resources.size(), static_cast<size_t>(1));
+        STREQUALS(in.serverFingerprint.c_str(), out.serverFingerprint.c_str());
+    });
+
+    IT("reads an empty fingerprint from a server that does not send one", {
+        // The layout before the field existed: everything up to the resource count.
+        int32_t readyEventId = 7;
+        float tickRate       = 0.0166f;
+        std::string packageKey("key"), downloadToken("token"), downloadUrl;
+        uint16_t count = 0;
+        MafiaNet::BitStream bs;
+        bs.Serialize(true, readyEventId);
+        bs.Serialize(true, tickRate);
+        bs.Serialize(true, packageKey);
+        bs.Serialize(true, downloadToken);
+        bs.Serialize(true, downloadUrl);
+        bs.Serialize(true, count);
+
+        const RPC::ServerResources in = RPC::Read<RPC::ServerResources>(&bs);
+        EQUALS(in.readyEventId, 7);
+        EQUALS(in.serverFingerprint.empty(), true);
+    });
+
+    IT("derives a stable fingerprint from the push token", {
+        // SHA-256("mafiahub-server-fingerprint" \0 "push-token"), first 32 hex characters.
+        STREQUALS(Framework::Networking::ServerFingerprint("push-token").c_str(), "1ad4192cbd527a588142d775600f091c");
+        EQUALS(Framework::Networking::ServerFingerprint("").empty(), true);
+        EQUALS(Framework::Networking::ServerFingerprint("push-token") == Framework::Networking::ServerFingerprint("other-token"), false);
+        EQUALS(Framework::Networking::IsServerFingerprint(Framework::Networking::ServerFingerprint("push-token")), true);
+    });
+
+    IT("accepts only a fingerprint-shaped value from a server", {
+        EQUALS(Framework::Networking::IsServerFingerprint(""), false);
+        EQUALS(Framework::Networking::IsServerFingerprint("0123456789abcdef0123456789abcde"), false);
+        EQUALS(Framework::Networking::IsServerFingerprint("0123456789ABCDEF0123456789ABCDEF"), false);
+        EQUALS(Framework::Networking::IsServerFingerprint("0123456789abcdef0123456789abcdeg"), false);
+        EQUALS(Framework::Networking::IsServerFingerprint("0123456789abcdef0123456789abcdef"), true);
     });
 });
