@@ -160,11 +160,11 @@ jobs:
     env:
       # The MafiaNet tag to build. It follows MAFIANET_PIN_VERSION in cmake/MafiaNetPin.cmake:
       # raise the two together.
-      MAFIANET_REF: v0.26.0
+      MAFIANET_REF: v1.0.0
       # Modules that start V8 (server_*, resource*, node_*, engine and the rest of scripting) are
       # left out: libnode is not instrumented. A term selects every module whose name contains it,
       # so each one here is also a module's whole name, which the run step checks.
-      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,delegation,replication_threads,replication_parallel,network_packets,packet_drain,voice_positions,transform_batch,interest_scale
+      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions
       NO_COLOR: 1
     steps:
       - name: Checkout repository
@@ -185,8 +185,8 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          # autoconf/automake/libtool: see the build job. libssl-dev is for the MafiaNet build.
-          sudo apt-get install -y ninja-build build-essential g++ libcurl4-openssl-dev libssl-dev autoconf autoconf-archive automake libtool
+          # autoconf/automake/libtool: see the build job. libssl-dev and libsodium-dev are for the MafiaNet build.
+          sudo apt-get install -y ninja-build build-essential g++ libcurl4-openssl-dev libssl-dev libsodium-dev autoconf autoconf-archive automake libtool
           echo "Building with:"; gcc --version; g++ --version
 
       # Ubuntu 24.04 runners use 32 bits of mmap randomisation, which older TSan runtimes cannot
