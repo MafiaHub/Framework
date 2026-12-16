@@ -93,6 +93,12 @@ jobs:
           echo "Building with:"; gcc --version; g++ --version
         if: runner.os == 'Linux'
 
+      - name: Install tools on macOS
+        run: |
+          # libsodium's vcpkg port builds with autotools on macOS and refuses to configure without them.
+          brew install autoconf autoconf-archive automake libtool
+        if: runner.os == 'macOS'
+
       - name: Set up CMake
         uses: lukka/get-cmake@latest
         with:
@@ -149,8 +155,8 @@ jobs:
   # here. RakPeer's public getters read connection state its network thread owns without a lock,
   # by design, and that file is where MafiaNet records them, so the job fails on a new race and
   # not on those. The Framework carries no suppression for MafiaNet code: one that file does not
-  # cover is fixed or baselined there. cmake/tsan.supp is for other third-party code and holds
-  # no entry today; Tracy's start-up race is avoided with -DFW_PROFILING=OFF instead.
+  # cover is fixed or baselined there. cmake/tsan.supp is for other third-party code (spdlog,
+  # flecs); Tracy's start-up race is avoided with -DFW_PROFILING=OFF instead.
   tsan:
     name: ThreadSanitizer
     runs-on: ubuntu-latest
@@ -202,12 +208,13 @@ jobs:
       # Release, static: the one configuration the Framework maps every build type onto
       # (vendors/CMakeLists.txt). Its flags are RelWithDebInfo's, as in MafiaNet's own TSan
       # preset: the baseline names functions that are inlined, and the reports only show those
-      # frames with debug information.
+      # frames with debug information. FLECS_ACCURATE_COUNTERS makes flecs's process-wide
+      # allocation counters atomic, which a process with two worlds on two threads needs.
       - name: Build MafiaNet with ThreadSanitizer
         run: |
           cmake -S .mafianet-src -B "${RUNNER_TEMP}/mafianet-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_C_FLAGS_RELEASE=-O2 -g -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g -DNDEBUG" \
+            "-DCMAKE_C_FLAGS_RELEASE=-O2 -g -DNDEBUG -DFLECS_ACCURATE_COUNTERS" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g -DNDEBUG -DFLECS_ACCURATE_COUNTERS" \
             -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
             -DMAFIANET_SANITIZER=thread \
             -DMAFIANET_BUILD_SHARED=OFF -DMAFIANET_BUILD_STATIC=ON \

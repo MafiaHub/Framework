@@ -17,3 +17,10 @@
 # sink to a live logger to read what it logs while spdlog's periodic flusher walks that list.
 # Test-only: the server sets its sinks up before any thread logs.
 race:spdlog::sinks::base_sink
+
+# flecs (built inside MafiaNet): type_impl<T>::init rewrites the process-wide flag s_has_data,
+# always to the same value, each time any world registers T, while a world on another thread
+# reads it through size(). Only a process with two worlds hits it, as the tests do with a server
+# and a client side by side. flecs's allocation counters race the same way unless they are
+# atomic: the job builds flecs with -DFLECS_ACCURATE_COUNTERS rather than suppress them.
+race:flecs::_::type_impl*::init
