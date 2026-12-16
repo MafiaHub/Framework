@@ -186,6 +186,8 @@ namespace Framework::Networking::Replication {
         bool _isServer                    = false;
         bool _started                     = false;
         bool _protocolRegistered          = false;
+        void ReleaseWorld();
+
         std::unique_ptr<flecs::world> _flecs;
         std::unique_ptr<World> _world;
         std::vector<std::function<void(flecs::world &)>> _protocols;

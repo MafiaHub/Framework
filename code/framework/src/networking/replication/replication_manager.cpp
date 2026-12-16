@@ -44,13 +44,21 @@ namespace Framework::Networking::Replication {
         _started = false;
         _onClientDisconnect = nullptr;
         _onOwnerChanged     = nullptr;
+        ReleaseWorld();
+    }
+
+    void ReplicationManager::ReleaseWorld() {
         _world.reset();
+        // A query handle frees its query on destruction, so it has to go before the world owning it.
+        _connectedClients = flecs::query<const MafiaNet::ecs::ConnectedClient>();
+        _viewerFilters    = flecs::query<const ViewerFilter>();
         _flecs.reset();
     }
 
     void ReplicationManager::Init(MafiaNet::RakPeerInterface *peer, bool isServer) {
         _peer     = peer;
         _isServer = isServer;
+        ReleaseWorld();
         _flecs    = std::make_unique<flecs::world>();
         _protocolRegistered = false;
         _flecs->import<FrameworkProtocol>();
