@@ -19,25 +19,33 @@ namespace Framework::Networking {
     NetworkPeer::NetworkPeer() {
         _peer = MafiaNet::RakPeerInterface::GetInstance();
 
-        // RPC4 can be attached before Startup(); the ReplicationManager is attached by the concrete
-        // peer's Init() once its connection factory exists.
-        _peer->AttachPlugin(&_rpc);
-        _peer->AttachPlugin(&_twoWayAuth);
+        // RPC is built into the peer; ReadyEvent is still a plugin. Connections are encrypted by
+        // MafiaNet's default (EncryptionMode::Required) on both ends.
         _peer->AttachPlugin(&_readyEvent);
-        // A peer stalled past MafiaNet's default handshake window (a client loading, a server under a
-        // join burst) would otherwise be dropped with a build verification timeout. Both ends need it.
-        _twoWayAuth.SetTimeout(kBuildVerificationTimeoutMs);
 
         _replicationManager = std::make_unique<Replication::ReplicationManager>();
     }
 
-    NetworkPeer::~NetworkPeer() = default;
+    NetworkPeer::~NetworkPeer() {
+        _replicationManager.reset();
+        if (_peer) {
+            MafiaNet::RakPeerInterface::DestroyInstance(_peer);
+        }
+        if (_retiredPeer) {
+            MafiaNet::RakPeerInterface::DestroyInstance(_retiredPeer);
+        }
+    }
+
+    void NetworkPeer::ReleasePeer() {
+        _retiredPeer = _peer;
+        _peer        = nullptr;
+    }
 
     void NetworkPeer::SetBuildToken(const std::string &token) {
-        _buildToken = token;
-        if (!RegisterBuildToken()) {
-            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Failed to register networking build token");
+        if (token.size() > kMaxBuildTokenLength) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Networking build token is {} bytes, over the {} byte limit", token.size(), kMaxBuildTokenLength);
         }
+        _buildToken = token;
     }
 
     void NetworkPeer::SetIdentifierSalt(std::uint64_t salt) {
@@ -46,7 +54,7 @@ namespace Framework::Networking {
         }
         // Slots registered under the old salt would otherwise keep answering to keys no peer sends.
         for (const auto &registered : _rpcHandlers) {
-            _rpc.UnregisterSlot(ResolveIdentifier(registered.identifier));
+            Rpc().UnregisterSlot(ResolveIdentifier(registered.identifier));
         }
         _identifierSalt = salt;
         {
@@ -54,7 +62,7 @@ namespace Framework::Networking {
             _identifierTokens.clear();
         }
         for (const auto &registered : _rpcHandlers) {
-            _rpc.RegisterSlot(ResolveIdentifier(registered.identifier), &NetworkPeer::DispatchRPC, registered.slot.get(), 0);
+            Rpc().RegisterSlot(ResolveIdentifier(registered.identifier), &NetworkPeer::DispatchRPC, registered.slot.get(), 0);
         }
     }
 
@@ -67,46 +75,17 @@ namespace Framework::Networking {
         return _identifierTokens.emplace(identifier.digest, RPC::TokenFor(_identifierSalt, identifier)).first->second.c_str();
     }
 
-    bool NetworkPeer::RegisterBuildToken() {
-        if (_buildToken.empty()) {
-            return false;
-        }
-        // Re-registering the same token must be a no-op: the Clear() fallback below wipes the
-        // plugin's in-flight challenge state, which would fail peers mid-handshake for nothing.
-        if (_buildToken == _registeredToken) {
-            return true;
-        }
-
-        const MafiaNet::RakString token(_buildToken.c_str());
-        if (!_twoWayAuth.AddPassword(kBuildChallengeId, token)) {
-            // TwoWayAuthentication cannot overwrite an identifier. A genuine token change pays the
-            // Clear() — unavoidable, since the old token must stop validating.
-            _twoWayAuth.Clear();
-            if (!_twoWayAuth.AddPassword(kBuildChallengeId, token)) {
-                return false;
-            }
-        }
-        _registeredToken = _buildToken;
-        return true;
-    }
-
     void NetworkPeer::Update() {
         if (!_peer) {
             return;
         }
 
         // A client's whole tick; a server splits it between its tick thread (NetworkServer::Update)
-        // and whoever drains its packets. The first three are a server's work and cost a client a
-        // call each, except that the flush drops a client's dirty marks.
-        _replicationManager->RebuildInterest();
-        _replicationManager->Delegation().Update();
-        _replicationManager->FlushStateBags();
-
-        // Receive() updates every plugin before each packet; the replication pass runs on the first
-        // one only, ahead of this drain's packets, which the next pass then serializes.
-        _replicationManager->BeginNetworkUpdate();
+        // and whoever drains its packets. Replication shares the peer (sharedPeer): its packets are
+        // taken by MafiaNet as Receive() runs and applied by the pass that follows the drain.
         DrainPackets();
-        _replicationManager->EndNetworkUpdate();
+        _replicationManager->Update();
+        Replication::World::Settle();
     }
 
     void NetworkPeer::DrainPackets(const std::atomic<bool> *stop) {
@@ -114,9 +93,6 @@ namespace Framework::Networking {
             return;
         }
         FW_PROFILE_SCOPE_N("Networking::Receive");
-        // A server's pass is run by its tick thread (NetworkServer::Update), not by the plugin
-        // update each Receive() makes here.
-        const Replication::ReplicationManager::NoPassScope noPass(_replicationManager->IsServer());
         [[maybe_unused]] uint64_t packets = 0; // read by the profiler zone only
         _drainStop                        = stop;
         while (stop == nullptr || !stop->load(std::memory_order_acquire)) {
@@ -131,8 +107,8 @@ namespace Framework::Networking {
         }
         _packet    = nullptr;
         _drainStop = nullptr;
-        // What the pass and the inbound state put off while they held an entity: a destruction or a
-        // state change made from inside one of their callbacks.
+        // What the handlers put off while they held an entity: a destruction or a state change made
+        // from inside one of their callbacks.
         Replication::World::Settle();
         FW_PROFILE_VALUE(packets);
     }
@@ -159,9 +135,6 @@ namespace Framework::Networking {
         }
 
         if (!HandlePacket(packetID, _packet)) {
-            if (IsReplicationPacket(packetID)) {
-                return;
-            }
             if (_onUnknownPacketCallback && _onUnknownPacketCallback(_packet)) {
                 return;
             }
@@ -184,19 +157,8 @@ namespace Framework::Networking {
         return 1 + static_cast<int>(sizeof(MafiaNet::Time));
     }
 
-    bool NetworkPeer::IsReplicationPacket(uint8_t packetID) {
-        switch (packetID) {
-        case ID_REPLICA_MANAGER_CONSTRUCTION:
-        case ID_REPLICA_MANAGER_SCOPE_CHANGE:
-        case ID_REPLICA_MANAGER_SERIALIZE:
-        case ID_REPLICA_MANAGER_DOWNLOAD_STARTED:
-        case ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE: return true;
-        default: return false;
-        }
-    }
-
     bool NetworkPeer::IsAllowedBehindTimestamp(uint8_t packetID) {
-        return packetID >= ID_USER_PACKET_ENUM || IsReplicationPacket(packetID);
+        return packetID >= ID_USER_PACKET_ENUM;
     }
 
     const char *NetworkPeer::GetStartupResultString(uint8_t id) {

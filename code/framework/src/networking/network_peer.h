@@ -15,15 +15,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <logging/logger.h>
 #include <mafianet/message_identifiers.h>
-#include <mafianet/network_id_manager.h>
 #include <mafianet/packet_priority.h>
 #include <mafianet/peer_interface.h>
 #include <mafianet/ready_event.h>
-#include <mafianet/rpc4_plugin.h>
-#include <mafianet/two_way_authentication.h>
+#include <mafianet/remote_procedure_call.h>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -40,13 +39,19 @@ namespace Framework::Networking::Replication {
 } // namespace Framework::Networking::Replication
 
 namespace Framework::Networking {
+    // Framework's own message ids. MafiaNet 1.0 starts application ids at ID_USER_PACKET_ENUM;
+    // anything a project defines starts at kFirstProjectMessageId.
+    enum FrameworkMessageId : uint8_t {
+        // Client -> server, once the connection is up: the client's build token (see BuildToken).
+        ID_FRAMEWORK_BUILD_TOKEN = ID_USER_PACKET_ENUM,
+        // Server -> client: one byte, 1 when the token matched. A mismatch is followed by a kick.
+        ID_FRAMEWORK_BUILD_VERDICT,
+        ID_FRAMEWORK_MESSAGE_END
+    };
+    inline constexpr uint8_t kFirstProjectMessageId = ID_FRAMEWORK_MESSAGE_END;
+
     class NetworkPeer: public Lifecycle {
       protected:
-        // The table replicated entities are found in by id: the replication manager's, and public
-        // only on a client. A server reaches entities through the world.
-        MafiaNet::NetworkIDManager *GetNetworkIDManager() noexcept {
-            return &_networkIDManager;
-        }
         friend class Replication::ReplicationManager;
 
         MafiaNet::RakPeerInterface *_peer = nullptr;
@@ -58,25 +63,22 @@ namespace Framework::Networking {
         std::chrono::steady_clock::time_point _nextTimestampDropWarning {};
         fu2::function<bool(MafiaNet::Packet *) const> _onUnknownPacketCallback;
 
-        // RPC4 dispatches remote-procedure calls by identifier to C handlers. NetworkIDManager hands
-        // out the cross-network object handles used by replicas.
-        MafiaNet::RPC4 _rpc;
-        MafiaNet::NetworkIDManager _networkIDManager;
-
-        // Connection gate: TwoWayAuthentication proves an identical build token without sending it;
-        // ReadyEvent is the per-connection spawn barrier. Flow in network_{server,client}.cpp.
-        MafiaNet::TwoWayAuthentication _twoWayAuth;
+        // Connection gate: the client sends its build token over the (encrypted) connection and the
+        // server compares it with its own (ID_FRAMEWORK_BUILD_TOKEN); ReadyEvent is the
+        // per-connection spawn barrier. Flow in network_{server,client}.cpp. RPC is built into the
+        // MafiaNet peer (_peer->GetRPC()).
         MafiaNet::ReadyEvent _readyEvent;
         std::string _buildToken;
-        // Token currently registered with TwoWayAuthentication, so an unchanged re-registration can
-        // be skipped instead of clearing the plugin (which drops in-flight challenges).
-        std::string _registeredToken;
 
         // Owns the replicated entity world. The concrete peer's Init() attaches it and sets its role.
         std::unique_ptr<Replication::ReplicationManager> _replicationManager;
+        // A shut-down peer is destroyed with this object, after the replication world: MafiaNet's
+        // replication state keeps the peer until the world goes away. See ReleasePeer.
+        MafiaNet::RakPeerInterface *_retiredPeer = nullptr;
+        void ReleasePeer();
 
         // Decoded RPC handlers registered via RegisterRPC<T>. Each is kept alive here for the peer's
-        // lifetime; its address is the context RPC4 hands back to DispatchRPC, so handlers can capture.
+        // lifetime; its address is the context MafiaNet's RPC hands back to DispatchRPC, so handlers can capture.
         // The identifier rides along so a salt change can re-key the slot (see SetIdentifierSalt).
         using RPCSlot = fu2::function<void(MafiaNet::BitStream *, MafiaNet::Packet *)>;
         struct RegisteredRPC {
@@ -85,9 +87,9 @@ namespace Framework::Networking {
         };
         std::vector<RegisteredRPC> _rpcHandlers;
 
-        // Deployment salt mixed into every RPC4 slot key (see rpc/rpc_identifier.h), and the tokens
+        // Deployment salt mixed into every RPC slot key (see rpc/rpc_identifier.h), and the tokens
         // derived from it so a send costs a lookup, not a hash. Keyed by digest; node-stable, so the
-        // C strings handed to RPC4 stay valid for the peer's lifetime. Any thread that sends resolves
+        // C strings handed to the RPC service stay valid for the peer's lifetime. Any thread that sends resolves
         // one, hence the mutex around the map.
         std::uint64_t _identifierSalt = RPC::kDefaultIdentifierSalt;
         std::mutex _identifierTokensMutex;
@@ -100,7 +102,9 @@ namespace Framework::Networking {
             }
         }
 
-        bool RegisterBuildToken();
+        MafiaNet::RPC &Rpc() const noexcept {
+            return _peer->GetRPC();
+        }
 
         // Called by DrainPackets before each Receive(), on the thread that drains.
         virtual void BeforeReceive() {}
@@ -118,14 +122,14 @@ namespace Framework::Networking {
         const std::atomic<bool> *_drainStop = nullptr;
 
       public:
-        // TwoWayAuthentication identifier under which the build token is registered/challenged.
-        static constexpr const char *kBuildChallengeId = "Framework::Build";
-
-        // Fixed token both peers register when verifyBuildToken is off; challenge still passes.
+        // Fixed token both peers use when verifyBuildToken is off; the check still passes.
         static constexpr const char *kBuildVerificationDisabledToken = "Framework::BuildVerificationDisabled";
 
-        // How long the build challenge and the nonce it answers stay valid (TwoWayAuthentication::SetTimeout).
+        // How long a client waits for the server's verdict on its build token before it gives up.
         static constexpr MafiaNet::Time kBuildVerificationTimeoutMs = 30000;
+
+        // Longest build token a server reads off the wire.
+        static constexpr std::size_t kMaxBuildTokenLength = 1024;
 
         NetworkPeer();
         ~NetworkPeer();
@@ -145,10 +149,14 @@ namespace Framework::Networking {
             return gameName + '|' + gameVersion + '|' + Utils::Version::Major(fwVersion) + '|' + Utils::Version::Major(modVersion) + '|' + RPC::IdentifierSaltTag(identifierSalt).c_str();
         }
 
-        // Register the local build token (see BuildToken). Call before connecting/accepting.
+        // Set the local build token (see BuildToken). Call before connecting/accepting.
         void SetBuildToken(const std::string &token);
 
-        // Set the deployment salt every RPC4 slot key is derived from. Slots already registered are
+        const std::string &GetBuildToken() const noexcept {
+            return _buildToken;
+        }
+
+        // Set the deployment salt every RPC slot key is derived from. Slots already registered are
         // re-keyed, so the order against RegisterRPC does not matter; call before any peer connects.
         void SetIdentifierSalt(std::uint64_t salt);
 
@@ -156,7 +164,7 @@ namespace Framework::Networking {
             return _identifierSalt;
         }
 
-        // The RPC4 slot key for an identifier under the current salt, valid for the peer's lifetime.
+        // The RPC slot key for an identifier under the current salt, valid for the peer's lifetime.
         const char *ResolveIdentifier(RPC::Identifier identifier);
 
       protected:
@@ -185,7 +193,7 @@ namespace Framework::Networking {
         void BroadcastRPC(T &payload, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered, MafiaNet::RakNetGUID except = MafiaNet::UNASSIGNED_RAKNET_GUID, Channel channel = Channel::Events) {
             MafiaNet::BitStream bs;
             payload.Serialize(&bs, true);
-            _rpc.Signal(ResolveIdentifier(T::kIdentifier), &bs, priority, reliability, ToOrderingChannel(channel), except, true, false);
+            Rpc().Signal(ResolveIdentifier(T::kIdentifier), &bs, priority, reliability, ToOrderingChannel(channel), except, true, false);
         }
 
         // Send an RPC payload to a single system, on the ordering channel `channel`.
@@ -193,25 +201,25 @@ namespace Framework::Networking {
         void SendRPC(T &payload, MafiaNet::RakNetGUID guid, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered, Channel channel = Channel::Events) {
             MafiaNet::BitStream bs;
             payload.Serialize(&bs, true);
-            _rpc.Signal(ResolveIdentifier(T::kIdentifier), &bs, priority, reliability, ToOrderingChannel(channel), guid, false, false);
+            Rpc().Signal(ResolveIdentifier(T::kIdentifier), &bs, priority, reliability, ToOrderingChannel(channel), guid, false, false);
         }
 
       protected:
         // Raw variant of RegisterRPC for handlers that decode the bitstream themselves (e.g. a
         // polymorphic tail). Prefer the typed RegisterRPC<T> for fixed-shape payloads. The callable
-        // is stored for the peer's lifetime and reached through RPC4's per-slot context, so no
+        // is stored for the peer's lifetime and reached through the RPC service's per-slot context, so no
         // file-static handler pointers are needed. Public on NetworkClient; see RegisterRPC.
         void RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, MafiaNet::Packet *)> handler) {
             auto slot     = std::make_unique<RPCSlot>(std::move(handler));
             void *context = slot.get();
             _rpcHandlers.push_back(RegisteredRPC {identifier, std::move(slot)});
-            _rpc.RegisterSlot(ResolveIdentifier(identifier), &NetworkPeer::DispatchRPC, context, 0);
+            Rpc().RegisterSlot(ResolveIdentifier(identifier), &NetworkPeer::DispatchRPC, context, 0);
         }
 
       public:
         // Send a pre-encoded bitstream under a raw identifier (pairs with RegisterRawRPC).
         void SendRawRPC(RPC::Identifier identifier, MafiaNet::BitStream &bs, MafiaNet::RakNetGUID guid, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered) {
-            _rpc.Signal(ResolveIdentifier(identifier), &bs, priority, reliability, ToOrderingChannel(Channel::Events), guid, false, false);
+            Rpc().Signal(ResolveIdentifier(identifier), &bs, priority, reliability, ToOrderingChannel(Channel::Events), guid, false, false);
         }
 
         void Update() override;
@@ -230,17 +238,12 @@ namespace Framework::Networking {
         // from what RakNet writes (a wrong width reads the id mid-timestamp — phantom control packets).
         static int ResolvePacketDataOffset(const uint8_t *data, uint32_t length);
 
-        // True for ReplicaManager3 message ids. The plugin fully processes these but intentionally
-        // returns RR_CONTINUE_PROCESSING so applications can observe replication traffic; Update()
-        // uses this to keep them off the unknown-packet path. A subclass that wants one (e.g.
-        // ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE) can still claim it in its HandlePacket switch.
-        static bool IsReplicationPacket(uint8_t packetID);
-
         // Whether a packet whose id sits behind an ID_TIMESTAMP prefix may be dispatched. MafiaNet
         // refuses the ids it generates locally (connection, session, authentication and ready
         // events) from a remote peer only when they are the first byte, so behind a prefix they
         // would reach HandlePacket as if the library had raised them. Nothing legitimate
-        // timestamps one: only replication and application-defined packets carry a prefix.
+        // timestamps one: only application-defined packets carry a prefix (replication takes its own
+        // packets off a shared peer before they are dispatched).
         static bool IsAllowedBehindTimestamp(uint8_t packetID);
 
         // Server-only; base no-op lets shared code kick through a NetworkPeer* without a cast.
@@ -287,12 +290,8 @@ namespace Framework::Networking {
         static const char *GetStartupResultString(uint8_t id);
         static const char *GetConnectionAttemptString(uint8_t id);
 
-        MafiaNet::RPC4 *GetRPC() noexcept {
-            return &_rpc;
-        }
-
-        MafiaNet::TwoWayAuthentication *GetTwoWayAuth() noexcept {
-            return &_twoWayAuth;
+        MafiaNet::RPC *GetRPC() noexcept {
+            return &_peer->GetRPC();
         }
 
         MafiaNet::ReadyEvent *GetReadyEvent() noexcept {

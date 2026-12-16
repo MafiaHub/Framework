@@ -14,7 +14,7 @@
 #include <mafianet/message_identifiers.h>
 #include <networking/channels.h>
 #include <networking/network_server.h>
-#include <networking/replication/network_entity.h>
+#include <networking/replication/components.h>
 #include <networking/replication/replication_manager.h>
 #include <networking/replication/world.h>
 #include <networking/rpc/voice_settings.h>
@@ -171,8 +171,8 @@ namespace Framework::Voice {
 
     void VoiceServer::SyncAvatars(Networking::Replication::ReplicationManager &replication) {
         // Avatars, not every owned entity: a delegated NPC or ridden horse carries the player's
-        // guid too, and taking it would move their voice to wherever that entity stands. Each is
-        // read under its own lock, before this class's is taken.
+        // guid too, and taking it would move their voice to wherever that entity stands. They are
+        // read under the world's lock, before this class's is taken.
         struct Avatar {
             uint64_t peer;
             glm::vec3 position;
@@ -181,8 +181,10 @@ namespace Framework::Voice {
         std::vector<Avatar> avatars;
         Networking::Replication::World &world = replication.GetWorld();
         for (const auto &[peer, id] : replication.GetViewerIds()) {
-            if (const auto avatar = world.Read<Networking::Replication::NetworkEntity>(id)) {
-                avatars.push_back({static_cast<uint64_t>(peer), avatar->position, avatar->GetVirtualWorld()});
+            if (const auto avatar = world.Read(id)) {
+                const auto *transform = avatar.Get<Networking::Replication::Transform>();
+                const auto *streaming = avatar.Get<Networking::Replication::Streaming>();
+                avatars.push_back({static_cast<uint64_t>(peer), transform ? transform->position : glm::vec3(0.0f), streaming ? streaming->dimension : 0u});
             }
         }
 
@@ -223,7 +225,7 @@ namespace Framework::Voice {
     void VoiceServer::OnPlayerDisconnect(uint64_t guid) {
         const std::lock_guard lock(_mutex);
         _router.RemovePlayer(guid);
-        // No stop edge: the avatar is torn down in ReplicationManager::OnClosedConnection,
+        // No stop edge: the avatar is torn down by the replication pass that sees the connection close,
         // which RakNet fires before this runs, so the event could not name the player.
         {
             std::lock_guard<std::mutex> lock(_relayMutex);

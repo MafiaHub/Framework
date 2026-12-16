@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -50,11 +51,17 @@ namespace Framework::Scripting::Builtins {
         static float GetUnitsPerMetre();
 
         // The label behind this handle, held for the scope that keeps it; with another entity when
-        // one is named, both taken in one call. False when the handle is stale or not a label.
+        // one is named, both taken in one call. False when the handle is stale or not a label. Edits
+        // through it reach replication when it lets go: a label that changed is marked modified then.
         struct HeldLabel {
             Held entity;
             Held target;
             LabelEntity *label = nullptr;
+
+            HeldLabel() = default;
+            HeldLabel(HeldLabel &&other) noexcept;
+            HeldLabel &operator=(HeldLabel &&) = delete;
+            ~HeldLabel();
 
             explicit operator bool() const {
                 return label != nullptr;
@@ -65,6 +72,17 @@ namespace Framework::Scripting::Builtins {
             LabelEntity &operator*() const {
                 return *label;
             }
+            // The flecs entities, for the components beside the label (Transform, Streaming).
+            flecs::entity Self() const {
+                return entity.Entity();
+            }
+            flecs::entity Target() const {
+                return target.Entity();
+            }
+
+          private:
+            friend class TextLabel;
+            std::optional<LabelEntity> _before;
         };
         HeldLabel ResolveLabel(uint64_t with = 0) const;
         // With the entity the label follows, if it follows one.
@@ -117,7 +135,7 @@ namespace Framework::Scripting::Builtins {
         // Keeps the label from the player it is attached to, whichever that is.
         void SetHideForTarget(bool hide);
 
-        // Server tick, before the interest rebuild: moves attached labels to their targets and
+        // Server tick, before the replication pass: moves attached labels to their targets and
         // destroys those whose target is gone.
         static void FollowTargets(Networking::Replication::ReplicationManager &replication);
 

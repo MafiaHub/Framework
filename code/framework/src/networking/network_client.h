@@ -16,6 +16,7 @@
 #include <utils/error.h>
 #include <utils/result.h>
 
+#include <chrono>
 #include <mafianet/peer_interface.h>
 #include <mafianet/types.h>
 #include <string>
@@ -37,6 +38,15 @@ namespace Framework::Networking {
         fu2::function<void(const std::string &status) const> _onSessionStatusCallback;
         bool _initialReplicationDownloadComplete {};
 
+        // Build gate: the token goes out on ID_CONNECTION_REQUEST_ACCEPTED, and the server's verdict
+        // must arrive before the deadline.
+        bool _buildVerified {};
+        std::chrono::steady_clock::time_point _buildVerificationDeadline {};
+        void SendBuildToken(const MafiaNet::RakNetGUID &server);
+        void CheckBuildVerificationTimeout();
+        // Fires NotifyInitialReplicationDownloaded once the server's first update has been applied.
+        void CheckInitialReplication();
+
         // Single teardown for every terminal disconnect: drops the connection and clears the flags.
         void ResetConnectionState();
 
@@ -46,7 +56,6 @@ namespace Framework::Networking {
       public:
         NetworkClient();
 
-        using NetworkPeer::GetNetworkIDManager;
         // A client's handlers take the payload and the packet. Protected in NetworkPeer so that a
         // server cannot register this form; see NetworkPeer::RegisterRPC.
         using NetworkPeer::RegisterRawRPC;
@@ -83,6 +92,14 @@ namespace Framework::Networking {
 
         bool IsInitialReplicationDownloadComplete() const {
             return _initialReplicationDownloadComplete;
+        }
+
+        // Called by the replication layer once the server's initial world snapshot has been applied.
+        // Fires the initial-download callback once per connection.
+        void NotifyInitialReplicationDownloaded();
+
+        bool IsBuildVerified() const {
+            return _buildVerified;
         }
 
         void SetOnPlayerConnectedCallback(PacketCallback callback) {

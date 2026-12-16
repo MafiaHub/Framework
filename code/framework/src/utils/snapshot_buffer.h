@@ -39,7 +39,8 @@ namespace Framework::Utils {
     // the last velocity (capped); a jump beyond a speed-scaled threshold is treated as a teleport
     // and clears history so the sampler latches the new pose instead of sweeping across the map.
     //
-    // Feed it from NetworkEntity::OnDeserialized(transformUpdated) and sample every frame at
+    // Replicated components with ecs::Interpolate are interpolated by MafiaNet (read
+    // Interpolated<T>); this is for state that is not, fed as it arrives and sampled every frame at
     // RenderTime(MafiaNet::GetTime()). The presentation clock slews toward the
     // adaptive delay instead of jumping whenever a packet changes that delay.
     //
@@ -283,9 +284,8 @@ namespace Framework::Utils {
         double _renderTimeMs          = 0.0;
     };
 
-    // Default instantiation for the replication transform channel: the fields NetworkEntity's
-    // SerializeTransform carries. A mod with no extra per-tick state gets working interpolation by
-    // pushing these from OnDeserialized.
+    // Default instantiation for a pose: the fields of Replication::Transform, for a mod that
+    // interpolates one itself rather than reading Interpolated<Transform>.
     struct TransformSnapshot {
         glm::vec3 position = glm::vec3(0.0f);
         glm::vec3 velocity = glm::vec3(0.0f);

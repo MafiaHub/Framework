@@ -119,7 +119,7 @@ namespace Framework::Integrations::Server {
         // Threads beside the tick thread (server.json "replication-threads" and "background-threads", or
         // the flags of the same names). Negative, the default, sizes them to the host's cores (see
         // Utils::ThreadBudget); 0 keeps that work on the tick thread.
-        // Replication: interest and the serialize pass, and the game's own per-tick loops.
+        // Replication: the game's own per-tick loops (MafiaNet runs the replication pass itself).
         int32_t replicationThreads = -1;
         // Background: blocking work such as packaging a hot-reloaded resource.
         int32_t backgroundThreads = -1;
@@ -204,7 +204,7 @@ namespace Framework::Integrations::Server {
         // update intervals and streaming
         struct WorldConfig {
             float tickInterval = 0.016667f;
-            // Interest-grid extent (see Networking::Replication::InterestGrid::Configure): square
+            // Interest-grid extent (see Networking::Replication::ReplicationManager::ConfigureGrid): square
             // world bounds and cell size in world units. Defaults match the grid's own — size them to
             // the playable area, or entities beyond the bounds clamp into edge cells and degrade
             // border interest queries.

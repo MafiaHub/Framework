@@ -9,10 +9,12 @@
 #pragma once
 
 #include <core_modules.h>
-#include <networking/replication/network_entity.h>
+#include <networking/replication/components.h>
 #include <networking/replication/replication_manager.h>
 #include <networking/replication/world.h>
 #include <scripting/engine_helpers.h>
+
+#include <flecs.h>
 
 #include <v8.h>
 #include <v8pp/class.hpp>
@@ -26,20 +28,20 @@ namespace Framework::Scripting::Builtins {
 
     // EntityCollection's secondary Filter policies.
     struct AcceptAll {
-        bool operator()(const Networking::Replication::NetworkEntity *) const {
+        bool operator()(flecs::entity) const {
             return true;
         }
     };
     struct ViewersOnly {
-        bool operator()(const Networking::Replication::NetworkEntity *e) const {
-            return e && e->streaming.isViewer; // a connection's avatar, i.e. an actual player
+        bool operator()(flecs::entity e) const {
+            return e.has<Networking::Replication::Avatar>(); // a connection's avatar, i.e. an actual player
         }
     };
 
     // Array-like JS view (length/forEach/filter/find/map/some/every) over the replicated entities of a
     // category — e.g. World.players. JsType is the scripting wrapper, needing a static
-    // GetClass(isolate) and a JsType(uint64_t) ctor; NativeType the replicated entity. Instantiated in
-    // mod code where NativeType is complete, so this header pulls in only the NetworkEntity base.
+    // GetClass(isolate) and a JsType(uint64_t) ctor; NativeType the registered entity type (a kTypeName,
+    // or AnyEntity). Predicate is called with the flecs entity.
     template <typename JsType, typename NativeType, typename Predicate = AcceptAll>
     class EntityCollection final {
       public:
@@ -54,9 +56,9 @@ namespace Framework::Scripting::Builtins {
                 return ids;
             }
             Predicate filter;
-            repl->GetWorld().template ForEach<NativeType>([&](Networking::Replication::Ref<NativeType> &e) {
-                if (filter(&*e)) {
-                    ids.push_back(e->GetNetworkID());
+            repl->GetWorld().template ForEachRead<NativeType>([&](Networking::Replication::ConstRef<NativeType> &e) {
+                if (filter(e.Entity())) {
+                    ids.push_back(e.Id());
                 }
             });
             return ids;

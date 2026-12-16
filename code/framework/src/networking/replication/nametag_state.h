@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "network_entity.h"
+#include <flecs.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -22,8 +22,8 @@ namespace Framework::Networking::Replication {
         Health = 1 << 1,
     };
 
-    // A player avatar's nametag state. Games embed one, return it from NetworkEntity::GetNametag and
-    // serialize it in their own SerializeFields. Server-written: the owner neither sends nor overrides it.
+    // A player avatar's nametag: a server-written replicated component (FrameworkProtocol registers
+    // it). Put it on the entities that carry one.
     struct NametagState {
         static constexpr uint8_t kAllComponents = std::to_underlying(NametagComponent::Name) | std::to_underlying(NametagComponent::Health);
         // Replicated to every client, so a script cannot push an unbounded string through it.
@@ -41,11 +41,7 @@ namespace Framework::Networking::Replication {
             const uint8_t bit = static_cast<uint8_t>(component);
             components        = static_cast<uint8_t>(enabled ? (components | bit) : (components & static_cast<uint8_t>(~bit)));
         }
-
-        void Serialize(FieldSerializer &fields) {
-            fields.ServerField(components);
-            fields.ServerField(color);
-            fields.ServerField(text);
-        }
     };
+
+    void RegisterNametag(flecs::world &world);
 } // namespace Framework::Networking::Replication

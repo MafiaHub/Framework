@@ -25,7 +25,7 @@
 namespace Framework::Scripting::Builtins {
     // Scripting handle for one entity's state bag, reached as `entity.state`.
     //
-    // Holds the entity's NetworkID rather than a pointer to the bag, for the same reason Entity does:
+    // Holds the entity's replicated id rather than a pointer to the bag, for the same reason Entity does:
     // a handle kept across a destruction resolves to nothing instead of dangling. A method called on
     // a stale handle is a silent no-op, per the conventions in README.md.
     //
@@ -57,7 +57,7 @@ namespace Framework::Scripting::Builtins {
 
       private:
         // The entity whose bag this is, held for the scope that keeps it; empty when it is gone.
-        using Held = Networking::Replication::Ref<Networking::Replication::NetworkEntity>;
+        using Held = Networking::Replication::Ref<Networking::Replication::AnyEntity>;
         Held Resolve() const;
 
         // One live `onChange` registration: the script's function, the resource it belongs to so a

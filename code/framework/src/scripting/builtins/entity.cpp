@@ -27,57 +27,78 @@ namespace Framework::Scripting::Builtins {
         }
     }
 
+    namespace {
+        using Networking::Replication::Streaming;
+        using Networking::Replication::Transform;
+
+        // Writes the Transform and, for an entity a client owns, pushes it to that client.
+        template <typename Fn>
+        void WriteTransform(Entity::Held &e, Fn &&fn) {
+            e.Modify<Transform>(std::forward<Fn>(fn));
+            CoreModules::GetReplication()->ForceState(e.Entity());
+        }
+    } // namespace
+
     Vector3 Entity::GetPosition() const {
         if (const auto e = Resolve()) {
-            return Vector3(e->position.x, e->position.y, e->position.z);
+            if (const auto *transform = e.Get<Transform>()) {
+                return Vector3(transform->position.x, transform->position.y, transform->position.z);
+            }
         }
         return Vector3(0, 0, 0);
     }
 
     void Entity::SetPosition(const Vector3 &pos) {
-        if (const auto e = Resolve()) {
-            e->position = pos.vec();
-            e->ForceState();
+        if (auto e = Resolve()) {
+            WriteTransform(e, [&](Transform &transform) {
+                transform.position = pos.vec();
+            });
         }
     }
 
     Quaternion Entity::GetRotation() const {
         if (const auto e = Resolve()) {
-            return Quaternion(e->rotation);
+            if (const auto *transform = e.Get<Transform>()) {
+                return Quaternion(transform->rotation);
+            }
         }
         return Quaternion();
     }
 
     void Entity::SetRotationFromEuler(const Vector3 &rot) {
-        if (const auto e = Resolve()) {
-            e->rotation = glm::quat(glm::radians(rot.vec()));
-            e->ForceState();
+        if (auto e = Resolve()) {
+            WriteTransform(e, [&](Transform &transform) {
+                transform.rotation = glm::quat(glm::radians(rot.vec()));
+            });
         }
     }
 
     void Entity::SetRotationFromQuaternion(const Quaternion &quat) {
-        if (const auto e = Resolve()) {
-            e->rotation = quat.quat();
-            e->ForceState();
+        if (auto e = Resolve()) {
+            WriteTransform(e, [&](Transform &transform) {
+                transform.rotation = quat.quat();
+            });
         }
     }
 
     uint32_t Entity::GetVirtualWorld() const {
         if (const auto e = Resolve()) {
-            return e->GetVirtualWorld();
+            if (const auto *streaming = e.Get<Streaming>()) {
+                return streaming->dimension;
+            }
         }
         return 0;
     }
 
     void Entity::SetVirtualWorld(uint32_t world) {
-        if (const auto e = Resolve()) {
-            e->SetVirtualWorld(world);
+        if (auto *replication = CoreModules::GetReplication()) {
+            replication->SetVirtualWorld(_id, world);
         }
     }
 
     void Entity::SetVisibleTo(MafiaNet::PeerGuid target) {
-        if (const auto e = Resolve()) {
-            CoreModules::GetReplication()->SetStreamTarget(*e, target);
+        if (auto *replication = CoreModules::GetReplication()) {
+            replication->SetStreamTarget(_id, target);
         }
     }
 
@@ -86,7 +107,8 @@ namespace Framework::Scripting::Builtins {
         if (!e) {
             return false;
         }
-        owner = e->ownerGUID;
+        const auto *ownership = e.Get<Networking::Replication::Ownership>();
+        owner                 = ownership != nullptr ? ownership->owner : MafiaNet::UNASSIGNED_PEER_GUID;
         return true;
     }
 
@@ -201,7 +223,7 @@ namespace Framework::Scripting::Builtins {
 
     Entity::Held Entity::Resolve() const {
         auto *replication = CoreModules::GetReplication();
-        return replication ? replication->GetWorld().Write<Networking::Replication::NetworkEntity>(_id) : Held();
+        return replication ? replication->GetWorld().Write<Networking::Replication::AnyEntity>(_id) : Held();
     }
 
     void Entity::UnregisterIsolate(v8::Isolate *isolate) {

@@ -15,7 +15,7 @@
 #include "../scripting_catalog.h"
 
 #include <core_modules.h>
-#include <networking/replication/network_entity.h>
+#include <networking/replication/components.h>
 #include <networking/replication/replication_manager.h>
 #include <scripting/engine.h>
 #include <scripting/module.h>
@@ -90,7 +90,7 @@ namespace Framework::Scripting::Builtins {
 
     StateBag::Held StateBag::Resolve() const {
         auto *replication = CoreModules::GetReplication();
-        return replication != nullptr ? replication->GetWorld().Write<Networking::Replication::NetworkEntity>(_id) : Held();
+        return replication != nullptr ? replication->GetWorld().Write<Networking::Replication::AnyEntity>(_id) : Held();
     }
 
     bool StateBag::ToStateValue(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> input, Networking::Replication::StateValue &out) {
@@ -303,10 +303,11 @@ namespace Framework::Scripting::Builtins {
                     return;
                 }
                 const Held held = ResolveFrom(info);
-                if (!held) {
+                const auto *bag = held ? held.Get<Networking::Replication::StateBag>() : nullptr;
+                if (bag == nullptr) {
                     return;
                 }
-                const auto *value = held->state.Get(key);
+                const auto *value = bag->Get(key);
                 if (value == nullptr) {
                     return;
                 }
@@ -322,7 +323,8 @@ namespace Framework::Scripting::Builtins {
                     return;
                 }
                 const Held held = ResolveFrom(info);
-                info.GetReturnValue().Set(held && held->state.Has(key));
+                const auto *bag = held ? held.Get<Networking::Replication::StateBag>() : nullptr;
+                info.GetReturnValue().Set(bag != nullptr && bag->Has(key));
             },
             v8pp::metadata::docs("boolean", {v8pp::metadata::param("key", "string", false, "Key to test.")}, "Checks whether this entity's state holds a key.", "True when the key is set."));
 
@@ -334,11 +336,12 @@ namespace Framework::Scripting::Builtins {
                 std::vector<std::string> keys;
                 {
                     const Held held = ResolveFrom(info);
-                    if (!held) {
+                    const auto *bag = held ? held.Get<Networking::Replication::StateBag>() : nullptr;
+                    if (bag == nullptr) {
                         info.GetReturnValue().Set(v8::Array::New(isolate, 0));
                         return;
                     }
-                    keys = held->state.Keys();
+                    keys = bag->Keys();
                 }
                 v8::Local<v8::Array> out            = v8::Array::New(isolate, static_cast<int>(keys.size()));
                 for (size_t i = 0; i < keys.size(); ++i) {
@@ -354,8 +357,8 @@ namespace Framework::Scripting::Builtins {
                 v8::Isolate *isolate           = info.GetIsolate();
                 v8::Local<v8::Context> context = isolate->GetCurrentContext();
                 v8::Local<v8::Object> out      = v8::Object::New(isolate);
-                if (const Held held = ResolveFrom(info)) {
-                    const auto *bag = &held->state;
+                const Held held = ResolveFrom(info);
+                if (const auto *bag = held ? held.Get<Networking::Replication::StateBag>() : nullptr) {
                     for (const std::string &key : bag->Keys()) {
                         if (const auto *value = bag->Get(key)) {
                             // CreateDataProperty, not Set: "__proto__" is a storable key, and Set would
@@ -421,7 +424,7 @@ namespace Framework::Scripting::Builtins {
                 subscription.resourceName = resourceName;
 
                 Networking::Replication::StateChangeFilter filter;
-                filter.networkId = self->GetId();
+                filter.entity = self->GetId();
                 filter.key       = key;
 
                 // Filtered on this bag's entity and, when one was named, its key -- so Dispatch never
@@ -494,7 +497,7 @@ namespace Framework::Scripting::Builtins {
                     if (!held) {
                         return; // Stale receiver; silent, per the builtin conventions.
                     }
-                    result = held->state.Set(key, value, scope);
+                    result = Networking::Replication::StateBag::Set(held.Entity(), key, value, scope);
                 }
                 if (result != Networking::Replication::StateBag::WriteResult::Applied && result != Networking::Replication::StateBag::WriteResult::Unchanged) {
                     isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, fmt::format("StateBag.set: {}", Networking::Replication::StateBag::WriteResultToString(result)))));
@@ -519,7 +522,7 @@ namespace Framework::Scripting::Builtins {
                 }
                 bool removed = false;
                 if (const Held held = ResolveFrom(info)) {
-                    removed = held->state.Remove(key);
+                    removed = Networking::Replication::StateBag::Remove(held.Entity(), key);
                 }
                 info.GetReturnValue().Set(removed);
             },

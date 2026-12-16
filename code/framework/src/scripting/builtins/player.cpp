@@ -24,7 +24,7 @@
 namespace Framework::Scripting::Builtins {
     void Player::Kick(const std::string &reason) {
         MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
-        if (!ResolveOwner(owner)) {
+        if (!ResolveConnection(owner)) {
             return;
         }
         auto *peer = CoreModules::GetNetworkPeer();
@@ -43,7 +43,7 @@ namespace Framework::Scripting::Builtins {
             throw std::length_error(fmt::format("Player.emit: event '{}' is too large to send ({} byte name, {} byte payload; the limits are {} and {})", eventName.substr(0, 64), eventName.size(), payloadJson.size(), EmitScriptEvent::kMaxNameBytes, EmitScriptEvent::kMaxPayloadBytes));
         }
         MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
-        if (!ResolveOwner(owner)) {
+        if (!ResolveConnection(owner)) {
             return;
         }
         auto *peer = CoreModules::GetNetworkPeer();
@@ -87,7 +87,7 @@ namespace Framework::Scripting::Builtins {
 
     int Player::GetPing() const {
         MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
-        if (!ResolveOwner(owner)) {
+        if (!ResolveConnection(owner)) {
             return -1;
         }
         auto *peer = CoreModules::GetNetworkPeer();
@@ -96,33 +96,53 @@ namespace Framework::Scripting::Builtins {
 
     std::string Player::GetAddress() const {
         MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
-        if (!ResolveOwner(owner)) {
+        if (!ResolveConnection(owner)) {
             return "";
         }
         auto *peer = CoreModules::GetNetworkPeer();
         return peer ? peer->GetAddress(MafiaNet::ToGuid(owner)) : "";
     }
 
-    Player::HeldNametag Player::ResolveNametag() const {
-        HeldNametag held;
-        held.entity = Resolve();
-        held.state  = held.entity ? held.entity->GetNametag() : nullptr;
-        return held;
+    bool Player::ResolveConnection(MafiaNet::PeerGuid &guid) const {
+        const auto e = Resolve();
+        if (!e) {
+            return false;
+        }
+        if (const auto *avatar = e.Get<Networking::Replication::Avatar>()) {
+            guid = avatar->player;
+            return true;
+        }
+        const auto *ownership = e.Get<Networking::Replication::Ownership>();
+        guid                  = ownership != nullptr ? ownership->owner : MafiaNet::UNASSIGNED_PEER_GUID;
+        return true;
     }
 
-    Player::HeldNametag Player::WritableNametag() const {
-        // Server-only, like Kick: the state is a ServerField, so a client write would never leave it.
-        return CoreModules::GetClientInstance() ? HeldNametag() : ResolveNametag();
+    std::optional<Networking::Replication::NametagState> Player::ReadNametag() const {
+        const auto e = Resolve();
+        const auto *state = e ? e.Get<Networking::Replication::NametagState>() : nullptr;
+        return state != nullptr ? std::optional<Networking::Replication::NametagState>(*state) : std::nullopt;
     }
 
-    void Player::SetNametagComponent(Networking::Replication::NametagComponent component, bool enabled) {
-        if (const auto state = WritableNametag()) {
-            state->Set(component, enabled);
+    template <typename Fn>
+    void Player::EditNametag(Fn &&fn) {
+        // Server-only, like Kick: the component is server-written, so a client write would never leave it.
+        if (CoreModules::GetClientInstance()) {
+            return;
+        }
+        auto e = Resolve();
+        if (e && e.Has<Networking::Replication::NametagState>()) {
+            e.Modify<Networking::Replication::NametagState>(std::forward<Fn>(fn));
         }
     }
 
+    void Player::SetNametagComponent(Networking::Replication::NametagComponent component, bool enabled) {
+        EditNametag([&](Networking::Replication::NametagState &state) {
+            state.Set(component, enabled);
+        });
+    }
+
     bool Player::HasNametagComponent(Networking::Replication::NametagComponent component) const {
-        const auto state = ResolveNametag();
+        const auto state = ReadNametag();
         return state && state->Has(component);
     }
 
@@ -143,25 +163,25 @@ namespace Framework::Scripting::Builtins {
     }
 
     void Player::SetNametagText(const std::string &text) {
-        if (const auto state = WritableNametag()) {
-            state->text = text;
-            Utils::StringUtils::TruncateUtf8(state->text, Networking::Replication::NametagState::kMaxTextBytes);
-        }
+        EditNametag([&](Networking::Replication::NametagState &state) {
+            state.text = text;
+            Utils::StringUtils::TruncateUtf8(state.text, Networking::Replication::NametagState::kMaxTextBytes);
+        });
     }
 
     std::string Player::GetNametagText() const {
-        const auto state = ResolveNametag();
+        const auto state = ReadNametag();
         return state ? state->text : "";
     }
 
     void Player::SetNametagColor(uint32_t color) {
-        if (const auto state = WritableNametag()) {
-            state->color = color;
-        }
+        EditNametag([&](Networking::Replication::NametagState &state) {
+            state.color = color;
+        });
     }
 
     uint32_t Player::GetNametagColor() const {
-        const auto state = ResolveNametag();
+        const auto state = ReadNametag();
         return state ? state->color : 0xFFFFFFFF;
     }
 
@@ -231,7 +251,7 @@ namespace Framework::Scripting::Builtins {
 
     std::optional<Networking::RPC::ClientIdentity> Player::ResolveIdentity() const {
         MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
-        if (!ResolveOwner(owner)) {
+        if (!ResolveConnection(owner)) {
             return std::nullopt;
         }
         auto *peer = CoreModules::GetNetworkPeer();

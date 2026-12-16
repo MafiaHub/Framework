@@ -31,7 +31,6 @@
 
 #include "integrations/shared/rpc/emit_script_event.h"
 #include "networking/replication/entities/text_label_entity.h"
-#include "networking/replication/network_entity.h"
 #include "networking/replication/replication_manager.h"
 #include "networking/rpc/chat_message.h"
 #include "networking/rpc/client_identity.h"
@@ -290,17 +289,14 @@ namespace Framework::Integrations::Server {
         // Before any peer can connect, so the very first handshake already carries it.
         PublishSessionConfig();
 
-        // The networked world is the replication manager owned by the peer. Serialize entity updates
-        // at the configured tick rate (tickInterval is in seconds).
+        // The networked world is the replication manager owned by the peer; the tick runs its pass.
         auto *replication = _networkingEngine->GetNetworkServer()->GetReplicationManager();
         CoreModules::SetReplication(replication);
         if (replication) {
-            replication->SetReplicationWorkerPool(_tickWorkers.get());
-            replication->SetAutoSerializeInterval(static_cast<MafiaNet::Time>(Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval)));
             replication->ConfigureGrid(_opts.worldConfig.streamCellSize, _opts.worldConfig.streamWorldMin, _opts.worldConfig.streamWorldMax);
             // A text label streams exactly as far as it draws. Held to its own range, labels are
             // filed apart and never widen what every other viewer queries.
-            replication->SetInterestUsesEntityRange(Framework::Networking::Replication::Entities::TextLabelEntity::kTypeName, true);
+            replication->SetInterestUsesEntityRange(Framework::Networking::Replication::EntityTypeId<Framework::Networking::Replication::Entities::TextLabelEntity>(), true);
             // Replication owns connection teardown: when a peer drops, it notifies the game (avatar
             // still resolvable) just before destroying and broadcasting the destruction of the avatar.
             replication->SetOnClientDisconnect([this, replication](MafiaNet::PeerGuid guid) {
@@ -372,6 +368,12 @@ namespace Framework::Integrations::Server {
         // than by being what a thread that bound nothing gets.
         if (auto *engine = _scriptingModule->GetEngine()) {
             engine->BindOffThreadRuntime("tick");
+        }
+
+        // Every entity type and protocol the mod registered (PostInit, PostScriptInit) is in: freeze the
+        // protocol and start replicating over the started peer.
+        if (replication) {
+            replication->Start();
         }
 
         // Last: a handler may raise an event, which needs the runtimes made just above, and every
@@ -809,8 +811,8 @@ namespace Framework::Integrations::Server {
             _assetFileServer.Revoke(guid.g);
             _clientEventLimits.erase(guid.g);
 
-            // Player notification and avatar teardown run in ReplicationManager::OnClosedConnection,
-            // which RakNet fires before this packet is delivered; here we just finalise the connection.
+            // Player notification and avatar teardown run in the replication pass that sees the
+            // connection end (ReplicationManager's OnClientDisconnect); here we just finalise it.
             net->GetPeer()->CloseConnection(guid, true);
         });
 
@@ -841,22 +843,25 @@ namespace Framework::Integrations::Server {
                 return;
             }
 
-            auto *replication   = net->GetReplicationManager();
             const auto peerGuid = MafiaNet::ToPeerGuid(guid);
-            if (replication && (replication->HasConnection(guid) || sender.Avatar() != 0)) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring duplicate join from {}", guid.g);
-                return;
-            }
+            // Replication runs for every connection whose protocol hash matched, so whether it has a
+            // connection says nothing about a join; a joined guid or an avatar does.
+            bool duplicate = sender.Avatar() != 0;
 
             // The player slot is taken here, not at admission: a connection that only downloaded held
             // one of the maxDownloading places. The world may have filled meanwhile.
             bool full = false;
-            {
+            if (!duplicate) {
                 const std::lock_guard guard(_connectionsMutex);
-                full = _joinedGuids.size() >= static_cast<size_t>(_opts.maxPlayers);
-                if (!full) {
+                duplicate = _joinedGuids.contains(guid.g);
+                full      = !duplicate && _joinedGuids.size() >= static_cast<size_t>(_opts.maxPlayers);
+                if (!duplicate && !full) {
                     _joinedGuids.insert(guid.g);
                 }
+            }
+            if (duplicate) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring duplicate join from {}", guid.g);
+                return;
             }
             if (full) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
@@ -896,8 +901,8 @@ namespace Framework::Integrations::Server {
                 OnPlayerConnect(data, world);
             });
 
-            // Gate opens: this connection now starts receiving the replicated world.
-            net->PushReplicationConnection(guid);
+            // The connection has replicated since its protocol hash matched; the avatar the override
+            // registered as its viewer (ReplicationManager::SetViewer) centres its interest from here.
 
             const int eventId = Framework::Networking::NetworkServer::ReadyEventId(guid);
             net->GetReadyEvent()->SetEvent(eventId, false);
@@ -1074,7 +1079,12 @@ namespace Framework::Integrations::Server {
             net->RejectSession(guid, kServerFullReason);
             return;
         }
-        net->AcceptSession(guid);
+        // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
+        // refuses it the same way as above instead.
+        if (net->AcceptSession(guid) == MafiaNet::SessionAcceptResult::Full) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
+            net->RejectSession(guid, kServerFullReason);
+        }
     }
 
     void Instance::ApplyAdmissionDecisions() {
@@ -1908,9 +1918,6 @@ namespace Framework::Integrations::Server {
         _scheduler.reset();
 
         if (_networkingEngine) {
-            if (auto *server = _networkingEngine->GetNetworkServer(); server != nullptr && server->GetReplicationManager() != nullptr) {
-                server->GetReplicationManager()->SetReplicationWorkerPool(nullptr);
-            }
             _networkingEngine->Shutdown();
         }
         CoreModules::SetTickWorkers(nullptr);
@@ -1997,7 +2004,7 @@ namespace Framework::Integrations::Server {
                 _voiceServer.SyncAvatars(*replication);
             }
 
-            // Before the interest rebuild below, so attached labels stream from where their targets
+            // Before the replication pass below, so attached labels stream from where their targets
             // are now.
             if (replication) {
                 FW_PROFILE_SCOPE_N("Server::TextLabels");
@@ -2010,13 +2017,11 @@ namespace Framework::Integrations::Server {
                 _networkingEngine->Update();
             }
             // No packet is handled here: that is the packet thread's. What the tick does for the
-            // network is interest and the pass, reported apart from the little that is left
-            // (delegation, the state-bag flush).
+            // network is the replication pass, reported apart from the little that is left.
             double networkingMs = 0.0;
             lap(networkingMs);
             if (replication) {
-                tick.replicationInterestMs = replication->LastInterestMs();
-                tick.replicationPassMs     = replication->LastPassMs();
+                tick.replicationPassMs = replication->LastPassMs();
             }
             tick.networkMs = std::max(0.0, networkingMs - tick.replicationInterestMs - tick.replicationPassMs);
 

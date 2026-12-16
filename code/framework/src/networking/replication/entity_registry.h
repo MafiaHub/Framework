@@ -1,6 +1,6 @@
 /*
  * MafiaHub OSS license
- * Copyright (c) 2021-2023, MafiaHub. All rights reserved.
+ * Copyright (c) 2021-2026, MafiaHub. All rights reserved.
  *
  * This file comes from MafiaHub, hosted at https://github.com/MafiaHub/Framework.
  * See LICENSE file in the source repository for information regarding licensing.
@@ -8,68 +8,92 @@
 
 #pragma once
 
-#include "network_entity.h"
+#include "components.h"
 
 #include <utils/hashing.h>
 
-#include <function2/function2.hpp>
+#include <flecs.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <utility>
+#include <vector>
 
 namespace Framework::Networking::Replication {
-    // Process-wide registry mapping a stable type id (CRC32 of a name) to a constructor for the
-    // concrete NetworkEntity subclass. The server creates entities by type id and the client's
-    // AllocReplica reconstructs them from the same id, so both sides must register identical types.
+    template <typename T>
+    concept HasRegisterComponents = requires(flecs::world &world) { T::RegisterComponents(world); };
+    template <typename T>
+    concept HasInit = requires(flecs::entity entity) { T::Init(entity); };
+
+    // Process-wide registry of entity types. A type is a name (its wire id is the CRC32 of it), the
+    // components it brings to the protocol, and what a new entity of it starts with on the server.
+    // A client learns an entity's type from its EntityType component. Both peers must register the
+    // same set, so keep the list in shared code; register every type at startup, before the
+    // ReplicationManager starts (the protocol is frozen from then on).
     class EntityRegistry final {
       public:
-        // The trailing `const` is required, not cosmetic: Create() is a const method and invokes the
-        // stored constructor through the const _types map, so the callable must be const-invocable.
-        using Constructor = fu2::function<NetworkEntity *() const>;
+        struct Type {
+            std::string name;
+            // Both peers: registers the type's components with their traits. May be empty.
+            std::function<void(flecs::world &)> registerComponents;
+            // Server: adds the type's components to a new entity. May be empty.
+            std::function<void(flecs::entity)> init;
+        };
 
         static EntityRegistry &Get();
 
-        // Registers a type and returns its id. Logs if two distinct names collide on the same CRC32
-        // (the later one would otherwise silently shadow the former). Not thread-safe: register every
-        // type at startup, before networking begins, because Create() runs on the sim/network path.
-        uint32_t Register(const std::string &name, Constructor constructor);
+        // Registers a type and returns its id. Logs if two distinct names collide on the same CRC32.
+        uint32_t Register(Type type);
 
-        // Convenience overload: default-constructs T. Prefer this — it removes the `[]{ return new T; }`
-        // boilerplate at every registration site. Defined out-of-class below.
+        // T has a kTypeName, and optionally static RegisterComponents(flecs::world &) and
+        // Init(flecs::entity).
         template <typename T>
-        uint32_t Register(const std::string &name);
+        uint32_t Register() {
+            Type type;
+            type.name = T::kTypeName;
+            if constexpr (HasRegisterComponents<T>) {
+                type.registerComponents = [](flecs::world &world) {
+                    T::RegisterComponents(world);
+                };
+            }
+            if constexpr (HasInit<T>) {
+                type.init = [](flecs::entity entity) {
+                    T::Init(entity);
+                };
+            }
+            return Register(std::move(type));
+        }
 
-        // Constructs an instance and stamps its typeId. Returns nullptr for an unknown id.
-        NetworkEntity *Create(uint32_t typeId) const;
+        const Type *Find(uint32_t typeId) const;
+        bool Has(uint32_t typeId) const {
+            return Find(typeId) != nullptr;
+        }
 
-        // The wire id of a type name: CRC32 of the bytes. Pure, so it is usable in constant
-        // expressions; EntityTypeId<T>() below is the zero-cost form for a known type.
+        // Registers every type's components with `world`.
+        void RegisterComponents(flecs::world &world) const;
+
+        // The wire id of a type name: CRC32 of the bytes.
         static constexpr uint32_t TypeId(std::string_view name) {
             return Utils::Hashing::CalculateCRC32(name);
         }
 
       private:
-        struct Entry {
-            std::string name; // kept for collision diagnostics
-            Constructor constructor;
-        };
-        std::unordered_map<uint32_t, Entry> _types;
+        std::unordered_map<uint32_t, Type> _types;
+        std::vector<uint32_t> _order;
     };
 
-    template <typename T>
-    inline uint32_t EntityRegistry::Register(const std::string &name) {
-        return Register(name, [] {
-            return new T();
-        });
-    }
-
-    // T's wire id, folded at compile time from T::kTypeName. A subclass that does not declare its
-    // own kTypeName inherits its parent's id, which is how a client-side leaf shares the server's.
+    // T's wire id, folded at compile time from T::kTypeName.
     template <typename T>
     constexpr uint32_t EntityTypeId() {
         return EntityRegistry::TypeId(std::string_view(T::kTypeName));
+    }
+
+    // Whether `entity` is of the registered type T.
+    template <typename T>
+    bool IsEntityOfType(flecs::entity entity) {
+        const EntityType *type = entity.try_get<EntityType>();
+        return type != nullptr && type->id == EntityTypeId<T>();
     }
 } // namespace Framework::Networking::Replication

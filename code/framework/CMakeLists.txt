@@ -36,14 +36,10 @@ set(FRAMEWORK_SRC
     src/networking/network_peer.cpp
     src/networking/errors.cpp
 
-    src/networking/replication/network_entity.cpp
+    src/networking/replication/components.cpp
     src/networking/replication/state_bag.cpp
     src/networking/replication/entity_registry.cpp
-    src/networking/replication/interest_grid.cpp
-    src/networking/replication/delegation.cpp
     src/networking/replication/replication_manager.cpp
-    src/networking/replication/replication_connection.cpp
-    src/networking/replication/transform_batch.cpp
     src/networking/replication/world.cpp
 
     # JavaScript scripting engine base and builtins (used by both client and server)
@@ -319,7 +315,7 @@ macro(link_shared_deps target_name)
     endif()
 
     # Global libraries (v8/v8pp excluded - linked explicitly to scripting targets only)
-    target_link_libraries(${target_name} MafiaNet::MafiaNetStatic glm::glm spdlog::spdlog fmt::fmt cppfs::cppfs nlohmann_json::nlohmann_json sentry::sentry httplib OpenSSL::SSL OpenSSL::Crypto CURL::libcurl cxxopts::cxxopts function2::function2 semver Hash ftl Tracy::TracyClient physfs-static miniz::miniz)
+    target_link_libraries(${target_name} MafiaNet::MafiaNetStatic MafiaNet::flecs_static glm::glm spdlog::spdlog fmt::fmt cppfs::cppfs nlohmann_json::nlohmann_json sentry::sentry httplib OpenSSL::SSL OpenSSL::Crypto CURL::libcurl cxxopts::cxxopts function2::function2 semver Hash ftl Tracy::TracyClient physfs-static miniz::miniz)
 
     # Required libraries for windows
     if(WIN32)

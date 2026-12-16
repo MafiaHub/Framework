@@ -514,6 +514,6 @@ namespace Framework::Voice {
         // Reused every tick so the per-frame path never allocates.
         std::array<int16_t, kFrameSamples> _frame {};
         std::vector<SpeakerPlacement> _published;
-        DataStructures::List<MafiaNet::RakNetGUID> _activeSpeakers;
+        std::vector<MafiaNet::RakNetGUID> _activeSpeakers;
     };
 } // namespace Framework::Voice

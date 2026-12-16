@@ -9,6 +9,7 @@
     "cxxopts",
     "function2",
     "glm",
+    "libsodium",
     "miniz",
     "nlohmann-json",
     "sentry-native",

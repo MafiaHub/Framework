@@ -14,7 +14,7 @@
 #include "../class_cache.h"
 
 #include <core_modules.h>
-#include <networking/replication/network_entity.h>
+#include <networking/replication/components.h>
 #include <networking/replication/replication_manager.h>
 #include <networking/replication/world.h>
 
@@ -29,12 +29,12 @@
 
 namespace Framework::Scripting::Builtins {
     // Base scripting handle for a replicated entity, reusable across mods. Wraps the entity's
-    // NetworkID and resolves the live NetworkEntity on demand through the replication world, so a
-    // stale JS handle to a destroyed entity resolves to nothing instead of dangling. What Resolve
-    // gives holds the entity's lock for the scope that keeps it: take it, use the entity, let go
-    // before calling into script or resolving another. Exposes the common transform
-    // (position/rotation); writing it goes through NetworkEntity::ForceState, so the server's value is
-    // authoritative even over an entity a client owns. Mods derive their own handles (player, vehicle)
+    // replicated id (ServerId) and resolves the live flecs entity on demand through the replication
+    // world, so a stale JS handle to a destroyed entity resolves to nothing instead of dangling. What
+    // Resolve gives holds the world for the scope that keeps it: take it, use the entity, let go
+    // before calling into script. Exposes the common Transform (position/rotation); writing it is
+    // followed by ReplicationManager::ForceState, so the server's value is authoritative even over an
+    // entity a client owns. Mods derive their own handles (player, vehicle)
     // via v8pp inherit<Entity>() and add their game-specific properties.
     class Entity {
       public:
@@ -48,7 +48,7 @@ namespace Framework::Scripting::Builtins {
             return _id;
         }
 
-        using Held = Networking::Replication::Ref<Networking::Replication::NetworkEntity>;
+        using Held = Networking::Replication::Ref<Networking::Replication::AnyEntity>;
 
         Held GetHandle() const {
             return Resolve();

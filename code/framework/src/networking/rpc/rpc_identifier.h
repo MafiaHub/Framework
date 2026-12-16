@@ -16,15 +16,15 @@
 // RPC identifiers are built in two stages so that a prebuilt Framework and a mod can still agree on
 // every slot key. At compile time the readable name is digested under a fixed key (FW_RPC_IDENTIFIER),
 // so the name itself never reaches the binary. At runtime NetworkPeer mixes that digest with the
-// per-deployment salt it was handed (InstanceOptions::rpcIdentifierSalt) and renders the token RPC4
+// per-deployment salt it was handed (InstanceOptions::rpcIdentifierSalt) and renders the token the RPC service
 // keys its slots on. Both peers must hold the same salt or no RPC ever dispatches; NetworkPeer::
-// BuildToken folds IdentifierSaltTag(salt) into the TwoWayAuthentication challenge so a mismatch fails
+// BuildToken folds IdentifierSaltTag(salt) into the build token the server checks so a mismatch fails
 // the connection gate instead of hanging silently. Changing any of this is netcode-breaking (MAJOR).
 namespace Framework::Networking::RPC {
     // The salt every peer uses unless the mod sets one; keeps local development builds interoperable.
     inline constexpr std::uint64_t kDefaultIdentifierSalt = 0x9E3779B97F4A7C15ULL;
 
-    // Token alphabet, in ascending RakNet StringCompressor cost. RPC4 writes the identifier with
+    // Token alphabet, in ascending RakNet StringCompressor cost. MafiaNet RPC writes the identifier with
     // WriteCompressed, i.e. Huffman-coded against RakNet's fixed English table, where digits cost
     // 10-16 bits and these letters 3-6. A hex rendering would put the token at ~151 bits, above the
     // readable names it replaces (110-158); these 16 cap it at 96.
@@ -129,7 +129,7 @@ namespace Framework::Networking::RPC {
     }
 
     // Stable, NUL-terminated 16-character rendering of a hashed identifier (4 bits per character).
-    // RPC4 keys its slots by, and transmits, identifiers as C strings, so this drops in wherever a
+    // MafiaNet RPC keys its slots by, and transmits, identifiers as C strings, so this drops in wherever a
     // readable name used to sit.
     struct Token {
         std::array<char, 17> value {};
@@ -162,7 +162,7 @@ namespace Framework::Networking::RPC {
     };
 
     // Fingerprint of the salt, folded into NetworkPeer::BuildToken. A salt mismatch otherwise has no
-    // error path: RPC4 Signal to an unregistered slot is a no-op, so the peers would connect and then
+    // error path: a Signal to an unregistered slot is a no-op, so the peers would connect and then
     // silently dispatch nothing.
     constexpr Token IdentifierSaltTag(std::uint64_t salt) {
         return TokenFor(salt, IdentifierOf<DigestName("Framework::IdentifierSalt").digest>::value);

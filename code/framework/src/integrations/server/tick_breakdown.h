@@ -17,12 +17,13 @@ namespace Framework::Integrations::Server {
         double totalMs = 0.0;
         // Resources' tick work: timers, ticks and events the scripting module runs.
         double scriptsMs = 0.0;
-        // ReplicationManager::RebuildInterest: the spatial index and the viewers due this tick.
+        // Interest management measured apart from the pass. MafiaNet runs it inside the pass, so the
+        // server reports 0 here and counts it in replicationPassMs.
         double replicationInterestMs = 0.0;
-        // The ReplicaManager3 pass: construction, destruction and serialization for every connection.
+        // The replication pass (ReplicationManager::Update): receive, interest, delegation, spawns,
+        // despawns and changes sent to every connection.
         double replicationPassMs = 0.0;
-        // The rest of the tick's networking: delegation, the state-bag flush and the voice relay's
-        // bookkeeping. No packet is handled in a tick; that is the packet thread's.
+        // The rest of the tick's networking: the voice relay's bookkeeping. No packet is handled in a tick; that is the packet thread's.
         double networkMs = 0.0;
         // The game's own services (Instance::PostUpdate).
         double gameMs = 0.0;

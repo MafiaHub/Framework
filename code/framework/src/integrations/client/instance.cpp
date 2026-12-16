@@ -590,8 +590,16 @@ namespace Framework::Integrations::Client {
             // them. Done here so a mod only has to supply the listener transform.
             if (auto *replication = _networkingEngine->GetNetworkClient()->GetReplicationManager()) {
                 _voiceClient.BeginSpeakerUpdate();
-                Framework::Networking::Replication::ClientEntities(*replication).ForEachAvatar([this](MafiaNet::PeerGuid guid, Framework::Networking::Replication::NetworkEntity *avatar) {
-                    _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), avatar->position);
+                Framework::Networking::Replication::ClientEntities(*replication).ForEachAvatar([this](MafiaNet::PeerGuid guid, flecs::entity avatar) {
+                    // What is drawn of a remote avatar is its interpolated pose.
+                    using Framework::Networking::Replication::Interpolated;
+                    using Framework::Networking::Replication::Transform;
+                    if (const auto *shown = avatar.try_get<Interpolated<Transform>>()) {
+                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), shown->value.position);
+                    }
+                    else if (const auto *transform = avatar.try_get<Transform>()) {
+                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), transform->position);
+                    }
                 });
                 _voiceClient.EndSpeakerUpdate();
             }
@@ -822,10 +830,8 @@ namespace Framework::Integrations::Client {
             _connectionFinalized = true;
             _spawnBarrierArmed   = false;
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Connection ready (event {}), finalizing", eventId);
-            // tickInterval is in seconds; SetAutoSerializeInterval wants milliseconds.
             if (auto *replication = net->GetReplicationManager()) {
                 CoreModules::SetReplication(replication);
-                replication->SetAutoSerializeInterval(static_cast<MafiaNet::Time>(Framework::Utils::Time::SecondsToMs(_serverTickRate)));
                 // Scripting starts before this, with no replication to subscribe to: the subscription is made here.
                 Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
                 _stateBagEvents = Integrations::Shared::Scripting::InstallStateBagEvents([this](v8::Isolate *isolate, uint64_t networkId) {
@@ -884,8 +890,8 @@ namespace Framework::Integrations::Client {
             _admissionStatus.clear();
             SetConnectionPhase(ConnectionPhase::Disconnected);
 
-            // Entity teardown is native: ReplicaManager3 deletes server-created replicas when the
-            // connection drops (QueryActionOnPopConnection_Client).
+            // Entity teardown is native: NetworkClient stops replication on a disconnect, which
+            // destroys the remote entities.
             Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
             CoreModules::SetReplication(nullptr);
 

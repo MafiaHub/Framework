@@ -8,8 +8,13 @@
 
 #pragma once
 
-#include "../network_entity.h"
+#include "../components.h"
 
+#include <flecs.h>
+
+#include <glm/glm.hpp>
+
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -47,10 +52,14 @@ namespace Framework::Networking::Replication::Entities {
     inline constexpr size_t kTextLabelMaxBoneBytes   = 64; // a bone or socket name
 
     // A server-owned piece of world-space text, interest-streamed and drawn client-side as a screen
-    // overlay. Mods register the type on both peers.
-    class TextLabelEntity: public NetworkEntity {
-      public:
+    // overlay. Both an entity type (EntityRegistry::Register<TextLabelEntity>()) and the replicated
+    // component that type's entities carry. Mods register the type on both peers.
+    struct TextLabelEntity {
         static constexpr const char *kTypeName = "Framework::TextLabel";
+
+        // Where peers draw the label when it is not attached. The entity's Transform is where it
+        // streams from: the server moves that with the attachment target.
+        glm::vec3 position = glm::vec3(0.0f);
 
         std::string text;                // UTF-8; '\n' splits lines
         uint32_t color     = 0xFFFFFFFF; // 0xAARRGGBB
@@ -62,19 +71,16 @@ namespace Framework::Networking::Replication::Entities {
         TextLabelStyle style = TextLabelStyle::Shadow;
 
         // Follow another entity at an offset; 0 keeps the label at its own position.
-        uint64_t attachNetworkId = 0;
+        EntityId attachNetworkId = 0;
         glm::vec3 attachOffset   = glm::vec3(0.0f);
         // A bone or socket on the target to follow instead of the game's reference point; the client
         // resolves it each frame and adds attachOffset in world space. Empty follows the entity.
         std::string attachBone;
 
-        // Server only: the label's own position and virtual world while it is attached. The server
-        // moves it with the target, so it streams from there, but peers draw at the target and are
-        // sent ownPosition instead; detaching puts both back.
-        glm::vec3 ownPosition    = glm::vec3(0.0f);
+        // Server only, not replicated: the label's own virtual world while it is attached, and
+        // whether the player it is attached to is not sent it.
         uint32_t ownVirtualWorld = 0;
-        // Server only: the player it is attached to is not sent it (ViewerFilter::exceptFollowed).
-        bool hideForTarget = false;
+        bool hideForTarget       = false;
 
         // The full look. Colours are 0xAARRGGBB; a colour with zero alpha turns its part off.
         bool markup                = false; // {#RRGGBB[AA]} {#} {b}{/b} {i}{/i}, {{ for a brace
@@ -104,85 +110,18 @@ namespace Framework::Networking::Replication::Entities {
         // A family the viewer's client registered; empty, or one it never did, is the default font.
         std::string font;
 
-        // Not replicated: bumped whenever the label is constructed or updated, so a renderer can
+        // Not replicated: bumped on a client whenever the label arrives or changes, so a renderer can
         // keep its layout until something changes.
         uint32_t revision = 0;
 
-        void OnConstructed() override {
-            ++revision;
-        }
+        bool operator==(const TextLabelEntity &) const = default;
 
-        void OnDeserialized(bool transformUpdated) override {
-            (void)transformUpdated;
-            ++revision;
-        }
-
-        void SerializeTransform(FieldSerializer &fields) override {
-            fields.Field(Placed(fields));
-            fields.Field(velocity);
-            fields.Field(rotation);
-        }
-
-        void SerializeFields(FieldSerializer &fields) override {
-            // position lives in the NetworkEntity base; serialize it on the reliable channel.
-            glm::vec3 &placed = Placed(fields);
-            fields.Field(placed.x);
-            fields.Field(placed.y);
-            fields.Field(placed.z);
-
-            fields.Field(text);
-            fields.Field(color);
-            fields.Field(fontSize);
-            fields.Field(drawDistance);
-            fields.Field(fadeDistance);
-
-            uint8_t styleRaw = static_cast<uint8_t>(style);
-            fields.Field(styleRaw);
-
-            fields.Field(attachNetworkId);
-            fields.Field(attachOffset.x);
-            fields.Field(attachOffset.y);
-            fields.Field(attachOffset.z);
-
-            uint8_t sizeModeRaw = static_cast<uint8_t>(sizeMode);
-            uint8_t alignRaw    = static_cast<uint8_t>(align);
-            uint8_t anchorRaw   = static_cast<uint8_t>(anchor);
-            fields.Field(markup);
-            fields.Field(sizeModeRaw);
-            fields.Field(minSize);
-            fields.Field(maxSize);
-            fields.Field(opacity);
-            fields.Field(outlineWidth);
-            fields.Field(outlineColor);
-            fields.Field(shadowColor);
-            fields.Field(shadowOffsetX);
-            fields.Field(shadowOffsetY);
-            fields.Field(shadowBlur);
-            fields.Field(backgroundColor);
-            fields.Field(backgroundPadding);
-            fields.Field(backgroundRadius);
-            fields.Field(alignRaw);
-            fields.Field(anchorRaw);
-            fields.Field(lineSpacing);
-            fields.Field(maxWidth);
-            fields.Field(occlusion);
-            fields.Field(minDrawDistance);
-            fields.Field(minFadeDistance);
-            fields.Field(font);
-            fields.Field(attachBone);
-
-            if (!fields.Writing()) {
-                style    = static_cast<TextLabelStyle>(styleRaw);
-                sizeMode = static_cast<TextLabelSizeMode>(sizeModeRaw);
-                align    = static_cast<TextLabelAlign>(alignRaw);
-                anchor   = static_cast<TextLabelAnchor>(anchorRaw);
-            }
-        }
-
-      private:
-        // What peers are sent as the label's position: an attached label's own, not its target's.
-        glm::vec3 &Placed(const FieldSerializer &fields) {
-            return fields.Writing() && attachNetworkId != 0 ? ownPosition : position;
+        // EntityRegistry hooks: the component and its codec (both peers), and a new label (server).
+        static void RegisterComponents(flecs::world &world);
+        static void Init(flecs::entity entity) {
+            entity.set<TextLabelEntity>({});
+            // Present from the start: the scripting API changes it with the label held by pointer.
+            entity.set<ViewerFilter>({});
         }
     };
 

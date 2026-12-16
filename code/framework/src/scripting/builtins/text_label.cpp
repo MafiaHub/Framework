@@ -22,6 +22,7 @@
 #include <sstream>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Framework::Scripting::Builtins {
@@ -526,7 +527,47 @@ namespace Framework::Scripting::Builtins {
 
         bool Lives(uint64_t networkId) {
             auto *replication = CoreModules::GetReplication();
-            return replication && networkId != 0 && replication->GetWorld().Read<Networking::Replication::NetworkEntity>(networkId);
+            return replication && networkId != 0 && replication->GetWorld().Exists(networkId);
+        }
+
+        // The label's place and virtual world live in its Transform and Streaming components: what it
+        // streams from. Written only when they change, so following a still target costs nothing.
+        uint32_t VirtualWorldOf(flecs::entity entity) {
+            const auto *streaming = entity ? entity.try_get<Networking::Replication::Streaming>() : nullptr;
+            return streaming != nullptr ? streaming->dimension : 0;
+        }
+
+        void SetVirtualWorldOf(flecs::entity entity, uint32_t world) {
+            if (VirtualWorldOf(entity) != world) {
+                entity.ensure<Networking::Replication::Streaming>().dimension = world;
+                entity.modified<Networking::Replication::Streaming>();
+            }
+        }
+
+        glm::vec3 PositionOf(flecs::entity entity) {
+            const auto *transform = entity ? entity.try_get<Networking::Replication::Transform>() : nullptr;
+            return transform != nullptr ? transform->position : glm::vec3(0.0f);
+        }
+
+        void SetPositionOf(flecs::entity entity, const glm::vec3 &position) {
+            const auto *transform = entity.try_get<Networking::Replication::Transform>();
+            if (transform == nullptr || transform->position != position) {
+                entity.ensure<Networking::Replication::Transform>().position = position;
+                entity.modified<Networking::Replication::Transform>();
+            }
+        }
+
+        void SetStreamingRange(flecs::entity entity, float range) {
+            const auto *streaming = entity.try_get<Networking::Replication::Streaming>();
+            if (streaming == nullptr || streaming->range != range) {
+                entity.ensure<Networking::Replication::Streaming>().range = range;
+                entity.modified<Networking::Replication::Streaming>();
+            }
+        }
+
+        Networking::Replication::ViewerFilter ViewersOf(flecs::entity entity) {
+            const auto *viewers = entity.try_get<Networking::Replication::ViewerFilter>();
+            return viewers != nullptr ? *viewers : Networking::Replication::ViewerFilter {};
         }
 
         // `handle` is null while the label is still to be created, so it cannot be its own target.
@@ -544,9 +585,10 @@ namespace Framework::Scripting::Builtins {
         bool ResolvePlayer(v8::Isolate *isolate, Networking::Replication::ReplicationManager &replication, uint64_t id, const std::string &name, MafiaNet::PeerGuid &guid) {
             MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
             bool lives               = false;
-            if (const auto entity = replication.GetWorld().Read<Networking::Replication::NetworkEntity>(id)) {
-                owner = entity->ownerGUID;
-                lives = true;
+            if (const auto entity = replication.GetWorld().Read(id)) {
+                const auto *avatar = entity.Get<Networking::Replication::Avatar>();
+                owner              = avatar != nullptr ? avatar->player : MafiaNet::UNASSIGNED_PEER_GUID;
+                lives              = avatar != nullptr;
             }
             if (!lives || replication.GetViewerId(owner) != id) {
                 return FailError(isolate, name + ": " + std::to_string(id) + " is not a player's avatar");
@@ -572,33 +614,32 @@ namespace Framework::Scripting::Builtins {
 
         // hideForTarget: the player the label follows is not sent it. Both entities are the caller's
         // to hold, here and below.
-        void HideFromTarget(Networking::Replication::ReplicationManager &replication, Networking::Replication::Entities::TextLabelEntity &label, Networking::Replication::NetworkEntity *target) {
+        void HideFromTarget(Networking::Replication::ReplicationManager &replication, flecs::entity self, const Networking::Replication::Entities::TextLabelEntity &label, flecs::entity target) {
             MafiaNet::PeerGuid hidden = MafiaNet::UNASSIGNED_PEER_GUID;
-            if (label.hideForTarget && target && replication.GetViewerId(target->ownerGUID) == target->GetNetworkID()) {
-                hidden = target->ownerGUID;
+            if (label.hideForTarget && target) {
+                if (const auto *avatar = target.try_get<Networking::Replication::Avatar>()) {
+                    hidden = avatar->player;
+                }
             }
             // Runs every tick for an attached label, so nothing is copied unless it changed.
-            const auto *viewers = label.streaming.viewers.get();
+            const auto *viewers = self.try_get<Networking::Replication::ViewerFilter>();
             if ((viewers ? viewers->exceptFollowed : MafiaNet::UNASSIGNED_PEER_GUID) != hidden) {
-                Networking::Replication::ViewerFilter next = viewers ? *viewers : Networking::Replication::ViewerFilter {};
+                Networking::Replication::ViewerFilter next = ViewersOf(self);
                 next.exceptFollowed                        = hidden;
-                replication.SetViewerFilter(label, std::move(next));
+                replication.SetViewerFilter(self, next);
             }
         }
 
         // An attached label streams from where its target is, in the target's virtual world.
-        void Follow(Networking::Replication::ReplicationManager &replication, Networking::Replication::Entities::TextLabelEntity &label, Networking::Replication::NetworkEntity &target) {
-            label.position = target.position;
-            if (label.GetVirtualWorld() != target.GetVirtualWorld()) {
-                label.SetVirtualWorld(target.GetVirtualWorld());
-            }
-            HideFromTarget(replication, label, &target);
+        void Follow(Networking::Replication::ReplicationManager &replication, flecs::entity self, const Networking::Replication::Entities::TextLabelEntity &label, flecs::entity target) {
+            SetPositionOf(self, PositionOf(target));
+            SetVirtualWorldOf(self, VirtualWorldOf(target));
+            HideFromTarget(replication, self, label, target);
         }
 
         // Replaces the showTo and/or hideFrom halves of a label's viewer filter.
-        void ApplyViewers(Networking::Replication::ReplicationManager &replication, Networking::Replication::Entities::TextLabelEntity &label, const Options &options) {
-            const auto *viewers                        = label.streaming.viewers.get();
-            Networking::Replication::ViewerFilter next = viewers ? *viewers : Networking::Replication::ViewerFilter {};
+        void ApplyViewers(Networking::Replication::ReplicationManager &replication, flecs::entity self, const Options &options) {
+            Networking::Replication::ViewerFilter next = ViewersOf(self);
             if (options.showTo) {
                 if (options.showTo->has_value()) {
                     next.only.emplace(options.showToGuids.begin(), options.showToGuids.end());
@@ -608,9 +649,9 @@ namespace Framework::Scripting::Builtins {
                 }
             }
             if (options.hideFrom) {
-                next.except = std::unordered_set<MafiaNet::PeerGuid>(options.hideFromGuids.begin(), options.hideFromGuids.end());
+                next.except.assign(options.hideFromGuids.begin(), options.hideFromGuids.end());
             }
-            replication.SetViewerFilter(label, std::move(next));
+            replication.SetViewerFilter(self, next);
         }
 
         void SetLabelText(Networking::Replication::Entities::TextLabelEntity &label, const std::string &text) {
@@ -624,9 +665,9 @@ namespace Framework::Scripting::Builtins {
 
         // The draw distance is also the label's streaming radius, so a game that holds the type to its
         // entities' own range sends a label only to players who could see it.
-        void SetLabelDrawDistance(Networking::Replication::Entities::TextLabelEntity &label, float distance) {
-            label.drawDistance    = std::clamp(distance, 1.0f, TextLabel::kMaxDrawMetres * TextLabel::GetUnitsPerMetre());
-            label.streaming.range = label.drawDistance;
+        void SetLabelDrawDistance(flecs::entity self, Networking::Replication::Entities::TextLabelEntity &label, float distance) {
+            label.drawDistance = std::clamp(distance, 1.0f, TextLabel::kMaxDrawMetres * TextLabel::GetUnitsPerMetre());
+            SetStreamingRange(self, label.drawDistance);
         }
 
         void SetLabelMinDrawDistance(Networking::Replication::Entities::TextLabelEntity &label, float distance) {
@@ -641,33 +682,34 @@ namespace Framework::Scripting::Builtins {
             }
         }
 
-        void AttachLabel(Networking::Replication::ReplicationManager &replication, Networking::Replication::Entities::TextLabelEntity &label, Networking::Replication::NetworkEntity &target, const glm::vec3 &offset, const std::string &bone) {
+        // label.position stays the label's own place throughout; the Transform is what moves.
+        void AttachLabel(Networking::Replication::ReplicationManager &replication, flecs::entity self, Networking::Replication::Entities::TextLabelEntity &label, flecs::entity target, const glm::vec3 &offset, const std::string &bone) {
             if (label.attachNetworkId == 0) {
-                label.ownPosition     = label.position;
-                label.ownVirtualWorld = label.GetVirtualWorld();
+                label.ownVirtualWorld = VirtualWorldOf(self);
             }
-            label.attachNetworkId = target.GetNetworkID();
+            const auto *targetId  = target.try_get<Networking::Replication::ServerId>();
+            label.attachNetworkId = targetId != nullptr ? targetId->value : 0;
             label.attachOffset    = offset;
             label.attachBone      = bone;
             // From where the target is now, rather than from the next tick.
-            Follow(replication, label, target);
+            Follow(replication, self, label, target);
         }
 
-        void DetachLabel(Networking::Replication::ReplicationManager &replication, Networking::Replication::Entities::TextLabelEntity &label) {
+        void DetachLabel(Networking::Replication::ReplicationManager &replication, flecs::entity self, Networking::Replication::Entities::TextLabelEntity &label) {
             if (label.attachNetworkId == 0) {
                 return;
             }
             label.attachNetworkId = 0;
             label.attachOffset    = glm::vec3(0.0f);
             label.attachBone.clear();
-            label.position        = label.ownPosition;
-            label.SetVirtualWorld(label.ownVirtualWorld);
-            HideFromTarget(replication, label, nullptr);
+            SetPositionOf(self, label.position);
+            SetVirtualWorldOf(self, label.ownVirtualWorld);
+            HideFromTarget(replication, self, label, flecs::entity());
         }
 
         // `target` is the entity the label follows once the options are in: the one attachTo names
         // when it is given, else the one it follows already. Null for none.
-        void ApplyOptions(Networking::Replication::ReplicationManager &replication, Networking::Replication::Entities::TextLabelEntity &label, Networking::Replication::NetworkEntity *target, const Options &options) {
+        void ApplyOptions(Networking::Replication::ReplicationManager &replication, flecs::entity self, Networking::Replication::Entities::TextLabelEntity &label, flecs::entity target, const Options &options) {
             if (options.text) {
                 SetLabelText(label, *options.text);
             }
@@ -675,15 +717,18 @@ namespace Framework::Scripting::Builtins {
                 label.markup = *options.markup;
             }
             if (options.position) {
-                (label.attachNetworkId != 0 ? label.ownPosition : label.position) = *options.position;
+                label.position = *options.position;
+                if (label.attachNetworkId == 0) {
+                    SetPositionOf(self, label.position);
+                }
             }
             if (options.attachTo) {
                 if (*options.attachTo == 0) {
-                    DetachLabel(replication, label);
+                    DetachLabel(replication, self, label);
                 }
                 else if (target) {
                     // Checked by the caller before anything was applied; gone since, it is left as it was.
-                    AttachLabel(replication, label, *target, options.offset.value_or(label.attachOffset), options.attachBone.value_or(label.attachBone));
+                    AttachLabel(replication, self, label, target, options.offset.value_or(label.attachOffset), options.attachBone.value_or(label.attachBone));
                 }
             }
             else {
@@ -755,7 +800,7 @@ namespace Framework::Scripting::Builtins {
                 label.maxWidth = *options.maxWidth;
             }
             if (options.drawDistance) {
-                SetLabelDrawDistance(label, *options.drawDistance);
+                SetLabelDrawDistance(self, label, *options.drawDistance);
             }
             if (options.fadeDistance) {
                 label.fadeDistance = std::max(*options.fadeDistance, 0.0f);
@@ -774,22 +819,22 @@ namespace Framework::Scripting::Builtins {
                     label.ownVirtualWorld = *options.virtualWorld;
                 }
                 else {
-                    label.SetVirtualWorld(*options.virtualWorld);
+                    SetVirtualWorldOf(self, *options.virtualWorld);
                 }
             }
             if (options.showTo || options.hideFrom) {
-                ApplyViewers(replication, label, options);
+                ApplyViewers(replication, self, options);
             }
             // After attachTo, so the player it hides from is the one it now follows.
             if (options.hideForTarget) {
                 label.hideForTarget = *options.hideForTarget;
-                HideFromTarget(replication, label, label.attachNetworkId != 0 ? target : nullptr);
+                HideFromTarget(replication, self, label, label.attachNetworkId != 0 ? target : flecs::entity());
             }
         }
 
         // A filter's players as their avatars' network ids, ascending. A connected player with no avatar
         // right now has no id to show: they stay in the filter but are left out here.
-        v8::Local<v8::Array> PlayerIdArray(v8::Isolate *isolate, const Networking::Replication::ReplicationManager &replication, const std::unordered_set<MafiaNet::PeerGuid> &guids) {
+        v8::Local<v8::Array> PlayerIdArray(v8::Isolate *isolate, const Networking::Replication::ReplicationManager &replication, const std::vector<MafiaNet::PeerGuid> &guids) {
             std::vector<uint64_t> ids;
             for (const MafiaNet::PeerGuid guid : guids) {
                 if (const uint64_t viewer = replication.GetViewerId(guid)) {
@@ -815,9 +860,9 @@ namespace Framework::Scripting::Builtins {
         }
 
         // Who the label is for, as getAudience() reports it.
-        v8::Local<v8::Object> AudienceObject(v8::Isolate *isolate, const Networking::Replication::ReplicationManager &replication, const Networking::Replication::Entities::TextLabelEntity &label) {
+        v8::Local<v8::Object> AudienceObject(v8::Isolate *isolate, const Networking::Replication::ReplicationManager &replication, flecs::entity self, const Networking::Replication::Entities::TextLabelEntity &label) {
             auto context                = isolate->GetCurrentContext();
-            const auto *viewers         = label.streaming.viewers.get();
+            const auto *viewers         = self.try_get<Networking::Replication::ViewerFilter>();
             auto out                    = v8::Object::New(isolate);
             v8::Local<v8::Value> showTo = v8::Null(isolate);
             if (viewers && viewers->only) {
@@ -854,7 +899,7 @@ namespace Framework::Scripting::Builtins {
             auto out = v8::Object::New(isolate);
             set(out, "text", label.text);
             set(out, "markup", label.markup);
-            put(out, "position", vec(label.attachNetworkId != 0 ? label.ownPosition : label.position));
+            put(out, "position", vec(label.position));
             if (label.attachNetworkId != 0) {
                 set(out, "attachTo", static_cast<double>(label.attachNetworkId));
             }
@@ -933,15 +978,27 @@ namespace Framework::Scripting::Builtins {
         if (!replication) {
             return held;
         }
-        using Networking::Replication::NetworkEntity;
+        using Networking::Replication::AnyEntity;
         if (with != 0 && with != _id) {
-            std::tie(held.entity, held.target) = replication->GetWorld().Write<NetworkEntity, NetworkEntity>(_id, with);
+            std::tie(held.entity, held.target) = replication->GetWorld().Write<LabelEntity, AnyEntity>(_id, with);
         }
         else {
-            held.entity = replication->GetWorld().Write<NetworkEntity>(_id);
+            held.entity = replication->GetWorld().Write<LabelEntity>(_id);
         }
-        held.label = held.entity ? dynamic_cast<LabelEntity *>(&*held.entity) : nullptr;
+        held.label = held.entity ? held.entity.Entity().try_get_mut<LabelEntity>() : nullptr;
+        if (held.label != nullptr) {
+            held._before = *held.label;
+        }
         return held;
+    }
+
+    TextLabel::HeldLabel::HeldLabel(HeldLabel &&other) noexcept: entity(std::move(other.entity)), target(std::move(other.target)), label(std::exchange(other.label, nullptr)), _before(std::move(other._before)) {}
+
+    TextLabel::HeldLabel::~HeldLabel() {
+        // Before the handles let go: flecs's change detection is what replicates the label.
+        if (label != nullptr && _before && !(*label == *_before)) {
+            entity.Entity().modified<LabelEntity>();
+        }
     }
 
     TextLabel::HeldLabel TextLabel::ResolveLabelAndTarget() const {
@@ -1004,7 +1061,7 @@ namespace Framework::Scripting::Builtins {
 
     void TextLabel::SetDrawDistance(float distance) {
         if (const auto label = ResolveLabel()) {
-            SetLabelDrawDistance(*label, distance);
+            SetLabelDrawDistance(label.Self(), *label, distance);
         }
     }
 
@@ -1086,7 +1143,7 @@ namespace Framework::Scripting::Builtins {
         }
         std::string name = bone;
         Utils::StringUtils::TruncateUtf8(name, kMaxBoneBytes);
-        AttachLabel(*CoreModules::GetReplication(), *label, *label.target, offset, name);
+        AttachLabel(*CoreModules::GetReplication(), label.Self(), *label, label.Target(), offset, name);
         _attached.insert(_id);
         return true;
     }
@@ -1096,7 +1153,7 @@ namespace Framework::Scripting::Builtins {
         if (!label || label->attachNetworkId == 0) {
             return;
         }
-        DetachLabel(*CoreModules::GetReplication(), *label);
+        DetachLabel(*CoreModules::GetReplication(), label.Self(), *label);
         _attached.erase(_id);
     }
 
@@ -1105,7 +1162,18 @@ namespace Framework::Scripting::Builtins {
         if (!label) {
             return;
         }
-        CoreModules::GetReplication()->SetViewerAdmitted(*label, guid, visible);
+        Networking::Replication::ViewerFilter next = ViewersOf(label.Self());
+        std::erase(next.except, guid);
+        if (!visible) {
+            next.except.push_back(guid);
+            if (next.only) {
+                std::erase(*next.only, guid);
+            }
+        }
+        else if (next.only && std::find(next.only->begin(), next.only->end(), guid) == next.only->end()) {
+            next.only->push_back(guid);
+        }
+        CoreModules::GetReplication()->SetViewerFilter(label.Self(), next);
     }
 
     void TextLabel::SetHideForTarget(bool hide) {
@@ -1114,17 +1182,17 @@ namespace Framework::Scripting::Builtins {
             return;
         }
         label->hideForTarget = hide;
-        HideFromTarget(*CoreModules::GetReplication(), *label, label.target ? &*label.target : nullptr);
+        HideFromTarget(*CoreModules::GetReplication(), label.Self(), *label, label.Target());
     }
 
     void TextLabel::FollowTargets(Networking::Replication::ReplicationManager &replication) {
-        using Networking::Replication::NetworkEntity;
+        using Networking::Replication::AnyEntity;
         Networking::Replication::World &world = replication.GetWorld();
         std::vector<uint64_t> orphans;
         for (auto it = _attached.begin(); it != _attached.end();) {
             uint64_t target = 0;
-            if (const auto entity = world.Read<NetworkEntity>(*it)) {
-                const auto *label = dynamic_cast<const LabelEntity *>(&*entity);
+            if (const auto entity = world.Read<LabelEntity>(*it)) {
+                const auto *label = entity.Get<LabelEntity>();
                 target            = label ? label->attachNetworkId : 0;
             }
             if (target == 0) {
@@ -1132,8 +1200,8 @@ namespace Framework::Scripting::Builtins {
                 continue;
             }
             // Both at once: the label is moved to where its target is while neither changes.
-            auto [entity, followed] = world.Write<NetworkEntity, NetworkEntity>(*it, target);
-            auto *label             = entity ? dynamic_cast<LabelEntity *>(&*entity) : nullptr;
+            auto [entity, followed] = world.Write<LabelEntity, AnyEntity>(*it, target);
+            const auto *label       = entity ? entity.Get<LabelEntity>() : nullptr;
             if (!label || label->attachNetworkId != target) {
                 it = _attached.erase(it);
                 continue;
@@ -1143,7 +1211,7 @@ namespace Framework::Scripting::Builtins {
                 it = _attached.erase(it);
                 continue;
             }
-            Follow(replication, *label, *followed);
+            Follow(replication, entity.Entity(), *label, followed.Entity());
             ++it;
         }
         // A label lives as long as the entity it follows: a name tag must not outstay its player.
@@ -1356,15 +1424,20 @@ namespace Framework::Scripting::Builtins {
         uint64_t id = 0;
         {
             // Held by its creator until it has its place and text.
-            const Networking::Replication::Ref<LabelEntity> label = world.Create<LabelEntity>();
-            if (!label) {
+            Networking::Replication::Ref<LabelEntity> created = world.Create<LabelEntity>();
+            if (!created) {
                 isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "TextLabel.create: failed to create entity (type not registered?)")));
                 return;
             }
-            label->position = glm::vec3(static_cast<float>(v8pp::from_v8<double>(isolate, info[0])), static_cast<float>(v8pp::from_v8<double>(isolate, info[1])), static_cast<float>(v8pp::from_v8<double>(isolate, info[2])));
-            SetLabelText(*label, v8pp::from_v8<std::string>(isolate, info[3]));
-            SetLabelDrawDistance(*label, kDefaultMetres * _unitsPerMetre);
-            id = label->GetNetworkID();
+            const flecs::entity self = created.Entity();
+            const glm::vec3 position(static_cast<float>(v8pp::from_v8<double>(isolate, info[0])), static_cast<float>(v8pp::from_v8<double>(isolate, info[1])), static_cast<float>(v8pp::from_v8<double>(isolate, info[2])));
+            created.Modify<LabelEntity>([&](LabelEntity &label) {
+                label.position = position;
+                SetLabelText(label, v8pp::from_v8<std::string>(isolate, info[3]));
+                SetLabelDrawDistance(self, label, kDefaultMetres * _unitsPerMetre);
+            });
+            SetPositionOf(self, position);
+            id = created.Id();
         }
 
         auto wrapped = v8pp::class_<TextLabel>::create_object(isolate, id);
@@ -1375,7 +1448,7 @@ namespace Framework::Scripting::Builtins {
             // alone is held.
             const uint64_t target = options.attachTo.value_or(0);
             if (const auto label = handle->ResolveLabel(target)) {
-                ApplyOptions(*replication, *label, label.target ? &*label.target : nullptr, options);
+                ApplyOptions(*replication, label.Self(), *label, label.Target(), options);
                 if (label->attachNetworkId != 0) {
                     _attached.insert(id);
                 }
@@ -1431,7 +1504,7 @@ namespace Framework::Scripting::Builtins {
         // With the entity it follows once the options are in.
         const uint64_t target = options.attachTo.value_or(followed);
         if (const auto label = self->ResolveLabel(target)) {
-            ApplyOptions(*replication, *label, label.target ? &*label.target : nullptr, options);
+            ApplyOptions(*replication, label.Self(), *label, label.Target(), options);
             if (label->attachNetworkId != 0) {
                 _attached.insert(self->GetId());
             }
@@ -1499,7 +1572,7 @@ namespace Framework::Scripting::Builtins {
             info.GetReturnValue().SetNull();
             return;
         }
-        info.GetReturnValue().Set(OptionsObject(isolate, *label, label->attachNetworkId != 0 ? label->ownVirtualWorld : label->GetVirtualWorld()));
+        info.GetReturnValue().Set(OptionsObject(isolate, *label, label->attachNetworkId != 0 ? label->ownVirtualWorld : VirtualWorldOf(label.Self())));
     }
 
     void TextLabel::JS_GetAudience(const v8::FunctionCallbackInfo<v8::Value> &info) {
@@ -1510,7 +1583,7 @@ namespace Framework::Scripting::Builtins {
             info.GetReturnValue().SetNull();
             return;
         }
-        info.GetReturnValue().Set(AudienceObject(isolate, *CoreModules::GetReplication(), *label));
+        info.GetReturnValue().Set(AudienceObject(isolate, *CoreModules::GetReplication(), label.Self(), *label));
     }
 
     void TextLabel::UnregisterIsolate(v8::Isolate *isolate) {
