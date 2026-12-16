@@ -276,6 +276,12 @@ namespace Framework::Integrations::Server {
         // A pak takes minutes on a slow link and a receiver may stall for a while in between; the
         // transfer is given up only once a write has made no headway for this long.
         _webServer->SetWriteTimeout(kAssetWriteTimeout);
+        // The static route has no token: a directory that reaches the scripts, the staged packages or
+        // the config (the server token is in it) would hand them to anyone who asks by name.
+        if (std::string exposed; ServeDirectoryExposes(_opts.httpServeDir, PrivateServerPaths(_opts), exposed)) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Not serving '{}' over HTTP: it overlaps '{}'. Serve a directory that holds only public files, outside the resources.", _opts.httpServeDir, exposed);
+            _opts.httpServeDir.clear();
+        }
         if (_webServer->Init(_opts.bindHost, _opts.bindPort, _opts.httpServeDir) != HTTP::WebserverError::WEBSERVER_NONE) {
             return Error("Failed to start the HTTP server on TCP " + _opts.bindHost + ":" + std::to_string(_opts.bindPort));
         }
@@ -553,6 +559,78 @@ namespace Framework::Integrations::Server {
         return key;
     }
 
+    bool SeedPackageSecret(nlohmann::json &document) {
+        const auto isSet = [&document](const char *key) {
+            const auto value = document.find(key);
+            return value != document.end() && value->is_string() && !value->get_ref<const std::string &>().empty();
+        };
+        if (isSet("package-secret") || isSet("server-token")) {
+            return false;
+        }
+
+        bool ok                                    = false;
+        const Framework::Utils::Crypto::Key secret = Framework::Utils::Crypto::GenerateKey(&ok);
+        if (!ok) {
+            return false;
+        }
+        document["package-secret"] = Framework::Utils::Crypto::ToHex(secret.data(), secret.size());
+        return true;
+    }
+
+    bool ServeDirectoryExposes(const std::string &serveDir, const std::vector<std::string> &privatePaths, std::string &outExposed) {
+        if (serveDir.empty()) {
+            return false;
+        }
+        // Resolved, so another spelling of the same directory or a link to it is seen through.
+        const auto resolve = [](const std::string &path) {
+            std::error_code ec;
+            const auto resolved = std::filesystem::weakly_canonical(Framework::Utils::PathFromUtf8(path), ec);
+            return ec ? std::filesystem::absolute(Framework::Utils::PathFromUtf8(path), ec).lexically_normal() : resolved;
+        };
+        const std::filesystem::path served = resolve(serveDir);
+        const auto contains                = [](const std::filesystem::path &outer, const std::filesystem::path &inner) {
+            const std::filesystem::path relative = inner.lexically_relative(outer);
+            return !relative.empty() && *relative.begin() != "..";
+        };
+        for (const auto &privatePath : privatePaths) {
+            // Inside one counts too: a resource's folder holds its server scripts, and nothing says
+            // which of its subfolders do not.
+            const std::filesystem::path resolved = resolve(privatePath);
+            if (contains(served, resolved) || contains(resolved, served)) {
+                outExposed = privatePath;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::vector<std::string> PrivateServerPaths(const InstanceOptions &opts) {
+        // The resource manager reads a relative resourcesPath against the working directory, the
+        // package staging against the executable. They are the same directory only when the server
+        // is started from where it is installed.
+        const std::filesystem::path besideExecutable = Framework::Utils::PathFromUtf8(Framework::Utils::GetAbsolutePathA(opts.resourcesPath));
+        return {opts.resourcesPath, Framework::Utils::PathToUtf8(besideExecutable), Framework::Utils::PathToUtf8(besideExecutable.parent_path() / ".packages"), opts.modConfigFile};
+    }
+
+    bool WriteConfigFile(const std::string &path, const std::string &contents) {
+        const std::filesystem::path file = Framework::Utils::PathFromUtf8(path);
+        {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+            out.close();
+            if (out.fail()) {
+                return false;
+            }
+        }
+        // Read back: a stream may report success for bytes that never reached the file.
+        std::ifstream in(file, std::ios::binary);
+        if (!in.is_open()) {
+            return false;
+        }
+        const std::string onDisk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return onDisk == contents;
+    }
+
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts) {
         options.allow_unrecognised_options();
         options.add_options("MafiaHub Integrations server",
@@ -633,15 +711,20 @@ namespace Framework::Integrations::Server {
             // Write one instead of starting on invisible defaults. A generated file documents every
             // key the mod understands, which is the difference between a server operator being able
             // to see what is configurable and having to read the mod's source.
-            const nlohmann::json defaults = BuildDefaultConfigFile();
-            try {
-                configHandle.writeFile(defaults.dump(4));
+            nlohmann::json defaults = BuildDefaultConfigFile();
+            // Only a secret that was written is used: one that could not be stored would change at
+            // every start, and with it every package hash the clients have cached.
+            const bool seeded = SeedPackageSecret(defaults);
+            if (WriteConfigFile(_opts.modConfigFile, defaults.dump(4))) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Wrote a default '{}'", _opts.modConfigFile);
+                if (seeded) {
+                    _opts.packageSecret = defaults["package-secret"].get<std::string>();
+                }
             }
-            catch (const std::exception &ex) {
+            else {
                 // Not fatal: the resolved defaults below are the same either way, the operator just
                 // does not get a file to edit.
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Could not write a default '{}': {}", _opts.modConfigFile, ex.what());
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Could not write a default '{}'", _opts.modConfigFile);
             }
 
             _modConfig = defaults.contains("mod") ? defaults["mod"] : nlohmann::json::object();

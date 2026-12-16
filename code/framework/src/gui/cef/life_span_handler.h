@@ -12,6 +12,7 @@
 
 #include "include/cef_life_span_handler.h"
 #include "include/cef_request_handler.h"
+#include "include/cef_resource_request_handler.h"
 #include <atomic>
 #include <functional>
 #include <string>
@@ -21,7 +22,8 @@ namespace Framework::GUI::CEF {
 
     class LifeSpanHandler final
         : public CefLifeSpanHandler
-        , public CefRequestHandler {
+        , public CefRequestHandler
+        , public CefResourceRequestHandler {
       private:
         CefRefPtr<CefBrowser> _browser;
 
@@ -30,6 +32,10 @@ namespace Framework::GUI::CEF {
 
         // Non-empty = origin lock: rejects cross-origin main-frame navigation and page events.
         std::string _allowedOrigin;
+
+        // The page is a server's choice: its requests are held to
+        // Resources::IsScriptViewRequestAllowed. Read on CEF's IO thread.
+        std::atomic<bool> _restricted {false};
 
         static constexpr int kMaxRenderProcessReloads = 3;
         int _renderProcessReloads                     = 0;
@@ -48,6 +54,10 @@ namespace Framework::GUI::CEF {
 
         void SetViewEventCallback(OnViewEventCallback cb) {
             _onViewEvent = std::move(cb);
+        }
+
+        void SetRestricted(bool restricted) {
+            _restricted.store(restricted);
         }
 
         void SetAllowedOrigin(std::string origin) {
@@ -70,6 +80,11 @@ namespace Framework::GUI::CEF {
         void OnBeforeClose(CefRefPtr<CefBrowser> browser) override;
         bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool userGesture, bool isRedirect) override;
         void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int errorCode, const CefString &errorString) override;
+
+        // Every request of a restricted view's page passes through OnBeforeResourceLoad: images,
+        // scripts, frames, fetches and sockets, which OnBeforeBrowse never sees.
+        CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool isNavigation, bool isDownload, const CefString &requestInitiator, bool &disableDefaultHandling) override;
+        CefResourceRequestHandler::ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, CefRefPtr<CefCallback> callback) override;
 
         CefRefPtr<CefBrowser> GetBrowser() const {
             return _browser;

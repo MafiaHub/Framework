@@ -102,6 +102,31 @@ Every payload carries `viewId` in addition to the fields below.
   page whitelist: each view is locked to one origin, and that lock is what this
   event reports.
 
+`Web.createView` and `Web.loadURL` load `fw://` pages and `https://` pages on a
+public host, and throw for anything else: `http:`, `file:`, `javascript:`,
+`data:`, the browser's internal pages, and `https` on `localhost` or a private
+address.
+
+## What a script's view may not do
+
+A view created from script shows a page the server chose, so it is held to
+limits a view of the mod's own is not:
+
+- **Requests.** The page may fetch from public hosts over `http(s)` and `ws(s)`
+  and from `fw://`. A request to `localhost`, a private or link-local address,
+  `file:` or a browser-internal scheme is cancelled; a frame navigation refused
+  this way is reported as `browserResourceBlocked` with reason `"host-filter"`.
+- **Devices and dialogs.** Camera and microphone access, permission prompts,
+  `alert`/`confirm`/`prompt`, file pickers, downloads and the context menu are
+  refused.
+- **Stacking and size.** `zIndex` is clamped to ±1000 and each side to 8192
+  pixels; a resource may hold 16 views at once. A mod that wants a view of its
+  own never to be covered gives it a z-index above 1000.
+- **Focus.** The player can press **Shift+Escape** to take the keyboard and
+  mouse back from every script view. For ten seconds afterwards `Web.focusView`
+  returns `false` and `createView`'s `focus` option is ignored.
+- **Keyboard.** Only the topmost shown and focused view receives key events.
+
 ## Examples
 
 ```js

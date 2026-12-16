@@ -8,6 +8,8 @@
 
 #include "voice.h"
 
+#include "session_setting.h"
+
 #include "core_modules.h"
 
 #include <input/input.h>
@@ -34,7 +36,62 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         // The spellings scripts use for TransmitMode.
         constexpr const char *kPushToTalk    = "pushToTalk";
         constexpr const char *kVoiceActivity = "voiceActivity";
+
+        // The settings a server's script can change, as they were before it did. They are the
+        // player's: a script that opened the microphone (voice activity, threshold 0) or moved the
+        // push-to-talk key must not have done so for the next server too. See Voice::Reset.
+        struct ScriptedSettings {
+            SessionSetting<bool> enabled;
+            SessionSetting<float> volume;
+            SessionSetting<float> hearingRange;
+            SessionSetting<Framework::Voice::VoiceTier> tier;
+            SessionSetting<int> pushToTalkKey;
+            SessionSetting<uint32_t> pushToTalkReleaseDelay;
+            SessionSetting<Framework::Voice::TransmitMode> transmitMode;
+            SessionSetting<float> activationThreshold;
+            SessionSetting<bool> noiseSuppression;
+            SessionSetting<std::string> captureDevice;
+        };
+        ScriptedSettings g_before;
     } // namespace
+
+    void Voice::Reset() {
+        auto *voice = Resolve();
+        if (!voice) {
+            g_before = {};
+            return;
+        }
+        g_before.enabled.Restore([voice](bool value) {
+            voice->SetEnabled(value);
+        });
+        g_before.volume.Restore([voice](float value) {
+            voice->SetMasterVolume(value);
+        });
+        g_before.hearingRange.Restore([voice](float value) {
+            voice->SetHearingRange(value);
+        });
+        g_before.tier.Restore([voice](Framework::Voice::VoiceTier value) {
+            voice->SetTier(value);
+        });
+        g_before.pushToTalkKey.Restore([voice](int value) {
+            voice->SetPushToTalkKey(value);
+        });
+        g_before.pushToTalkReleaseDelay.Restore([voice](uint32_t value) {
+            voice->SetPushToTalkReleaseDelay(value);
+        });
+        g_before.transmitMode.Restore([voice](Framework::Voice::TransmitMode value) {
+            voice->SetTransmitMode(value);
+        });
+        g_before.activationThreshold.Restore([voice](float value) {
+            voice->SetVoiceActivationThreshold(value);
+        });
+        g_before.noiseSuppression.Restore([voice](bool value) {
+            voice->SetNoiseSuppression(value);
+        });
+        g_before.captureDevice.Restore([voice](const std::string &value) {
+            voice->SetCaptureDevice(value);
+        });
+    }
 
     void Voice::SetEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
         v8::Isolate *isolate = args.GetIsolate();
@@ -44,6 +101,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             return;
         }
         if (auto *voice = Resolve()) {
+            g_before.enabled.Remember(voice->IsEnabled());
             voice->SetEnabled(args[0]->BooleanValue(isolate));
         }
     }
@@ -61,6 +119,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             return;
         }
         if (auto *voice = Resolve()) {
+            g_before.volume.Remember(voice->GetMasterVolume());
             voice->SetMasterVolume(static_cast<float>(args[0]->NumberValue(isolate->GetCurrentContext()).FromMaybe(1.0)));
         }
     }
@@ -78,6 +137,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             return;
         }
         if (auto *voice = Resolve()) {
+            g_before.hearingRange.Remember(voice->GetHearingRange());
             voice->SetHearingRange(static_cast<float>(args[0]->NumberValue(isolate->GetCurrentContext()).FromMaybe(0.0)));
         }
     }
@@ -101,6 +161,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             return;
         }
         if (auto *voice = Resolve()) {
+            g_before.tier.Remember(voice->GetTier());
             voice->SetTier(static_cast<Framework::Voice::VoiceTier>(static_cast<uint8_t>(tier)));
         }
     }
@@ -130,6 +191,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         if (auto *voice = Resolve()) {
+            g_before.pushToTalkKey.Remember(voice->GetPushToTalkKey());
             voice->SetPushToTalkKey(vk);
         }
     }
@@ -153,6 +215,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         const double ms = args[0]->NumberValue(isolate->GetCurrentContext()).FromMaybe(0.0);
         if (auto *voice = Resolve()) {
+            g_before.pushToTalkReleaseDelay.Remember(voice->GetPushToTalkReleaseDelay());
             voice->SetPushToTalkReleaseDelay(ms > 0.0 ? static_cast<uint32_t>(ms) : 0u);
         }
     }
@@ -187,6 +250,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         if (auto *voice = Resolve()) {
+            g_before.transmitMode.Remember(voice->GetTransmitMode());
             voice->SetTransmitMode(mode == kVoiceActivity ? Framework::Voice::TransmitMode::VoiceActivity : Framework::Voice::TransmitMode::PushToTalk);
         }
     }
@@ -209,6 +273,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         if (auto *voice = Resolve()) {
+            g_before.activationThreshold.Remember(voice->GetVoiceActivationThreshold());
             voice->SetVoiceActivationThreshold(static_cast<float>(args[0]->NumberValue(isolate->GetCurrentContext()).FromMaybe(Framework::Voice::kDefaultVoiceActivationThreshold)));
         }
     }
@@ -234,6 +299,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         if (auto *voice = Resolve()) {
+            g_before.noiseSuppression.Remember(voice->IsNoiseSuppressionEnabled());
             voice->SetNoiseSuppression(args[0]->BooleanValue(isolate));
         }
     }
@@ -261,6 +327,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
 
         if (auto *voice = Resolve()) {
+            g_before.captureDevice.Remember(voice->GetCaptureDevice());
             voice->SetCaptureDevice(v8pp::from_v8<std::string>(isolate, args[0]));
         }
     }

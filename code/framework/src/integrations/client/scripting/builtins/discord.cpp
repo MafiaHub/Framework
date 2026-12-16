@@ -30,7 +30,9 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         discord::Activity _activity;
         // PresenceField bits staged since the last reset.
         std::uint32_t _written = 0;
-        std::mutex _mutex;
+        // Recursive: the setters read their options under it, and reading an option runs a getter
+        // a script may have defined, which can call another setter on this thread.
+        std::recursive_mutex _mutex;
 
         enum class StringField {
             Name,

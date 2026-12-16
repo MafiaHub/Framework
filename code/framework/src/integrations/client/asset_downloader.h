@@ -76,6 +76,16 @@ namespace Framework::Integrations::Client {
         // The partial a job's bytes collect in until they are verified; named by the expected hash so a
         // newer version of the file never resumes from an older one's bytes.
         static std::string PartialPath(const Job &job);
+
+        /** Left free on the volume whatever a server announces. */
+        static constexpr uint64_t kDiskReserve = 256ull * 1024 * 1024;
+
+        /**
+         * Whether `job` may be fetched onto a volume with `availableBytes` free: what its partial
+         * does not hold yet, plus the reserve. The size is the server's word, so it is checked
+         * before anything is reserved on disk.
+         */
+        static bool HasRoomFor(const Job &job, uint64_t availableBytes);
         // Beside the partial of a chunked assembly: one "<offset> <length> <sha256>" per chunk in place.
         static std::string AssemblyNotePath(const Job &job);
 

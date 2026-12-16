@@ -208,6 +208,7 @@ namespace Framework::Integrations::Client::Scripting {
         Builtins::Discord::Shutdown();
         Builtins::Nametags::Shutdown();
         Builtins::Fonts::Reset();
+        Builtins::Voice::Reset();
 
         if (_engine && _engine->IsInitialized()) {
             if (!_engine->ResetContext()) {

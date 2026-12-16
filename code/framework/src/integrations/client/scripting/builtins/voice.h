@@ -23,6 +23,11 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
       public:
         static void Register(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> target, Framework::Scripting::ResourceManager *resourceManager);
 
+        // Puts every setting a script changed back to what it was before the first change. Called
+        // when the session's scripts are torn down: these are the player's settings, and one
+        // server's script does not get to choose them for the next server.
+        static void Reset();
+
       private:
         static void SetEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void IsEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args);

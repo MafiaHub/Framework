@@ -471,6 +471,9 @@ namespace Framework::Scripting {
                 Builtins::Messages::CleanupResource(isolate, context, resourceName);
             }
             Builtins::Messages::Shutdown();
+            // The cleanup above rejects pending requests, and a rejection handler is script: what
+            // it registered must not be what the next session starts with.
+            _events.Reset();
         }
         else {
             _events.Reset();
@@ -1127,6 +1130,16 @@ namespace Framework::Scripting {
         std::scoped_lock lock(_resourcesMutex);
         auto it = _resources.find(name);
         return it != _resources.end() && it->second->IsRunning();
+    }
+
+    bool ResourceManager::AcceptsHandlersFrom(std::string_view name) const {
+        std::scoped_lock lock(_resourcesMutex);
+        auto it = _resources.find(name);
+        if (it == _resources.end()) {
+            return true;
+        }
+        const ResourceState state = it->second->GetState();
+        return state != ResourceState::Stopping && state != ResourceState::Stopped;
     }
 
     ResourceState ResourceManager::GetResourceState(std::string_view name) const {

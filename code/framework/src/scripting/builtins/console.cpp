@@ -128,6 +128,15 @@ namespace Framework::Scripting::Builtins {
         }
     }
 
+    std::string Console::ClampMessage(std::string message) {
+        if (message.size() > kMaxMessageLength) {
+            const size_t dropped = message.size() - kMaxMessageLength;
+            message.resize(kMaxMessageLength);
+            message += " ... (" + std::to_string(dropped) + " bytes dropped)";
+        }
+        return message;
+    }
+
     std::string Console::FormatArgs(v8::Isolate *isolate, const v8::FunctionCallbackInfo<v8::Value> &args) {
         std::ostringstream ss;
 
@@ -164,7 +173,7 @@ namespace Framework::Scripting::Builtins {
 
         ResourceManager *manager = static_cast<ResourceManager *>(args.Data().As<v8::External>()->Value());
         std::string resourceName = GetResourceContextForConsole(isolate, manager);
-        std::string message      = FormatArgs(isolate, args);
+        std::string message      = ClampMessage(FormatArgs(isolate, args));
 
         if (!resourceName.empty()) {
             Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->log(level, "[{}] {}", resourceName, message);

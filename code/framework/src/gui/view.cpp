@@ -139,7 +139,7 @@ namespace Framework::GUI {
         browserSettings.background_color      = CefColorSetARGB(0, 0, 0, 0);
 
         // Create the browser synchronously
-        _browser = CefBrowserHost::CreateBrowserSync(windowInfo, _cefClient, url, browserSettings, nullptr, nullptr);
+        _browser = CefBrowserHost::CreateBrowserSync(windowInfo, _cefClient, url, browserSettings, nullptr, _requestContext);
         if (!_browser) {
             Framework::Logging::GetLogger("Web")->error("Failed to create CEF browser");
             return Framework::Error {"Failed to create CEF browser"};

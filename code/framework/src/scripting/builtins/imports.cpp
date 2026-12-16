@@ -123,7 +123,7 @@ namespace Framework::Scripting::Builtins {
             if (exportValue.IsEmpty()) {
                 continue;
             }
-            exportsObj->Set(context, v8pp::to_v8(isolate, exportName), exportValue).Check();
+            exportsObj->CreateDataProperty(context, v8pp::to_v8(isolate, exportName), exportValue).Check();
         }
 
         return exportsObj;

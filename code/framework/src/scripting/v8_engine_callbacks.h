@@ -129,7 +129,13 @@ namespace Framework::Scripting::V8EngineCallbacks {
             return;
         }
 
-        v8::MaybeLocal<v8::Value> result = engine->LoadModule(requested, std::string_view(*currentDir, static_cast<size_t>(currentDir.length())));
+        // The global require carries no directory of its own.
+        std::string fromDir(*currentDir, static_cast<size_t>(currentDir.length()));
+        if (fromDir.empty()) {
+            fromDir = engine->GetDefaultRequireDirectory();
+        }
+
+        v8::MaybeLocal<v8::Value> result = engine->LoadModule(requested, fromDir);
         v8::Local<v8::Value> localResult;
         if (result.ToLocal(&localResult)) {
             args.GetReturnValue().Set(localResult);

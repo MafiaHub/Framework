@@ -8,7 +8,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -29,17 +32,32 @@ namespace Framework::Integrations::Client::UI::Nametags {
     // lets a nametag pass borrow a note's text for the frame.
     class NoteStore final {
       public:
+        // Notes held at once. A script writes them, one per entity it names: more ids than a world
+        // has entities is a script filling memory.
+        static constexpr size_t kMaxNotes = 4096;
+
+        // A day. Longer than any note is meant to stay, and far inside the clock's range.
+        static constexpr float kMaxDurationMs = 24.0f * 60.0f * 60.0f * 1000.0f;
+
         // durationMs <= 0 holds until cleared. Empty text clears, so a script need not special-case it.
         void Set(uint64_t id, std::string text, float durationMs, uint32_t color) {
             if (text.empty()) {
                 _notes.erase(id);
                 return;
             }
+            // A new note for a new entity past the bound is dropped; one already held is rewritten.
+            if (_notes.size() >= kMaxNotes && !_notes.contains(id)) {
+                return;
+            }
+            // The duration is a script's number: NaN and infinity hold until cleared, like 0, and a
+            // finite one is kept short of what the clock arithmetic below can represent.
+            const bool timed      = std::isfinite(durationMs) && durationMs > 0.0f;
+            const float boundedMs = timed ? std::min(durationMs, kMaxDurationMs) : 0.0f;
             Note note;
             note.text   = std::move(text);
             note.color  = color;
-            note.timed  = durationMs > 0.0f;
-            note.expiry = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int64_t>(durationMs));
+            note.timed  = timed;
+            note.expiry = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int64_t>(boundedMs));
             _notes[id]  = std::move(note);
         }
 

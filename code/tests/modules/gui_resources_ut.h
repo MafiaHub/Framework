@@ -58,6 +58,84 @@ MODULE(gui_resources, {
 
     // --- path normalization ---
 
+    IT("lets a script view load the framework's own scheme and public https pages", {
+        using Framework::GUI::Resources::IsScriptViewUrlAllowed;
+        EQUALS(IsScriptViewUrlAllowed("fw://resources/hud/index.html"), true);
+        EQUALS(IsScriptViewUrlAllowed("FW://resources/hud/index.html?tab=1#top"), true);
+        EQUALS(IsScriptViewUrlAllowed("https://example.com"), true);
+        EQUALS(IsScriptViewUrlAllowed("https://cdn.example.com:8443/app/?server=1#x"), true);
+        EQUALS(IsScriptViewUrlAllowed("HTTPS://Example.com/"), true);
+    });
+
+    IT("refuses a script view every other scheme", {
+        using Framework::GUI::Resources::IsScriptViewUrlAllowed;
+        // Runs in whatever page the view already shows.
+        EQUALS(IsScriptViewUrlAllowed("javascript:alert(1)"), false);
+        // The player's disk, a network share, the browser's own pages.
+        EQUALS(IsScriptViewUrlAllowed("file:///C:/Users/"), false);
+        EQUALS(IsScriptViewUrlAllowed("file://attacker.example/share/x.html"), false);
+        EQUALS(IsScriptViewUrlAllowed("chrome://gpu"), false);
+        EQUALS(IsScriptViewUrlAllowed("devtools://devtools/bundled/inspector.html"), false);
+        EQUALS(IsScriptViewUrlAllowed("data:text/html,<script>1</script>"), false);
+        EQUALS(IsScriptViewUrlAllowed("blob:https://example.com/1"), false);
+        EQUALS(IsScriptViewUrlAllowed("about:blank"), false);
+        EQUALS(IsScriptViewUrlAllowed("http://example.com/"), false);
+        EQUALS(IsScriptViewUrlAllowed("ws://example.com/"), false);
+        EQUALS(IsScriptViewUrlAllowed(""), false);
+        EQUALS(IsScriptViewUrlAllowed("fw://"), false);
+        EQUALS(IsScriptViewUrlAllowed("resources/hud/index.html"), false);
+        // A browser strips these before it reads the scheme; here they are just not a scheme.
+        EQUALS(IsScriptViewUrlAllowed(" javascript:alert(1)"), false);
+        EQUALS(IsScriptViewUrlAllowed("java\tscript:alert(1)"), false);
+        EQUALS(IsScriptViewUrlAllowed("https:\\\\example.com"), false);
+    });
+
+    IT("refuses a script view the player's own machine and network over https", {
+        using Framework::GUI::Resources::IsScriptViewUrlAllowed;
+        EQUALS(IsScriptViewUrlAllowed("https://localhost/"), false);
+        EQUALS(IsScriptViewUrlAllowed("https://127.0.0.1:8080/"), false);
+        EQUALS(IsScriptViewUrlAllowed("https://192.168.1.1/"), false);
+        EQUALS(IsScriptViewUrlAllowed("https://10.0.0.5/admin"), false);
+        EQUALS(IsScriptViewUrlAllowed("https://[::1]/"), false);
+        EQUALS(IsScriptViewUrlAllowed("https://0x7f.1/"), false);
+        // Credentials move the real host behind the @.
+        EQUALS(IsScriptViewUrlAllowed("https://example.com@127.0.0.1/"), false);
+        EQUALS(IsScriptViewUrlAllowed("https://example.com\\@127.0.0.1/"), false);
+        EQUALS(IsScriptViewUrlAllowed("https:///path"), false);
+    });
+
+    IT("lets a script view's page request public hosts and its own scheme", {
+        using Framework::GUI::Resources::IsScriptViewRequestAllowed;
+        EQUALS(IsScriptViewRequestAllowed("fw://resources/hud/app.js"), true);
+        EQUALS(IsScriptViewRequestAllowed("https://cdn.example.com/lib.js?v=2"), true);
+        // A radio stream or an avatar over plain http is still content.
+        EQUALS(IsScriptViewRequestAllowed("http://stream.example.com:8000/live"), true);
+        EQUALS(IsScriptViewRequestAllowed("wss://live.example.com/socket"), true);
+        EQUALS(IsScriptViewRequestAllowed("ws://live.example.com/socket"), true);
+        // Not requests to a host at all.
+        EQUALS(IsScriptViewRequestAllowed("data:image/png;base64,AAAA"), true);
+        EQUALS(IsScriptViewRequestAllowed("blob:fw://resources/1b2c"), true);
+        EQUALS(IsScriptViewRequestAllowed("about:blank"), true);
+    });
+
+    IT("keeps a script view's page off the player's machine and network", {
+        using Framework::GUI::Resources::IsScriptViewRequestAllowed;
+        EQUALS(IsScriptViewRequestAllowed("http://127.0.0.1:8080/admin"), false);
+        EQUALS(IsScriptViewRequestAllowed("http://localhost/"), false);
+        EQUALS(IsScriptViewRequestAllowed("https://192.168.0.1/"), false);
+        EQUALS(IsScriptViewRequestAllowed("ws://127.0.0.1:9222/devtools"), false);
+        EQUALS(IsScriptViewRequestAllowed("wss://10.1.2.3/"), false);
+        EQUALS(IsScriptViewRequestAllowed("http://[::1]:3000/"), false);
+        EQUALS(IsScriptViewRequestAllowed("HTTP://LOCALHOST/"), false);
+        EQUALS(IsScriptViewRequestAllowed("http://router.localhost/"), false);
+        EQUALS(IsScriptViewRequestAllowed("http://user@127.0.0.1/"), false);
+        // The disk and the browser's own pages are never a page's to ask for.
+        EQUALS(IsScriptViewRequestAllowed("file:///C:/Windows/win.ini"), false);
+        EQUALS(IsScriptViewRequestAllowed("chrome://settings"), false);
+        EQUALS(IsScriptViewRequestAllowed("ftp://example.com/x"), false);
+        EQUALS(IsScriptViewRequestAllowed(""), false);
+    });
+
     IT("strips the leading slash and keeps nested segments", {
         STREQUALS(normalize("/menu/assets/app.js").c_str(), "menu/assets/app.js");
     });

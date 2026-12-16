@@ -12,8 +12,17 @@
 
 namespace Framework::GUI::CEF {
     bool DisplayHandler::OnConsoleMessage(CefRefPtr<CefBrowser> browser, cef_log_severity_t level, const CefString &message, const CefString &source, int line) {
-        const auto msg    = message.ToString();
-        const auto src    = source.ToString();
+        // A page's console is the page's to fill, and this goes to the log file and to the script.
+        constexpr size_t kMaxMessage = 8192;
+        constexpr size_t kMaxSource  = 512;
+        auto msg                     = message.ToString();
+        auto src                     = source.ToString();
+        if (msg.size() > kMaxMessage) {
+            msg.resize(kMaxMessage);
+        }
+        if (src.size() > kMaxSource) {
+            src.resize(kMaxSource);
+        }
         const auto logger = Framework::Logging::GetLogger("Web/JS");
 
         switch (level) {

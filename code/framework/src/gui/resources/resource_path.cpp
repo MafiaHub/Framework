@@ -8,6 +8,10 @@
 
 #include "resource_path.h"
 
+#include <utils/streamed_assets/transfer.h>
+
+#include <string_view>
+
 #include <utility>
 
 namespace Framework::GUI::Resources {
@@ -118,5 +122,52 @@ namespace Framework::GUI::Resources {
 
         normalized = std::move(result);
         return true;
+    }
+    namespace {
+        // |scheme| in lowercase, with its separator: "https://", "data:".
+        bool HasScheme(const std::string &url, std::string_view scheme) {
+            if (url.size() < scheme.size()) {
+                return false;
+            }
+            for (std::size_t index = 0; index < scheme.size(); ++index) {
+                const char c = url[index];
+                if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c) != scheme[index]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // What follows a scheme of |schemeLength| characters, up to the path, query or fragment.
+        std::string_view AuthorityAfter(const std::string &url, std::size_t schemeLength) {
+            const std::string_view rest = std::string_view(url).substr(schemeLength);
+            return rest.substr(0, rest.find_first_of("/?#"));
+        }
+
+        // kResourceScheme, spelled out: scheme.h is CEF's and this file stays free of it.
+        constexpr std::string_view kOwnScheme = "fw://";
+    } // namespace
+
+    bool IsScriptViewUrlAllowed(const std::string &url) {
+        if (HasScheme(url, kOwnScheme)) {
+            return !AuthorityAfter(url, kOwnScheme.size()).empty();
+        }
+        if (HasScheme(url, "https://")) {
+            return Utils::StreamedAssets::IsPublicAuthority(AuthorityAfter(url, 8), {});
+        }
+        return false;
+    }
+
+    bool IsScriptViewRequestAllowed(const std::string &url) {
+        if (HasScheme(url, kOwnScheme)) {
+            return !AuthorityAfter(url, kOwnScheme.size()).empty();
+        }
+        for (const std::string_view scheme : {std::string_view("https://"), std::string_view("http://"), std::string_view("wss://"), std::string_view("ws://")}) {
+            if (HasScheme(url, scheme)) {
+                return Utils::StreamedAssets::IsPublicAuthority(AuthorityAfter(url, scheme.size()), {});
+            }
+        }
+        // No host to reach.
+        return HasScheme(url, "data:") || HasScheme(url, "blob:") || HasScheme(url, "about:");
     }
 } // namespace Framework::GUI::Resources

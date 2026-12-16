@@ -18,9 +18,12 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "include/cef_app.h"
+#include "include/cef_request_context.h"
 
 #include "cef/app.h"
 #include "clipboard.h"
@@ -48,6 +51,9 @@ namespace Framework::GUI {
 
         // mutable so const readers can lock
         mutable std::recursive_mutex _renderMutex;
+        // Until when script views are kept without focus (IsScriptFocusHeld). Set from the
+        // keyboard path, which is const.
+        mutable std::atomic<int64_t> _scriptFocusHeldUntilMs {0};
 
         std::vector<std::unique_ptr<View>> _views;
 
@@ -60,6 +66,13 @@ namespace Framework::GUI {
         // Registered with CEF once during Init; roots may be added or removed
         // against it at any time, before or after that.
         CefRefPtr<Resources::ResourceRegistry> _resourceRegistry;
+        // Where the claimed browser profile is, and the per-server profile inside it that script
+        // views use (SetScriptViewProfile). Null is the global profile.
+        std::filesystem::path _cacheRoot;
+        CefRefPtr<CefRequestContext> _scriptViewContext;
+        // Scheme handlers a mod registered by domain, to give a new profile the same ones.
+        std::vector<std::pair<std::string, std::string>> _domainSchemeHandlers;
+        int CreateViewIn(CefRefPtr<CefRequestContext> context, const std::string &url, int width, int height, int offsetX, int offsetY);
 
         Graphics::Renderer *_graphicsRenderer {};
         HANDLE _cacheProfileLock = INVALID_HANDLE_VALUE;
@@ -94,10 +107,29 @@ namespace Framework::GUI {
         void Shutdown() override;
 
         int CreateView(const std::string &url, int width, int height, int offsetX = 0, int offsetY = 0);
+
+        // A view for a page a server's script chose. It lives in the browser profile named by
+        // SetScriptViewProfile, apart from the mod's own views and from every other server's:
+        // what one server's page leaves in cookies, localStorage or IndexedDB is not there for
+        // the next server's page to read or to have planted for it.
+        int CreateScriptView(const std::string &url, int width, int height, int offsetX = 0, int offsetY = 0);
+
+        // Names the profile the next script views are created in; one name per server. Letters,
+        // digits, '-' and '_' only, since it becomes a directory under the browser cache. An empty
+        // or unusable name, or a profile CEF would not create, leaves script views in the global
+        // profile, as before.
+        void SetScriptViewProfile(const std::string &name);
         bool DestroyView(int id);
 
         void CleanupViews();
         bool IsAnyViewFocused() const;
+
+        // The player's way out of a page a server's script keeps focused: Shift+Escape takes
+        // the keyboard and the mouse back from every script-created view, and for
+        // kScriptFocusHoldMs afterwards none of them may take focus again, so a script cannot
+        // simply focus its view anew before the player has opened the mod's own menu.
+        static constexpr int64_t kScriptFocusHoldMs = 10000;
+        bool IsScriptFocusHeld() const;
         bool IsAnyGCViewFocused() const;
         // Narrower than IsAnyViewFocused: a focused panel of buttons takes keys but types nothing.
         bool IsAnyViewTextInputFocused() const;

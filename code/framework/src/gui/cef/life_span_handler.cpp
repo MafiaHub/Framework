@@ -7,6 +7,7 @@
  */
 
 #include "life_span_handler.h"
+#include "gui/resources/resource_path.h"
 #include "include/cef_parser.h"
 
 #include <logging/logger.h>
@@ -117,9 +118,30 @@ namespace Framework::GUI::CEF {
             return true;
         }
 
+        // A frame inside the page is held to the same hosts as the page's other requests, and
+        // refused here so that the script hears of it.
+        if (_restricted.load() && !Resources::IsScriptViewRequestAllowed(requestUrl.ToString())) {
+            report(true, ViewBlockReason::HostFilter);
+            return true;
+        }
+
         const bool blocked = _onBeforeBrowse && _onBeforeBrowse(urlParts, browser, frame, request, userGesture, isRedirect);
         report(blocked, ViewBlockReason::HostFilter);
         return blocked;
+    }
+
+    CefRefPtr<CefResourceRequestHandler> LifeSpanHandler::GetResourceRequestHandler(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest>, bool, bool, const CefString &, bool &) {
+        return _restricted.load() ? this : nullptr;
+    }
+
+    CefResourceRequestHandler::ReturnValue LifeSpanHandler::OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request, CefRefPtr<CefCallback>) {
+        // On CEF's IO thread: nothing of the view is touched here.
+        const std::string url = request->GetURL().ToString();
+        if (_restricted.load() && !Resources::IsScriptViewRequestAllowed(url)) {
+            Logging::GetLogger("Web")->debug("Refused a script view's request to '{}'", url);
+            return RV_CANCEL;
+        }
+        return RV_CONTINUE;
     }
 
     void LifeSpanHandler::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int errorCode, const CefString &errorString) {
