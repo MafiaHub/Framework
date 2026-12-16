@@ -143,7 +143,9 @@ MODULE(connection_admission, {
         Rig rig;
         EQUALS(rig.StartServer(false), true);
         EQUALS(rig.Connect(""), true);
-        STREQUALS(rig.client->GetPeer()->GetMyBoundAddress().ToString(false), "127.0.0.1");
+        char bound[64] {};
+        rig.client->GetPeer()->GetMyBoundAddress().ToString(false, bound, sizeof(bound));
+        STREQUALS(bound, "127.0.0.1");
     });
 
     IT("refuses a pending pool that is off or does not fit beside the player slots", {

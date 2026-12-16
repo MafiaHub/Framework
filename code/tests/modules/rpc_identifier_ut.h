@@ -57,7 +57,7 @@ MODULE(rpc_identifier, {
     static constexpr size_t kIdentifierCount = sizeof(kIdentifiers) / sizeof(kIdentifiers[0]);
     static constexpr uint64_t kSalt          = RPC::kDefaultIdentifierSalt;
 
-    // Bits WriteCompressed spends on a C string, i.e. exactly what RPC4::Signal pays to name the slot.
+    // Bits WriteCompressed spends on a C string, i.e. exactly what MafiaNet RPC Signal pays to name the slot.
     const auto encodedBits = [](const char *value) {
         MafiaNet::BitStream bs;
         bs.WriteCompressed(value);
@@ -99,7 +99,7 @@ MODULE(rpc_identifier, {
     });
 
     IT("assigns a distinct identifier to every framework RPC", {
-        // A collision would make two payloads share an RPC4 slot, silently misrouting one of them.
+        // A collision would make two payloads share an MafiaNet RPC slot, silently misrouting one of them.
         for (size_t i = 0; i < kIdentifierCount; ++i) {
             for (size_t j = i + 1; j < kIdentifierCount; ++j) {
                 NEQUALS(kIdentifiers[i].digest.digest, kIdentifiers[j].digest.digest);
@@ -171,7 +171,7 @@ MODULE(rpc_identifier, {
     });
 
     IT("never costs more on the wire than the readable name it replaced", {
-        // RPC4::Signal writes the identifier with WriteCompressed, Huffman-coded against RakNet's
+        // MafiaNet RPC Signal writes the identifier with WriteCompressed, Huffman-coded against RakNet's
         // fixed English table. Hex tokens cost ~151 bits there, above most of these names; the
         // alphabet in rpc_identifier.h is chosen to stay under every one of them.
         MafiaNet::StringCompressor::AddReference();
@@ -180,7 +180,7 @@ MODULE(rpc_identifier, {
     });
 
     IT("folds the salt into the build token so mismatched peers fail the gate", {
-        // RPC4 Signal to an unregistered slot is a no-op, so without this two peers on different
+        // MafiaNet RPC Signal to an unregistered slot is a no-op, so without this two peers on different
         // salts would connect and then silently exchange nothing.
         const std::string a = Framework::Networking::NetworkPeer::BuildToken("Game", "1.0", "37.0.0", "1.6.1", 0x1111ULL);
         const std::string b = Framework::Networking::NetworkPeer::BuildToken("Game", "1.0", "37.0.0", "1.6.1", 0x2222ULL);

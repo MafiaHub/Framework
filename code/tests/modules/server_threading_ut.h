@@ -12,6 +12,7 @@
 
 #include "core_modules.h"
 #include "integrations/server/instance.h"
+#include "networking/replication/replication_manager.h"
 #include "scripting/resource/resource_manager.h"
 #include "utils/crypto.h"
 #include "utils/path.h"
@@ -209,7 +210,7 @@ MODULE(server_threading, {
         server.GetWebserver()->RegisterTickThreadRequest("/world", [&](const httplib::Request &, httplib::Response &res) {
             onTick = std::this_thread::get_id() == tickThread;
             // The replicated world, which only the tick thread may read.
-            res.set_content(std::to_string(Framework::CoreModules::GetReplication()->GetConnectionCount()), "text/plain");
+            res.set_content(std::to_string(Framework::CoreModules::GetReplication()->GetWorld().IdsOf<Framework::Networking::Replication::AnyEntity>().size()), "text/plain");
         });
 
         std::atomic<int> status {0};

@@ -17,7 +17,7 @@
 #include "networking/network_server.h"
 #include "networking/replication/client_entities.h"
 #include "networking/replication/entity_registry.h"
-#include "networking/replication/network_entity.h"
+#include "networking/replication/state_bag.h"
 #include "networking/replication/world.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
@@ -57,21 +57,34 @@ namespace ServerPacketThreadTest {
     using Framework::Networking::Sender;
     using Framework::Networking::Replication::World;
 
-    // A player's avatar, owned by its client: `counter` is the client's to write and comes back up as entity state.
-    struct Avatar final: Framework::Networking::Replication::NetworkEntity {
+    // Written by the client that owns the avatar, and comes back up to the server.
+    struct Counter {
+        uint32_t value = 0;
+    };
+    // Written by the server every tick, so every pass has something to send.
+    struct Spin {
+        uint32_t value = 0;
+    };
+
+    // A player's avatar, owned by its client.
+    struct Avatar final {
         static constexpr const char *kTypeName = "Test::PacketThread::Avatar";
-        uint32_t counter                       = 0;
-        void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override {
-            fields.Field(counter);
+        static void RegisterComponents(flecs::world &world) {
+            world.component<Counter>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Owner}).set(MafiaNet::ecs::Codec::Bytes<Counter>());
+        }
+        static void Init(flecs::entity entity) {
+            entity.set<Counter>({});
         }
     };
 
-    // Something the server keeps changing, so every pass has it to serialize.
-    struct Prop final: Framework::Networking::Replication::NetworkEntity {
+    // Something the server keeps changing.
+    struct Prop final {
         static constexpr const char *kTypeName = "Test::PacketThread::Prop";
-        uint32_t spin                          = 0;
-        void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override {
-            fields.Field(spin);
+        static void RegisterComponents(flecs::world &world) {
+            world.component<Spin>().set(MafiaNet::ecs::Replicate {}).set(MafiaNet::ecs::Codec::Bytes<Spin>());
+        }
+        static void Init(flecs::entity entity) {
+            entity.set<Spin>({});
         }
     };
 
@@ -124,7 +137,6 @@ namespace ServerPacketThreadTest {
         int spawnProps = 0;
         bool spinProps = false;
         // Set before Start: poses travel as transform batches, as a game that opted in sends them.
-        bool batchTransforms = false;
         // Set before a join: the avatar is made while this resource's script is, as far as the scripting side says,
         // the one running.
         std::atomic<bool> claimForDemo {false};
@@ -176,7 +188,6 @@ namespace ServerPacketThreadTest {
         // Before the packet thread starts, as a mod registers its own.
         void PostInit() override {
             auto *net = Net();
-            Replication()->SetTransformBatchingEnabled(batchTransforms);
             net->RegisterRPC<Note>([this](const Note &note, Sender, World &) {
                 const std::lock_guard guard(mutex);
                 notes.push_back(note.value);
@@ -208,8 +219,8 @@ namespace ServerPacketThreadTest {
                     avatar.Reset();
                     RunOnScriptThread([this, id, &world] {
                         // There, the entity is asked for again, which the waiting handler no longer keeps.
-                        if (const auto again = world.Write<Avatar>(id)) {
-                            again->counter = 4242;
+                        if (auto again = world.Write<Avatar>(id)) {
+                            again.Set(Counter {4242});
                             ++ranOnScripts;
                         }
                     });
@@ -220,8 +231,10 @@ namespace ServerPacketThreadTest {
                 std::vector<v8::Local<v8::Value>> args {v8pp::to_v8(scope.Isolate(), std::string("held"))};
                 // With the sender itself as an argument, wrapped for script as a mod's event helpers wrap it.
                 if (hold.value == 1 && avatar) {
-                    avatar->position.x = 7.0f;
-                    args.push_back(WrapScriptPlayer(scope.Isolate(), avatar->GetNetworkID()));
+                    avatar.Modify<Framework::Networking::Replication::Transform>([](Framework::Networking::Replication::Transform &transform) {
+                        transform.position.x = 7.0f;
+                    });
+                    args.push_back(WrapScriptPlayer(scope.Isolate(), avatar.Id()));
                 }
                 GetScriptingModule()->GetResourceManager()->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), "heldEvent", args);
                 ++holds;
@@ -231,7 +244,7 @@ namespace ServerPacketThreadTest {
                 {
                     const auto avatar = world.Write<Avatar>(sender.Avatar());
                     if (avatar) {
-                        avatar->state.Set("mood", Number(mood.value));
+                        Framework::Networking::Replication::StateBag::Set(avatar.Entity(), "mood", Number(mood.value));
                     }
                 }
                 // The handle is gone, so whoever listens for the change has been told, or sent for.
@@ -301,8 +314,8 @@ namespace ServerPacketThreadTest {
             if (!avatar) {
                 return;
             }
-            Replication()->SetOwner(avatar, data.guid);
-            Replication()->SetViewer(data.guid, avatar);
+            Replication()->SetOwner(avatar.Entity(), data.guid);
+            Replication()->SetViewer(data.guid, avatar.Id());
             ++connects;
         }
 
@@ -323,16 +336,20 @@ namespace ServerPacketThreadTest {
             }
             if (spinProps) {
                 world.ForEach<Prop>([](Framework::Networking::Replication::Ref<Prop> &prop) {
-                    ++prop->spin;
-                    prop->position.x += 0.01f;
+                    prop.Modify<Spin>([](Spin &spin) {
+                        ++spin.value;
+                    });
+                    prop.Modify<Framework::Networking::Replication::Transform>([](Framework::Networking::Replication::Transform &transform) {
+                        transform.position.x += 0.01f;
+                    });
                 });
             }
         }
 
         size_t Count(uint32_t typeId) {
             size_t count = 0;
-            Replication()->GetWorld().ForEach<Framework::Networking::Replication::NetworkEntity>([&](Framework::Networking::Replication::Ref<Framework::Networking::Replication::NetworkEntity> &entity) {
-                count += entity->GetTypeId() == typeId ? 1 : 0;
+            Replication()->GetWorld().ForEachRead<Framework::Networking::Replication::AnyEntity>([&](Framework::Networking::Replication::ConstRef<Framework::Networking::Replication::AnyEntity> &entity) {
+                count += entity.TypeId() == typeId ? 1 : 0;
             });
             return count;
         }
@@ -347,8 +364,8 @@ namespace ServerPacketThreadTest {
         }
 
         bool Start(const char *name, const std::string &serverScript = "", int32_t replicationThreads = 0) {
-            Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>(Avatar::kTypeName);
-            Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>(Prop::kTypeName);
+            Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
+            Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>();
 
             root = std::filesystem::temp_directory_path() / name;
             std::filesystem::remove_all(root);
@@ -513,11 +530,11 @@ namespace ServerPacketThreadTest {
             return MafiaNet::ToPeerGuid(net.GetPeer()->GetMyGUID());
         }
 
-        // Its own avatar as the server constructed it here, null until it has.
-        Avatar *OwnAvatar() {
-            Avatar *own = nullptr;
-            Framework::Networking::Replication::ClientEntities(*net.GetReplicationManager()).ForEach<Avatar>([&](Avatar *avatar) {
-                if (avatar->ownerGUID == Guid()) {
+        // Its own avatar as the server spawned it here, once the server has handed it control; empty until then.
+        flecs::entity OwnAvatar() {
+            flecs::entity own;
+            Framework::Networking::Replication::ClientEntities(*net.GetReplicationManager()).ForEach<Avatar>([&](flecs::entity avatar) {
+                if (avatar.has<MafiaNet::ecs::Controlled>()) {
                     own = avatar;
                 }
             });
@@ -598,13 +615,12 @@ namespace ServerPacketThreadTest {
         int ticks             = 0;
     };
 
-    // Every client writes its own avatar on each update, a counter (the state channel) and a pose (a transform batch),
+    // Every client writes its own avatar on each update, a counter and a pose (both owner-written components),
     // while the server spins 200 props every tick and sends them down to all of them.
     inline InboundState RunInboundState(const char *name, int clientCount, int32_t replicationThreads) {
         using namespace std::chrono_literals;
         InboundState result;
         Server server;
-        server.batchTransforms = true;
         result.up              = server.Start(name, "", replicationThreads);
         if (!result.up) {
             return result;
@@ -619,7 +635,6 @@ namespace ServerPacketThreadTest {
         for (int i = 0; i < clientCount; ++i) {
             clients.push_back(std::make_unique<Client>());
             Client &client = *clients.back();
-            client.net.GetReplicationManager()->SetTransformBatchingEnabled(true);
             if (!client.Connect(server.port)) {
                 return result;
             }
@@ -640,9 +655,11 @@ namespace ServerPacketThreadTest {
 
         const auto drive = [&] {
             for (auto &client : clients) {
-                if (Avatar *own = client->OwnAvatar()) {
-                    ++own->counter;
-                    own->position.x += 0.5f;
+                if (const flecs::entity own = client->OwnAvatar()) {
+                    ++own.ensure<Counter>().value;
+                    own.modified<Counter>();
+                    own.ensure<Framework::Networking::Replication::Transform>().position.x += 0.5f;
+                    own.modified<Framework::Networking::Replication::Transform>();
                 }
             }
         };
@@ -654,13 +671,13 @@ namespace ServerPacketThreadTest {
             std::vector<Seen> seen;
             for (const uint64_t id : avatars) {
                 const auto avatar = server.Replication()->GetWorld().Read<Avatar>(id);
-                seen.push_back(avatar ? Seen {avatar->counter, avatar->position.x} : Seen {});
+                seen.push_back(avatar ? Seen {avatar.Get<Counter>()->value, avatar.Get<Framework::Networking::Replication::Transform>()->position.x} : Seen {});
             }
             return seen;
         };
         const auto propsOn = [](Client &client) {
             size_t count = 0;
-            Framework::Networking::Replication::ClientEntities(*client.net.GetReplicationManager()).ForEach<Prop>([&](Prop *) {
+            Framework::Networking::Replication::ClientEntities(*client.net.GetReplicationManager()).ForEach<Prop>([&](flecs::entity) {
                 ++count;
             });
             return count;
@@ -958,13 +975,12 @@ MODULE(server_packet_thread, {
         EQUALS(run.props, static_cast<size_t>(200));
     });
 
-    IT("applies inbound state while replication workers serve the pass", {
-        // Eight connections, which is where the pass starts to share them out, and two workers beside the tick.
+    IT("applies inbound state from eight clients, with two replication threads", {
         const InboundState run = RunInboundState("fw_packet_thread_workers", 8, 2);
         EQUALS(run.up, true);
         EQUALS(run.joined, true);
         EQUALS(run.settled, true);
-        fprintf(stderr, "server_packet_thread: client-owned counters advanced by at least %u and poses by %.1f over %d ticks, 8 clients, 2 workers, 200 props replicating\n", run.leastAdvance, run.leastMoved, run.ticks);
+        fprintf(stderr, "server_packet_thread: client-owned counters advanced by at least %u and poses by %.1f over %d ticks, 8 clients, 2 replication threads, 200 props replicating\n", run.leastAdvance, run.leastMoved, run.ticks);
         GREATER(run.leastAdvance, 5u);
         GREATER(run.leastMoved, 2.0f);
         EQUALS(run.props, static_cast<size_t>(200));
@@ -1105,7 +1121,7 @@ MODULE(server_packet_thread, {
         uint32_t counter = 0;
         {
             const auto avatar = server.Replication()->GetWorld().Read<Avatar>(avatarId);
-            counter           = avatar ? avatar->counter : 0;
+            counter           = avatar ? avatar.Get<Counter>()->value : 0;
         }
         EQUALS(counter, 4242u);
         server.Stop();
@@ -1163,7 +1179,7 @@ MODULE(server_packet_thread, {
         {
             const auto avatar = server.Replication()->GetWorld().Write<Avatar>(avatarId);
             if (avatar) {
-                avatar->state.Set("mood", Server::Number(2));
+                Framework::Networking::Replication::StateBag::Set(avatar.Entity(), "mood", Server::Number(2));
             }
         }
         const double tickWriteMs = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
@@ -1429,7 +1445,9 @@ MODULE(server_packet_thread, {
 
         // And nothing of anyone is left: no viewer, no avatar, no connection being replicated to.
         const bool cleared = Pump(server, {}, [&] {
-            return server.Replication()->GetViewerIds().empty() && server.Replication()->GetConnectionCount() == 0 && server.Net()->GetPlayerCount() == 0;
+            return server.Replication()->GetViewerIds().empty() && server.Replication()->GetWorld().WithFlecs([](flecs::world &flecs) {
+                return flecs.count<MafiaNet::ecs::ConnectedClient>();
+            }) == 0 && server.Net()->GetPlayerCount() == 0;
         });
         EQUALS(cleared, true);
         EQUALS(server.Replication()->GetViewerIds().size(), static_cast<size_t>(0));

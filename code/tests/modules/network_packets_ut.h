@@ -14,7 +14,6 @@
 #include "networking/network_peer.h"
 #include "networking/network_server.h"
 #include "networking/replication/entity_registry.h"
-#include "networking/replication/network_entity.h"
 #include "networking/replication/replication_manager.h"
 #include "networking/replication/world.h"
 #include "networking/rpc/chat_message.h"
@@ -38,9 +37,15 @@
 #include <vector>
 
 namespace NetworkPacketsTest {
-    struct Avatar final: Framework::Networking::Replication::NetworkEntity {
+    // What the handler tests count on the sender's avatar.
+    struct Messages {
+        int count = 0;
+    };
+    struct Avatar final {
         static constexpr const char *kTypeName = "Test::NetworkPackets::Avatar";
-        int messages                           = 0;
+        static void Init(flecs::entity entity) {
+            entity.set<Messages>({});
+        }
     };
 
     // A payload of values that are quantized on the wire: a compressed float and a normalized quaternion.
@@ -87,10 +92,7 @@ namespace NetworkPacketsTest {
         Framework::Networking::NetworkClient &client;
 
         Loopback(): rig(), server((rig.StartServer(false), *rig.server)), client(*rig.client) {
-            Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>(Avatar::kTypeName);
-        }
-        ~Loopback() {
-            server.GetReplicationManager()->Clear();
+            Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
         }
 
         bool Connect() {
@@ -118,13 +120,13 @@ MODULE(network_packets, {
         for (size_t i = 0; i < sizeof(MafiaNet::Time); i++) {
             buf.push_back(static_cast<uint8_t>(0x80 + i)); // arbitrary timestamp bytes
         }
-        buf.push_back(static_cast<uint8_t>(ID_REPLICA_MANAGER_SERIALIZE));
+        buf.push_back(static_cast<uint8_t>(ID_ECS_REPLICATION));
         buf.push_back(0x42);
 
         const int offset = NetworkPeer::ResolvePacketDataOffset(buf.data(), static_cast<uint32_t>(buf.size()));
         EQUALS(offset, 1 + static_cast<int>(sizeof(MafiaNet::Time)));
         // The decisive check: the byte at the offset is the real id, not a timestamp byte.
-        EQUALS(buf[static_cast<size_t>(offset)], static_cast<uint8_t>(ID_REPLICA_MANAGER_SERIALIZE));
+        EQUALS(buf[static_cast<size_t>(offset)], static_cast<uint8_t>(ID_ECS_REPLICATION));
     });
 
     IT("returns offset 0 for a packet without a timestamp", {
@@ -142,18 +144,8 @@ MODULE(network_packets, {
         EQUALS(NetworkPeer::ResolvePacketDataOffset(nullptr, 0), -1);
     });
 
-    IT("classifies all ReplicaManager3 ids as replication packets", {
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_REPLICA_MANAGER_CONSTRUCTION), true);
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_REPLICA_MANAGER_SCOPE_CHANGE), true);
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_REPLICA_MANAGER_SERIALIZE), true);
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_REPLICA_MANAGER_DOWNLOAD_STARTED), true);
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE), true);
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_USER_PACKET_ENUM), false);
-        EQUALS(NetworkPeer::IsReplicationPacket(ID_CONNECTION_LOST), false);
-    });
-
-    IT("lets only replication and application ids sit behind a timestamp", {
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_REPLICA_MANAGER_SERIALIZE), true);
+    IT("lets only application ids sit behind a timestamp", {
+        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_ECS_REPLICATION), false);
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_USER_PACKET_ENUM), true);
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_USER_PACKET_ENUM + 5), true);
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_NEW_INCOMING_CONNECTION), false);
@@ -161,7 +153,6 @@ MODULE(network_packets, {
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_DISCONNECTION_NOTIFICATION), false);
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_SESSION_CONFIG_REQUEST), false);
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_SESSION_CONFIG_ABANDONED), false);
-        EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_TWO_WAY_AUTHENTICATION_INCOMING_CHALLENGE_SUCCESS), false);
         EQUALS(NetworkPeer::IsAllowedBehindTimestamp(ID_READY_EVENT_SET), false);
     });
 
@@ -215,11 +206,11 @@ MODULE(network_packets, {
         EQUALS(voiceFrames, 100);
         EQUALS(logs->last_raw().empty(), true);
 
-        enqueue(ID_USER_PACKET_ENUM);
+        enqueue(Framework::Networking::kFirstProjectMessageId);
         server.DrainPackets();
         EQUALS(declinedPackets, 1);
         EQUALS(logs->last_raw().size(), static_cast<size_t>(1));
-        EQUALS(logs->last_formatted()[0].find("Received unknown packet " + std::to_string(ID_USER_PACKET_ENUM)), static_cast<size_t>(0));
+        EQUALS(logs->last_formatted()[0].find("Received unknown packet " + std::to_string(Framework::Networking::kFirstProjectMessageId)), static_cast<size_t>(0));
 
         // A known id still gets a diagnostic when no application handler claims it.
         server.SetUnknownPacketHandler({});
@@ -238,8 +229,8 @@ MODULE(network_packets, {
         uint64_t avatarId         = 0;
         {
             auto avatar = world.Create<NetworkPacketsTest::Avatar>();
-            avatarId    = avatar->GetNetworkID();
-            net.server.GetReplicationManager()->SetViewer(net.ClientGuid(), avatar);
+            avatarId    = avatar.Id();
+            net.server.GetReplicationManager()->SetViewer(net.ClientGuid(), avatarId);
         }
 
         int calls = 0;
@@ -257,7 +248,9 @@ MODULE(network_packets, {
             seenAvatar = sender.Avatar();
             seenText   = message.text;
             if (auto avatar = handlerWorld.Write<NetworkPacketsTest::Avatar>(sender.Avatar())) {
-                ++avatar->messages;
+                avatar.Modify<NetworkPacketsTest::Messages>([](NetworkPacketsTest::Messages &messages) {
+                    ++messages.count;
+                });
             }
         });
 
@@ -274,7 +267,7 @@ MODULE(network_packets, {
         EQUALS(seenWorld == &world, true);
         auto avatar = world.Read<NetworkPacketsTest::Avatar>(avatarId);
         EQUALS(static_cast<bool>(avatar), true);
-        EQUALS(avatar->messages, 1);
+        EQUALS(avatar.Get<NetworkPacketsTest::Messages>()->count, 1);
     });
 
     IT("warns of a handler that holds up the packets behind it, once for a burst, naming its RPC", {
@@ -551,12 +544,12 @@ MODULE(network_packets, {
         {
             auto avatar = world.Create<NetworkPacketsTest::Avatar>();
             avatarId    = avatar.Id();
-            net.server.GetReplicationManager()->SetViewer(net.ClientGuid(), avatar);
+            net.server.GetReplicationManager()->SetViewer(net.ClientGuid(), avatarId);
         }
         std::vector<std::string> handled;
         int deferredRan = 0;
         net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Sender sender, Replication::World &handlerWorld) {
-            const auto avatar = handlerWorld.Write<NetworkPacketsTest::Avatar>(sender.Avatar());
+            auto avatar = handlerWorld.Write<NetworkPacketsTest::Avatar>(sender.Avatar());
             if (message.text == "throw") {
                 // With an entity held and work put off until it is let go, as a real handler may have.
                 Replication::World::WhenNoneHeld([&] {
@@ -564,7 +557,9 @@ MODULE(network_packets, {
                 });
                 throw std::runtime_error("the handler gave up");
             }
-            ++avatar->messages;
+            avatar.Modify<NetworkPacketsTest::Messages>([](NetworkPacketsTest::Messages &messages) {
+                ++messages.count;
+            });
             handled.push_back(message.text);
         });
 
@@ -578,12 +573,12 @@ MODULE(network_packets, {
         EQUALS(handled.size(), static_cast<size_t>(1));
         STREQUALS(handled.empty() ? "" : handled.front().c_str(), "after");
         // The handle went with the unwinding, and what was put off ran when it did.
-        EQUALS(Replication::World::HeldByThisThread(), static_cast<size_t>(0));
+        EQUALS(world.HeldByThisThread(), false);
         EQUALS(deferredRan, 1);
         int messages = 0;
         {
             const auto avatar = world.Read<NetworkPacketsTest::Avatar>(avatarId);
-            messages          = avatar ? avatar->messages : -1;
+            messages          = avatar ? avatar.Get<NetworkPacketsTest::Messages>()->count : -1;
         }
         EQUALS(messages, 1);
         // Said once, with the RPC and what was thrown; the sender is still connected.

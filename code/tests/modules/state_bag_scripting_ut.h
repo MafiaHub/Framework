@@ -51,7 +51,7 @@ MODULE(state_bag_scripting, {
     IT("subscribes once replication is registered, and releases it again", {
         Framework::Networking::NetworkServer peer;
         auto *manager = peer.GetReplicationManager();
-        manager->Init(&peer, true);
+        manager->Init(peer.GetPeer(), true);
         Framework::CoreModules::SetReplication(manager);
         auto handle = Events::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
             return v8::Local<v8::Value>();

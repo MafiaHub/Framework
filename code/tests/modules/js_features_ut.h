@@ -1116,16 +1116,16 @@ MODULE(js_features, {
         EventsTestHelper::Setup();
         TextLabelWorld world;
         auto *manager = world.Manager();
-        Framework::Networking::Replication::NetworkEntity *players[2];
+        uint64_t players[2];
+        const MafiaNet::PeerGuid guids[2] {MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(71)), MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(72))};
         for (int i = 0; i < 2; ++i) {
-            players[i]            = TestWorld::Make(manager, world.targetType);
-            players[i]->ownerGUID = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(71 + i));
-            manager->SetViewer(players[i]->ownerGUID, players[i]->GetNetworkID());
+            players[i] = world.MakeTarget();
+            manager->SetViewer(guids[i], players[i]);
         }
-        auto *npc           = TestWorld::Make(manager, world.targetType);
-        const std::string a = std::to_string(players[0]->GetNetworkID());
-        const std::string b = std::to_string(players[1]->GetNetworkID());
-        const std::string n = std::to_string(npc->GetNetworkID());
+        const uint64_t npc  = world.MakeTarget();
+        const std::string a = std::to_string(players[0]);
+        const std::string b = std::to_string(players[1]);
+        const std::string n = std::to_string(npc);
 
         NodeEngine engine({});
         EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
@@ -1167,11 +1167,11 @@ MODULE(js_features, {
         // A player with no avatar stays hidden through a getOptions() round trip, old or new, and is
         // only left out of what getAudience() can show.
         RunJSString(engine, ("globalThis.kept = TextLabel.create(0, 0, 0, 'k', { hideFrom: [" + a + "] }); globalThis.snapshot = kept.getOptions(); 'x'").c_str());
-        const auto *kept = TestWorld::Find(manager, std::stoull(RunJSString(engine, "String(kept.id)")));
-        const auto guidA = players[0]->ownerGUID;
-        TestWorld::Destroy(manager, players[0]);
+        const uint64_t kept = std::stoull(RunJSString(engine, "String(kept.id)"));
+        manager->ClearViewer(guids[0]);
+        world.server.world.Destroy(players[0]);
         STREQUALS(RunJSString(engine, "kept.update(snapshot); kept.update(kept.getOptions()); JSON.stringify(kept.getAudience().hideFrom)").c_str(), "[]");
-        EQUALS(kept->streaming.Admits(guidA), false);
+        EQUALS(world.Viewers(kept).Admits(guids[0]), false);
 
         engine.Shutdown();
         EventsTestHelper::Cleanup();
