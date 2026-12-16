@@ -21,7 +21,6 @@
 #include <vector>
 
 namespace WorldTextLayoutTest {
-    namespace W = Framework::External::ImGUI::Widgets;
 
     // A headless frame: layout needs a current font and baked sizes, never a renderer.
     struct Frame {
@@ -64,11 +63,11 @@ namespace WorldTextLayoutTest {
         }
     };
 
-    inline std::vector<W::WorldTextRun> Plain(const char *text) {
-        return {W::WorldTextRun {text}};
+    inline std::vector<Framework::External::ImGUI::Widgets::WorldTextRun> Plain(const char *text) {
+        return {Framework::External::ImGUI::Widgets::WorldTextRun {text}};
     }
 
-    inline int LineCount(const W::WorldTextLaidOut &layout, float lineHeight) {
+    inline int LineCount(const Framework::External::ImGUI::Widgets::WorldTextLaidOut &layout, float lineHeight) {
         return static_cast<int>(std::lround((layout.height - layout.bakeSize) / lineHeight)) + 1;
     }
 } // namespace WorldTextLayoutTest
@@ -96,7 +95,6 @@ MODULE(world_text_layout, {
     // A name up close and "Unknown" past it: the far label fades out across the band the near
     // edge of the other fades in over, so the two always sum to one.
     IT("a label's near edge culls, fades in and leaves the far fade to it", {
-        namespace Labels = Framework::Integrations::Client::UI::TextLabels;
         Framework::Networking::Replication::Entities::TextLabelEntity name, unknown;
         name.drawDistance       = 10.0f;
         name.fadeDistance       = 8.0f;
@@ -105,19 +103,19 @@ MODULE(world_text_layout, {
         unknown.drawDistance    = 50.0f;
         unknown.fadeDistance    = 40.0f;
         for (float d = 0.5f; d < 10.0f; d += 0.5f) {
-            EQUALS((std::abs(Labels::Alpha(name, d) + Labels::Alpha(unknown, d) - 1.0f) < 1e-5f), true);
+            EQUALS((std::abs(Framework::Integrations::Client::UI::TextLabels::Alpha(name, d) + Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, d) - 1.0f) < 1e-5f), true);
         }
-        UEQUALS(Labels::Alpha(unknown, 8.0f), 0.0f);
-        UEQUALS(Labels::Alpha(unknown, 9.0f), 0.5f);
-        UEQUALS(Labels::Alpha(unknown, 20.0f), 1.0f);
-        UEQUALS(Labels::Alpha(unknown, 45.0f), 0.5f);
-        UEQUALS(Labels::Alpha(unknown, 50.0f), 0.0f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 8.0f), 0.0f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 9.0f), 0.5f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 20.0f), 1.0f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 45.0f), 0.5f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 50.0f), 0.0f);
 
         // A fade end at or below the near edge is a hard one; with no near edge the label fades in
         // from the camera, and with neither nothing is culled.
         unknown.minFadeDistance = 0.0f;
-        UEQUALS(Labels::Alpha(unknown, 8.0f), 0.0f);
-        UEQUALS(Labels::Alpha(unknown, 8.01f), 1.0f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 8.0f), 0.0f);
+        UEQUALS(Framework::Integrations::Client::UI::TextLabels::Alpha(unknown, 8.01f), 1.0f);
         UEQUALS(Framework::External::ImGUI::Widgets::WorldTextNearAlpha(2.5f, 0.0f, 5.0f), 0.5f);
         UEQUALS(Framework::External::ImGUI::Widgets::WorldTextNearAlpha(5.0f, 0.0f, 5.0f), 1.0f);
         UEQUALS(Framework::External::ImGUI::Widgets::WorldTextNearAlpha(0.0f, 0.0f, 0.0f), 1.0f);

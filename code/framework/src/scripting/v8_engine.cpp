@@ -110,7 +110,6 @@ namespace Framework::Scripting {
         v8::Locker locker(_isolate);
         v8::Isolate::Scope isolateScope(_isolate);
 
-        namespace fs = std::filesystem;
         std::string rootStr;
         if (Utils::Vfs::IsVirtualPath(rootPath)) {
             // Cache keys are the virtual paths, so canonicalising would never match them.
@@ -118,8 +117,8 @@ namespace Framework::Scripting {
         }
         else {
             std::error_code ec;
-            fs::path canonicalRoot = fs::weakly_canonical(fs::path(rootPath), ec);
-            rootStr                = (ec ? fs::path(rootPath) : canonicalRoot).string();
+            std::filesystem::path canonicalRoot = std::filesystem::weakly_canonical(std::filesystem::path(rootPath), ec);
+            rootStr                = (ec ? std::filesystem::path(rootPath) : canonicalRoot).string();
         }
         if (rootStr.empty()) {
             return;
@@ -143,7 +142,7 @@ namespace Framework::Scripting {
             // Require a directory boundary so /res/a doesn't match /res/ab.
             if (p.size() > r.size()) {
                 char next = p[r.size()];
-                char sep  = static_cast<char>(fs::path::preferred_separator);
+                char sep  = static_cast<char>(std::filesystem::path::preferred_separator);
                 if (next != sep && next != '/' && r.back() != sep) {
                     return false;
                 }
@@ -434,7 +433,6 @@ namespace Framework::Scripting {
     }
 
     std::string V8Engine::ResolveModulePath(std::string_view requested, std::string_view fromDir) {
-        namespace fs = std::filesystem;
 
         // Lexical; PhysicsFS cannot address anything outside its mounts, so the module-root check
         // is a prefix test.
@@ -472,25 +470,25 @@ namespace Framework::Scripting {
             return "";
         }
 
-        fs::path base(fromDir);
-        fs::path resolved;
+        std::filesystem::path base(fromDir);
+        std::filesystem::path resolved;
 
         if (requested.starts_with("./") || requested.starts_with("../")) {
             resolved = base / requested;
         }
-        else if (fs::path(requested).is_absolute()) {
-            resolved = fs::path(requested);
+        else if (std::filesystem::path(requested).is_absolute()) {
+            resolved = std::filesystem::path(requested);
         }
         else {
             // Bare specifier — rejected by RequireCallback before reaching here
             return "";
         }
 
-        resolved = fs::weakly_canonical(resolved);
+        resolved = std::filesystem::weakly_canonical(resolved);
 
         // Security: validate against moduleRootPath if set
         if (!_options.moduleRootPath.empty()) {
-            fs::path root           = fs::weakly_canonical(fs::path(_options.moduleRootPath));
+            std::filesystem::path root           = std::filesystem::weakly_canonical(std::filesystem::path(_options.moduleRootPath));
             std::string rootStr     = root.string();
             std::string resolvedStr = resolved.string();
 
@@ -521,12 +519,12 @@ namespace Framework::Scripting {
         }
 
         const auto &vfs = Utils::Vfs::Get();
-        auto resolvesTo = [&vfs](const fs::path &candidate) {
+        auto resolvesTo = [&vfs](const std::filesystem::path &candidate) {
             if (vfs.Contains(candidate.string())) {
                 return true;
             }
             std::error_code ec;
-            return fs::exists(candidate, ec) && !ec && fs::is_regular_file(candidate, ec) && !ec;
+            return std::filesystem::exists(candidate, ec) && !ec && std::filesystem::is_regular_file(candidate, ec) && !ec;
         };
 
         // Try exact path
@@ -535,14 +533,14 @@ namespace Framework::Scripting {
         }
 
         // Try with .js extension
-        fs::path withJs = resolved;
+        std::filesystem::path withJs = resolved;
         withJs += ".js";
         if (resolvesTo(withJs)) {
             return withJs.string();
         }
 
         // Try as directory with index.js
-        fs::path indexJs = resolved / "index.js";
+        std::filesystem::path indexJs = resolved / "index.js";
         if (resolvesTo(indexJs)) {
             return indexJs.string();
         }

@@ -17,7 +17,6 @@
 #include <cmath>
 
 namespace Framework::Networking::Replication {
-    namespace ecs = MafiaNet::ecs;
 
     namespace {
         void WriteVec3(MafiaNet::BitStream &out, const glm::vec3 &value) {
@@ -40,9 +39,9 @@ namespace Framework::Networking::Replication {
             return true;
         }
 
-        ecs::Codec TransformCodec() {
-            return ecs::Codec::Of<Transform>(
-                [](const Transform &value, MafiaNet::BitStream &out, const ecs::WriteContext &) {
+        MafiaNet::ecs::Codec TransformCodec() {
+            return MafiaNet::ecs::Codec::Of<Transform>(
+                [](const Transform &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
                     WriteVec3(out, value.position);
                     WriteVec3(out, value.velocity);
                     out.Write(value.rotation.x);
@@ -50,19 +49,19 @@ namespace Framework::Networking::Replication {
                     out.Write(value.rotation.z);
                     out.Write(value.rotation.w);
                 },
-                [](Transform &value, MafiaNet::BitStream &in, ecs::ReadContext &) {
+                [](Transform &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
                     return ReadVec3(in, value.position) && ReadVec3(in, value.velocity) && in.Read(value.rotation.x) && in.Read(value.rotation.y) && in.Read(value.rotation.z) && in.Read(value.rotation.w);
                 },
                 "fw.transform");
         }
 
-        ecs::Codec GuidCodec(const char *id, bool ownership) {
+        MafiaNet::ecs::Codec GuidCodec(const char *id, bool ownership) {
             if (ownership) {
-                return ecs::Codec::Of<Ownership>(
-                    [](const Ownership &value, MafiaNet::BitStream &out, const ecs::WriteContext &) {
+                return MafiaNet::ecs::Codec::Of<Ownership>(
+                    [](const Ownership &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
                         out.Write(static_cast<uint64_t>(value.owner));
                     },
-                    [](Ownership &value, MafiaNet::BitStream &in, ecs::ReadContext &) {
+                    [](Ownership &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
                         uint64_t raw = 0;
                         if (!in.Read(raw)) {
                             return false;
@@ -72,11 +71,11 @@ namespace Framework::Networking::Replication {
                     },
                     id);
             }
-            return ecs::Codec::Of<Avatar>(
-                [](const Avatar &value, MafiaNet::BitStream &out, const ecs::WriteContext &) {
+            return MafiaNet::ecs::Codec::Of<Avatar>(
+                [](const Avatar &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
                     out.Write(static_cast<uint64_t>(value.player));
                 },
-                [](Avatar &value, MafiaNet::BitStream &in, ecs::ReadContext &) {
+                [](Avatar &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
                     uint64_t raw = 0;
                     if (!in.Read(raw)) {
                         return false;
@@ -104,14 +103,14 @@ namespace Framework::Networking::Replication {
 
     void RegisterNametag(flecs::world &world) {
         world.component<NametagState>()
-            .set(ecs::Replicate {})
-            .set(ecs::Codec::Of<NametagState>(
-                [](const NametagState &value, MafiaNet::BitStream &out, const ecs::WriteContext &) {
+            .set(MafiaNet::ecs::Replicate {})
+            .set(MafiaNet::ecs::Codec::Of<NametagState>(
+                [](const NametagState &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
                     out.Write(value.components);
                     out.Write(value.color);
                     out.WriteString(value.text);
                 },
-                [](NametagState &value, MafiaNet::BitStream &in, ecs::ReadContext &) {
+                [](NametagState &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
                     return in.Read(value.components) && in.Read(value.color) && in.ReadString(value.text, NametagState::kMaxTextBytes);
                 },
                 "fw.nametag"));
@@ -119,13 +118,13 @@ namespace Framework::Networking::Replication {
 
     namespace Entities {
         void TextLabelEntity::RegisterComponents(flecs::world &world) {
-            if (world.component<TextLabelEntity>().has<ecs::Replicate>()) {
+            if (world.component<TextLabelEntity>().has<MafiaNet::ecs::Replicate>()) {
                 return;
             }
             world.component<TextLabelEntity>()
-                .set(ecs::Replicate {})
-                .set(ecs::Codec::Of<TextLabelEntity>(
-                    [](const TextLabelEntity &l, MafiaNet::BitStream &out, const ecs::WriteContext &context) {
+                .set(MafiaNet::ecs::Replicate {})
+                .set(MafiaNet::ecs::Codec::Of<TextLabelEntity>(
+                    [](const TextLabelEntity &l, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &context) {
                         WriteVec3(out, l.position);
                         out.WriteString(l.text);
                         out.Write(l.color);
@@ -160,7 +159,7 @@ namespace Framework::Networking::Replication {
                         out.WriteString(l.font);
                         (void)context;
                     },
-                    [](TextLabelEntity &l, MafiaNet::BitStream &in, ecs::ReadContext &) {
+                    [](TextLabelEntity &l, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
                         return ReadVec3(in, l.position) && in.ReadString(l.text) && in.Read(l.color) && in.Read(l.fontSize) && in.Read(l.drawDistance) && in.Read(l.fadeDistance) && ReadEnum(in, l.style, TextLabelStyle::Box)
                                && in.Read(l.attachNetworkId) && ReadVec3(in, l.attachOffset) && in.ReadString(l.attachBone, kTextLabelMaxBoneBytes) && in.Read(l.markup) && ReadEnum(in, l.sizeMode, TextLabelSizeMode::World)
                                && in.Read(l.minSize) && in.Read(l.maxSize) && in.Read(l.opacity) && in.Read(l.outlineWidth) && in.Read(l.outlineColor) && in.Read(l.shadowColor) && in.Read(l.shadowOffsetX)
@@ -174,7 +173,7 @@ namespace Framework::Networking::Replication {
             // is decoded into a fresh one, so a per-label counter would restart).
             world.observer<TextLabelEntity>("fw::TextLabel::Revision").event(flecs::OnSet).each([](flecs::entity entity, TextLabelEntity &label) {
                 static uint32_t next = 0;
-                if (entity.world().has<ecs::Client>()) {
+                if (entity.world().has<MafiaNet::ecs::Client>()) {
                     label.revision = ++next;
                 }
             });
@@ -183,20 +182,20 @@ namespace Framework::Networking::Replication {
 
     FrameworkProtocol::FrameworkProtocol(flecs::world &world) {
         world.module<FrameworkProtocol>();
-        world.import<ecs::Replication>();
+        world.import<MafiaNet::ecs::Replication>();
 
-        world.component<ServerId>().set(ecs::Replicate {ecs::Audience::All, ecs::Writer::Server, true}).set(ecs::Codec::Of<ServerId>(
-            [](const ServerId &value, MafiaNet::BitStream &out, const ecs::WriteContext &) {
-                ecs::detail::WriteVarUInt(out, value.value);
+        world.component<ServerId>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Server, true}).set(MafiaNet::ecs::Codec::Of<ServerId>(
+            [](const ServerId &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
+                MafiaNet::ecs::detail::WriteVarUInt(out, value.value);
             },
-            [](ServerId &value, MafiaNet::BitStream &in, ecs::ReadContext &) {
-                return ecs::detail::ReadVarUInt(in, value.value);
+            [](ServerId &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
+                return MafiaNet::ecs::detail::ReadVarUInt(in, value.value);
             },
             "fw.server_id"));
-        world.component<EntityType>().set(ecs::Replicate {ecs::Audience::All, ecs::Writer::Server, true}).set(ecs::Codec::Bytes<EntityType>());
-        world.component<Transform>().set(ecs::Replicate {ecs::Audience::All, ecs::Writer::Owner}).set(TransformCodec()).set(ecs::Interpolate::With<Transform>(&LerpTransform));
-        world.component<Ownership>().set(ecs::Replicate {}).set(GuidCodec("fw.ownership", true));
-        world.component<Avatar>().set(ecs::Replicate {}).set(GuidCodec("fw.avatar", false));
+        world.component<EntityType>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Server, true}).set(MafiaNet::ecs::Codec::Bytes<EntityType>());
+        world.component<Transform>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Owner}).set(TransformCodec()).set(MafiaNet::ecs::Interpolate::With<Transform>(&LerpTransform));
+        world.component<Ownership>().set(MafiaNet::ecs::Replicate {}).set(GuidCodec("fw.ownership", true));
+        world.component<Avatar>().set(MafiaNet::ecs::Replicate {}).set(GuidCodec("fw.avatar", false));
         world.component<Streaming>();
         world.component<ViewerFilter>();
 

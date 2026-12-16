@@ -20,7 +20,6 @@
 
 // Server entities for tests, made and reached through the world as a game's are.
 namespace TestWorld {
-    namespace Replication = Framework::Networking::Replication;
 
     // An entity type with nothing but the Framework's components, for tests that need nothing more.
     struct Plain final {
@@ -28,7 +27,7 @@ namespace TestWorld {
     };
 
     inline uint32_t PlainType() {
-        static const uint32_t type = Replication::EntityRegistry::Get().Register<Plain>();
+        static const uint32_t type = Framework::Networking::Replication::EntityRegistry::Get().Register<Plain>();
         return type;
     }
 
@@ -53,20 +52,20 @@ namespace TestWorld {
         Server &operator=(const Server &) = delete;
 
         Framework::Networking::NetworkServer peer;
-        Replication::ReplicationManager *manager = peer.GetReplicationManager();
-        Replication::World &world                = (manager->Init(peer.GetPeer(), true), manager->GetWorld());
+        Framework::Networking::Replication::ReplicationManager *manager = peer.GetReplicationManager();
+        Framework::Networking::Replication::World &world                = (manager->Init(peer.GetPeer(), true), manager->GetWorld());
 
-        Replication::EntityId Make(uint32_t typeId = PlainType()) {
+        Framework::Networking::Replication::EntityId Make(uint32_t typeId = PlainType()) {
             return world.Create(typeId).Id();
         }
         template <typename T>
-        Replication::EntityId Make() {
-            Replication::EntityRegistry::Get().Register<T>();
+        Framework::Networking::Replication::EntityId Make() {
+            Framework::Networking::Replication::EntityRegistry::Get().Register<T>();
             return world.template Create<T>().Id();
         }
 
         // The flecs entity an id names, read without a handle: for a test on one thread, between steps.
-        flecs::entity Entity(Replication::EntityId id) {
+        flecs::entity Entity(Framework::Networking::Replication::EntityId id) {
             return world.Find(id);
         }
     };

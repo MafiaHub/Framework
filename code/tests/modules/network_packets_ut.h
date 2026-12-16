@@ -111,7 +111,6 @@ namespace NetworkPacketsTest {
 // id mid-timestamp and faked an ID_CONNECTION_LOST), plus serialize/deserialize round-trips of the
 // RPC payloads so a write/read asymmetry can't slip through.
 MODULE(network_packets, {
-    namespace RPC = Framework::Networking::RPC;
 
     IT("resolves the packet id after a full ID_TIMESTAMP + Time prefix", {
         std::vector<uint8_t> buf;
@@ -237,7 +236,7 @@ MODULE(network_packets, {
         const Framework::Networking::Replication::World *seenWorld = nullptr;
         bool seenSlot       = false;
         std::string seenText;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
             ++calls;
             seenGuid   = sender.Guid();
             seenWorld  = &handlerWorld;
@@ -252,7 +251,7 @@ MODULE(network_packets, {
             }
         });
 
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         message.text = "Lumos";
         net.client.BroadcastRPC(message);
         EQUALS(net.rig.PumpUntil([&] { return calls > 0; }), true);
@@ -288,7 +287,7 @@ MODULE(network_packets, {
 
         int calls = 0;
         int sleepMs = 30;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
             ++calls;
             std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
         });
@@ -299,7 +298,7 @@ MODULE(network_packets, {
             }
             return count;
         };
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         message.text = "Lumos";
 
         // Under the threshold, which is far above what a stalled runner adds to a handler that does nothing:
@@ -319,7 +318,7 @@ MODULE(network_packets, {
         EQUALS(net.rig.PumpUntil([&] { return calls == 4; }), true);
         EQUALS(slowWarnings(), 1);
         char digest[32];
-        snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(RPC::ChatMessage::kIdentifier.digest));
+        snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(Framework::Networking::RPC::ChatMessage::kIdentifier.digest));
         const std::vector<std::string> lines = logs->last_formatted();
         const bool named                     = std::any_of(lines.begin(), lines.end(), [&](const std::string &line) {
             return line.find(std::string("Packet handler for RPC ") + digest) != std::string::npos;
@@ -335,15 +334,15 @@ MODULE(network_packets, {
     });
 
     IT("tells a payload whose read ran past what was sent from one that was all there", {
-        RPC::ChatMessage sent {};
+        Framework::Networking::RPC::ChatMessage sent {};
         sent.text   = "Lumos";
         sent.author = "Hermione";
         MafiaNet::BitStream whole;
         sent.Serialize(&whole, true);
         const unsigned int bytes = whole.GetNumberOfBytesUsed();
 
-        RPC::ChatMessage read {};
-        EQUALS(RPC::ReadChecked(&whole, read), true);
+        Framework::Networking::RPC::ChatMessage read {};
+        EQUALS(Framework::Networking::RPC::ReadChecked(&whole, read), true);
         STREQUALS(read.text.c_str(), "Lumos");
         STREQUALS(read.author.c_str(), "Hermione");
         EQUALS(whole.GetNumberOfUnreadBits(), 0u);
@@ -352,8 +351,8 @@ MODULE(network_packets, {
         unsigned int accepted = 0;
         for (unsigned int length = 0; length < bytes; ++length) {
             MafiaNet::BitStream cut(whole.GetData(), length, true);
-            RPC::ChatMessage partial {};
-            accepted += RPC::ReadChecked(&cut, partial) ? 1 : 0;
+            Framework::Networking::RPC::ChatMessage partial {};
+            accepted += Framework::Networking::RPC::ReadChecked(&cut, partial) ? 1 : 0;
         }
         EQUALS(accepted, 0u);
 
@@ -362,8 +361,8 @@ MODULE(network_packets, {
         sent.Serialize(&followed, true);
         const MafiaNet::BitSize_t end = followed.GetNumberOfBitsUsed();
         followed.Write(static_cast<std::uint32_t>(42));
-        RPC::ChatMessage again {};
-        EQUALS(RPC::ReadChecked(&followed, again), true);
+        Framework::Networking::RPC::ChatMessage again {};
+        EQUALS(Framework::Networking::RPC::ReadChecked(&followed, again), true);
         EQUALS(followed.GetReadOffset(), end);
         std::uint32_t tail = 0;
         EQUALS(followed.Read(tail), true);
@@ -371,8 +370,8 @@ MODULE(network_packets, {
 
         // A payload with nothing in it is all there in an empty stream.
         MafiaNet::BitStream empty;
-        RPC::ClientJoin join {};
-        EQUALS(RPC::ReadChecked(&empty, join), true);
+        Framework::Networking::RPC::ClientJoin join {};
+        EQUALS(Framework::Networking::RPC::ReadChecked(&empty, join), true);
 
         // Decoding starts where the stream's reader stands, not at its first bit.
         MafiaNet::BitStream prefixed;
@@ -380,14 +379,14 @@ MODULE(network_packets, {
         sent.Serialize(&prefixed, true);
         bool flag = false;
         prefixed.Read(flag);
-        RPC::ChatMessage after {};
-        EQUALS(RPC::ReadChecked(&prefixed, after), true);
+        Framework::Networking::RPC::ChatMessage after {};
+        EQUALS(Framework::Networking::RPC::ReadChecked(&prefixed, after), true);
         STREQUALS(after.text.c_str(), "Lumos");
 
         // A decode leaves nothing behind for the next one on this thread to read as its own.
         MafiaNet::BitStream nothing;
-        RPC::ChatMessage fromNothing {};
-        EQUALS(RPC::ReadChecked(&nothing, fromNothing), false);
+        Framework::Networking::RPC::ChatMessage fromNothing {};
+        EQUALS(Framework::Networking::RPC::ReadChecked(&nothing, fromNothing), false);
         STREQUALS(fromNothing.text.c_str(), "");
     });
 
@@ -404,11 +403,11 @@ MODULE(network_packets, {
             MafiaNet::BitStream whole;
             sent.Serialize(&whole, true);
             NetworkPacketsTest::Quantized read;
-            refusedWhole += RPC::ReadChecked(&whole, read) && read.sequence == static_cast<std::uint32_t>(i) ? 0 : 1;
+            refusedWhole += Framework::Networking::RPC::ReadChecked(&whole, read) && read.sequence == static_cast<std::uint32_t>(i) ? 0 : 1;
             for (unsigned int length = 0; length < whole.GetNumberOfBytesUsed(); ++length) {
                 MafiaNet::BitStream cut(whole.GetData(), length, true);
                 NetworkPacketsTest::Quantized partial;
-                acceptedCut += RPC::ReadChecked(&cut, partial) ? 1 : 0;
+                acceptedCut += Framework::Networking::RPC::ReadChecked(&cut, partial) ? 1 : 0;
                 ++cuts;
             }
         }
@@ -468,7 +467,7 @@ MODULE(network_packets, {
         logger->set_level(spdlog::level::warn);
 
         std::vector<std::string> texts;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &message, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
             texts.push_back(message.text);
         });
         int rawCalls = 0;
@@ -476,7 +475,7 @@ MODULE(network_packets, {
             ++rawCalls;
         });
 
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         message.text = "Lumos";
         MafiaNet::BitStream whole;
         message.Serialize(&whole, true);
@@ -484,7 +483,7 @@ MODULE(network_packets, {
         // Three that stop part of the way, then a raw one with nothing in it, then one in order.
         for (const unsigned int length : {0u, 2u, whole.GetNumberOfBytesUsed() - 1}) {
             MafiaNet::BitStream cut(whole.GetData(), length, true);
-            net.client.SendRawRPC(RPC::ChatMessage::kIdentifier, cut, server);
+            net.client.SendRawRPC(Framework::Networking::RPC::ChatMessage::kIdentifier, cut, server);
         }
         MafiaNet::BitStream nothing;
         net.client.SendRawRPC(FW_RPC_IDENTIFIER("Test::NetworkPackets::Raw"), nothing, server);
@@ -501,7 +500,7 @@ MODULE(network_packets, {
         int warnings = 0;
         bool named   = false;
         char digest[32];
-        snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(RPC::ChatMessage::kIdentifier.digest));
+        snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(Framework::Networking::RPC::ChatMessage::kIdentifier.digest));
         for (const std::string &line : logs->last_formatted()) {
             if (line.find("whose payload was cut short") != std::string::npos) {
                 ++warnings;
@@ -540,7 +539,7 @@ MODULE(network_packets, {
         }
         std::vector<std::string> handled;
         int deferredRan = 0;
-        net.server.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
             auto avatar = handlerWorld.Write<NetworkPacketsTest::Avatar>(sender.Avatar());
             if (message.text == "throw") {
                 // With an entity held and work put off until it is let go, as a real handler may have.
@@ -555,7 +554,7 @@ MODULE(network_packets, {
             handled.push_back(message.text);
         });
 
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         message.text = "throw";
         net.client.BroadcastRPC(message);
         message.text = "after";
@@ -575,7 +574,7 @@ MODULE(network_packets, {
         EQUALS(messages, 1);
         // Said once, with the RPC and what was thrown; the sender is still connected.
         char digest[32];
-        snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(RPC::ChatMessage::kIdentifier.digest));
+        snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(Framework::Networking::RPC::ChatMessage::kIdentifier.digest));
         int reports = 0;
         for (const std::string &line : logs->last_formatted()) {
             reports += line.find(std::string("Handler of RPC ") + digest) != std::string::npos && line.find("the handler gave up") != std::string::npos ? 1 : 0;
@@ -590,12 +589,12 @@ MODULE(network_packets, {
 
         int calls = 0;
         uint64_t seenAvatar = 1;
-        net.server.RegisterRawRPC(RPC::ChatMessage::kIdentifier, [&](MafiaNet::BitStream *, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
+        net.server.RegisterRawRPC(Framework::Networking::RPC::ChatMessage::kIdentifier, [&](MafiaNet::BitStream *, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             ++calls;
             seenAvatar = sender.Avatar();
         });
 
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         net.client.BroadcastRPC(message);
         EQUALS(net.rig.PumpUntil([&] { return calls > 0; }), true);
         EQUALS(seenAvatar, uint64_t {0});
@@ -616,19 +615,19 @@ MODULE(network_packets, {
 
         std::vector<std::string> senderGot;
         int bystanderGot = 0;
-        net.client.RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &reply, MafiaNet::Packet *) {
+        net.client.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &reply, MafiaNet::Packet *) {
             senderGot.push_back(reply.text);
         });
-        bystander->RegisterRPC<RPC::ChatMessage>([&](const RPC::ChatMessage &, MafiaNet::Packet *) {
+        bystander->RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &, MafiaNet::Packet *) {
             ++bystanderGot;
         });
-        net.server.RegisterRPC<RPC::ChatMessage>([](const RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
-            RPC::ChatMessage reply {};
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([](const Framework::Networking::RPC::ChatMessage &message, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
+            Framework::Networking::RPC::ChatMessage reply {};
             reply.text = "re: " + message.text;
             sender.Reply(reply);
         });
 
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         message.text = "Nox";
         net.client.BroadcastRPC(message);
         EQUALS(net.rig.PumpUntil([&] {
@@ -651,11 +650,11 @@ MODULE(network_packets, {
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
 
-        net.server.RegisterRPC<RPC::ChatMessage>([](const RPC::ChatMessage &, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([](const Framework::Networking::RPC::ChatMessage &, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             sender.Drop("Chat is closed.");
         });
 
-        RPC::ChatMessage message {};
+        Framework::Networking::RPC::ChatMessage message {};
         net.client.BroadcastRPC(message);
         EQUALS(net.rig.PumpUntil([&] { return net.rig.seen.clientDisconnected && net.server.GetPlayerCount() == 0u; }), true);
         EQUALS(net.rig.seen.reason == Framework::Networking::DisconnectionReason::KICKED_CUSTOM, true);
@@ -663,17 +662,17 @@ MODULE(network_packets, {
     });
 
     IT("round-trips a ChatMessage payload", {
-        RPC::ChatMessage out {};
+        Framework::Networking::RPC::ChatMessage out {};
         out.text = "Expecto Patronum!";
 
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
-        const RPC::ChatMessage in = RPC::Read<RPC::ChatMessage>(&bs);
+        const Framework::Networking::RPC::ChatMessage in = Framework::Networking::RPC::Read<Framework::Networking::RPC::ChatMessage>(&bs);
         STREQUALS(in.text.c_str(), "Expecto Patronum!");
     });
 
     IT("round-trips a ClientIdentity payload", {
-        RPC::ClientIdentity out {};
+        Framework::Networking::RPC::ClientIdentity out {};
         out.buildToken = "m2o|1.0|1|1|salt";
         out.name       = "kheartz";
         out.steamId    = "steam-1";
@@ -689,7 +688,7 @@ MODULE(network_packets, {
 
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
-        const RPC::ClientIdentity in = RPC::Read<RPC::ClientIdentity>(&bs);
+        const Framework::Networking::RPC::ClientIdentity in = Framework::Networking::RPC::Read<Framework::Networking::RPC::ClientIdentity>(&bs);
         STREQUALS(in.buildToken.c_str(), "m2o|1.0|1|1|salt");
         STREQUALS(in.name.c_str(), "kheartz");
         STREQUALS(in.steamId.c_str(), "steam-1");
@@ -706,20 +705,20 @@ MODULE(network_packets, {
     });
 
     IT("refuses an identity cut off before its account proof", {
-        RPC::ClientIdentity out {};
+        Framework::Networking::RPC::ClientIdentity out {};
         out.name = "Jan";
         MafiaNet::BitStream bs;
         for (const std::string *field : {&out.buildToken, &out.name, &out.steamId, &out.discordId, &out.discordName, &out.hardwareId, &out.epicId, &out.ticket}) {
             bs.Write(*field);
         }
         const std::string payload(reinterpret_cast<const char *>(bs.GetData()), bs.GetNumberOfBytesUsed());
-        EQUALS(RPC::ClientIdentity::Decode(payload).has_value(), false);
+        EQUALS(Framework::Networking::RPC::ClientIdentity::Decode(payload).has_value(), false);
     });
 
     // The identity is the MafiaNet session payload: bytes the server decodes before any connection
     // exists, so what a client encodes must decode whole, and nothing else may.
     IT("decodes a ClientIdentity session payload it encoded", {
-        RPC::ClientIdentity out {};
+        Framework::Networking::RPC::ClientIdentity out {};
         out.buildToken = "m2o|1.0|1|1|salt";
         out.name       = "Jan";
         out.steamId    = "76561198000000000";
@@ -729,7 +728,7 @@ MODULE(network_packets, {
         out.epicId     = "abc123def456";
         out.ticket     = "tkt-abc+123";
 
-        const auto in = RPC::ClientIdentity::Decode(out.Encode());
+        const auto in = Framework::Networking::RPC::ClientIdentity::Decode(out.Encode());
         EQUALS(in.has_value(), true);
         STREQUALS(in->buildToken.c_str(), "m2o|1.0|1|1|salt");
         STREQUALS(in->name.c_str(), "Jan");
@@ -742,39 +741,39 @@ MODULE(network_packets, {
     });
 
     IT("decodes an identity with every field empty", {
-        RPC::ClientIdentity out {};
-        const auto in = RPC::ClientIdentity::Decode(out.Encode());
+        Framework::Networking::RPC::ClientIdentity out {};
+        const auto in = Framework::Networking::RPC::ClientIdentity::Decode(out.Encode());
         EQUALS(in.has_value(), true);
         EQUALS(in->name.empty() && in->ticket.empty(), true);
     });
 
     IT("refuses an empty session payload", {
-        EQUALS(RPC::ClientIdentity::Decode("").has_value(), false);
+        EQUALS(Framework::Networking::RPC::ClientIdentity::Decode("").has_value(), false);
     });
 
     IT("refuses a truncated session payload", {
-        RPC::ClientIdentity out {};
+        Framework::Networking::RPC::ClientIdentity out {};
         out.name   = "Jan";
         out.ticket = "a-ticket-long-enough-to-cut";
         const std::string encoded = out.Encode();
-        EQUALS(RPC::ClientIdentity::Decode(encoded.substr(0, encoded.size() - 4)).has_value(), false);
+        EQUALS(Framework::Networking::RPC::ClientIdentity::Decode(encoded.substr(0, encoded.size() - 4)).has_value(), false);
     });
 
     // The server checks the build token before it decodes the rest, so it must come off the head of
     // a payload whose rest does not decode.
     IT("reads the build token off the head of a session payload", {
-        RPC::ClientIdentity out {};
+        Framework::Networking::RPC::ClientIdentity out {};
         out.buildToken            = "m2o|1.0|1|1|salt";
         out.ticket                = "a-ticket-long-enough-to-cut";
         const std::string encoded = out.Encode();
-        const auto token          = RPC::ClientIdentity::DecodeBuildToken(encoded.substr(0, encoded.size() - 4));
+        const auto token          = Framework::Networking::RPC::ClientIdentity::DecodeBuildToken(encoded.substr(0, encoded.size() - 4));
         EQUALS(token.has_value(), true);
         STREQUALS(token->c_str(), "m2o|1.0|1|1|salt");
-        EQUALS(RPC::ClientIdentity::DecodeBuildToken("").has_value(), false);
+        EQUALS(Framework::Networking::RPC::ClientIdentity::DecodeBuildToken("").has_value(), false);
     });
 
     IT("refuses a payload from something that is not a framework client", {
-        EQUALS(RPC::ClientIdentity::Decode("{\"build\":\"m2o|1.2.3\"}").has_value(), false);
+        EQUALS(Framework::Networking::RPC::ClientIdentity::Decode("{\"build\":\"m2o|1.2.3\"}").has_value(), false);
     });
 
     // RakString's 16-bit length once cut these: 65536 bytes came out empty, 70000 as its first 4464.
@@ -787,7 +786,7 @@ MODULE(network_packets, {
             MafiaNet::BitStream bs;
             out.Serialize(&bs, true);
             Framework::Integrations::Shared::RPC::EmitScriptEvent in;
-            EQUALS(RPC::ReadChecked(&bs, in), true);
+            EQUALS(Framework::Networking::RPC::ReadChecked(&bs, in), true);
             STREQUALS(in.GetEventName().c_str(), "hmp:save");
             EQUALS(in.GetPayload().size(), size);
             EQUALS(in.GetPayload() == json, true);
@@ -806,7 +805,7 @@ MODULE(network_packets, {
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
         Framework::Integrations::Shared::RPC::EmitScriptEvent in;
-        EQUALS(RPC::ReadChecked(&bs, in), true);
+        EQUALS(Framework::Networking::RPC::ReadChecked(&bs, in), true);
         EQUALS(in.GetEventName().empty() && in.GetPayload().empty(), true);
     });
 
@@ -818,7 +817,7 @@ MODULE(network_packets, {
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("e"), 1);
             bs.Write(uint32_t {0xFFFFFFFF});
             Framework::Integrations::Shared::RPC::EmitScriptEvent in;
-            RPC::ReadChecked(&bs, in);
+            Framework::Networking::RPC::ReadChecked(&bs, in);
             EQUALS(in.GetEventName().empty() && in.GetPayload().empty(), true);
         }
         {
@@ -829,7 +828,7 @@ MODULE(network_packets, {
             bs.Write(static_cast<uint32_t>(Framework::Integrations::Shared::RPC::EmitScriptEvent::kMaxPayloadBytes));
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("0123456789"), 10);
             Framework::Integrations::Shared::RPC::EmitScriptEvent in;
-            EQUALS(RPC::ReadChecked(&bs, in), false);
+            EQUALS(Framework::Networking::RPC::ReadChecked(&bs, in), false);
         }
         {
             // The same on the client, which decodes without the check: the read fails and leaves nothing.
@@ -838,20 +837,20 @@ MODULE(network_packets, {
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("e"), 1);
             bs.Write(uint32_t {4096});
             bs.WriteAlignedBytes(reinterpret_cast<const unsigned char *>("0123456789"), 10);
-            const Framework::Integrations::Shared::RPC::EmitScriptEvent in = RPC::Read<Framework::Integrations::Shared::RPC::EmitScriptEvent>(&bs);
+            const Framework::Integrations::Shared::RPC::EmitScriptEvent in = Framework::Networking::RPC::Read<Framework::Integrations::Shared::RPC::EmitScriptEvent>(&bs);
             EQUALS(in.GetEventName().empty() && in.GetPayload().empty(), true);
         }
     });
 
     IT("round-trips a ServerResources payload with a resource list", {
-        RPC::ServerResources out {};
+        Framework::Networking::RPC::ServerResources out {};
         out.tickRate = 0.0166f;
         out.resources.push_back({"gamemode", "1.0.0"});
         out.resources.push_back({"wizard-test", "0.0.1"});
 
         MafiaNet::BitStream bs;
         out.Serialize(&bs, true);
-        const RPC::ServerResources in = RPC::Read<RPC::ServerResources>(&bs);
+        const Framework::Networking::RPC::ServerResources in = Framework::Networking::RPC::Read<Framework::Networking::RPC::ServerResources>(&bs);
         EQUALS(in.tickRate, 0.0166f);
         EQUALS(in.resources.size(), static_cast<size_t>(2));
         STREQUALS(in.resources[0].name.c_str(), "gamemode");

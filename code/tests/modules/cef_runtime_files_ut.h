@@ -16,15 +16,14 @@
 #include <system_error>
 
 MODULE(cef_runtime_files, {
-    namespace fs = std::filesystem;
 
-    const fs::path root = fs::temp_directory_path() / "fw_cef_runtime_files_ut";
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "fw_cef_runtime_files_ut";
     std::error_code ec;
-    fs::remove_all(root, ec);
+    std::filesystem::remove_all(root, ec);
 
-    const auto touch = [](const fs::path &path) {
+    const auto touch = [](const std::filesystem::path &path) {
         std::error_code dirEc;
-        fs::create_directories(path.parent_path(), dirEc);
+        std::filesystem::create_directories(path.parent_path(), dirEc);
         std::ofstream(path, std::ios::binary) << 'x';
     };
 
@@ -47,5 +46,5 @@ MODULE(cef_runtime_files, {
         EQUALS(Framework::GUI::CEF::MissingRuntimeFiles(root / "absent").size() == std::size(Framework::GUI::CEF::kRuntimeFiles), true);
     });
 
-    fs::remove_all(root, ec);
+    std::filesystem::remove_all(root, ec);
 });

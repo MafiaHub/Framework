@@ -17,7 +17,6 @@
 #include <cstdint>
 
 namespace Framework::World::Archetypes {
-    namespace Replication = Framework::Networking::Replication;
 
     // Configures an entity as a player's avatar: the connection owns it (its Transform is then written
     // by that client) and, on the server, it is the connection's viewer: its Transform and Streaming
@@ -28,7 +27,7 @@ namespace Framework::World::Archetypes {
         // Server: through the handle held on the entity. The world is the replication manager's, held
         // by the handle, so the calls below nest on it.
         template <typename T>
-        void SetupServer(Replication::ReplicationManager &replication, const Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
+        void SetupServer(Framework::Networking::Replication::ReplicationManager &replication, const Framework::Networking::Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
             if (entity) {
                 replication.SetOwner(entity.Entity(), guid);
                 replication.SetViewer(guid, entity.Id());

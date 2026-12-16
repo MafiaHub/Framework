@@ -12,7 +12,6 @@
 #include <utility>
 
 namespace Framework::Networking::Replication {
-    namespace ecs = MafiaNet::ecs;
 
     void StateValue::Write(MafiaNet::BitStream &bs) const {
         bs.Write(static_cast<uint8_t>(type));
@@ -77,12 +76,12 @@ namespace Framework::Networking::Replication {
         }
 
         template <typename T>
-        ecs::Codec ValuesCodec(const char *id) {
-            return ecs::Codec::Of<T>(
-                [](const T &bag, MafiaNet::BitStream &out, const ecs::WriteContext &) {
+        MafiaNet::ecs::Codec ValuesCodec(const char *id) {
+            return MafiaNet::ecs::Codec::Of<T>(
+                [](const T &bag, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
                     WriteValues(bag.values, out);
                 },
-                [](T &bag, MafiaNet::BitStream &in, ecs::ReadContext &) {
+                [](T &bag, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
                     return ReadValues(bag.values, in);
                 },
                 id);
@@ -208,7 +207,7 @@ namespace Framework::Networking::Replication {
     }
 
     StateBag::WriteResult StateBag::Set(flecs::entity entity, const std::string &key, const StateValue &value, StateScope scope) {
-        if (!entity.world().has<ecs::Server>()) {
+        if (!entity.world().has<MafiaNet::ecs::Server>()) {
             return WriteResult::NotServer;
         }
         if (key.empty() || key.size() > kMaxKeyLength) {
@@ -248,7 +247,7 @@ namespace Framework::Networking::Replication {
     }
 
     bool StateBag::Remove(flecs::entity entity, const std::string &key) {
-        if (!entity.world().has<ecs::Server>()) {
+        if (!entity.world().has<MafiaNet::ecs::Server>()) {
             return false;
         }
         StateBag *bag = entity.try_get_mut<StateBag>();
@@ -272,24 +271,24 @@ namespace Framework::Networking::Replication {
     void RegisterStateBag(flecs::world &world) {
         world.component<StateBag>();
         world.component<StateChangeSink>().add(flecs::Singleton);
-        world.component<PublicState>().set(ecs::Replicate {}).set(ValuesCodec<PublicState>("fw.state.public"));
-        world.component<OwnerState>().set(ecs::Replicate {ecs::Audience::Owner}).set(ValuesCodec<OwnerState>("fw.state.owner"));
+        world.component<PublicState>().set(MafiaNet::ecs::Replicate {}).set(ValuesCodec<PublicState>("fw.state.public"));
+        world.component<OwnerState>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::Owner}).set(ValuesCodec<OwnerState>("fw.state.owner"));
 
         // Client: what the server sent becomes the bag. The server writes the bag itself.
         world.observer<const PublicState>("fw::StateBag::PublicReceived").event(flecs::OnSet).each([](flecs::entity entity, const PublicState &) {
-            if (entity.world().has<ecs::Client>()) {
+            if (entity.world().has<MafiaNet::ecs::Client>()) {
                 Reconcile(entity);
             }
         });
         world.observer<const OwnerState>("fw::StateBag::OwnerReceived").event(flecs::OnSet).each([](flecs::entity entity, const OwnerState &) {
-            if (entity.world().has<ecs::Client>()) {
+            if (entity.world().has<MafiaNet::ecs::Client>()) {
                 Reconcile(entity);
             }
         });
         // Ownership lost: the owner keys go with it. OnRemove runs before the component leaves, so the
         // reconcile is taken without it.
         world.observer<const OwnerState>("fw::StateBag::OwnerRevoked").event(flecs::OnRemove).each([](flecs::entity entity, const OwnerState &) {
-            if (!entity.world().has<ecs::Client>() || !entity.has<StateBag>()) {
+            if (!entity.world().has<MafiaNet::ecs::Client>() || !entity.has<StateBag>()) {
                 return;
             }
             const OwnerState *own = entity.try_get<OwnerState>();

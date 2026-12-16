@@ -32,12 +32,11 @@
 // invalid handle when there is no replication.
 MODULE(state_bag_scripting, {
     using Bag = Framework::Scripting::Builtins::StateBag;
-    namespace Events = Framework::Integrations::Shared::Scripting;
 
     IT("returns no handle when there is no replication to subscribe to", {
         // CoreModules is unset in this binary, which is the same state an instance is in before its
         // networking engine comes up.
-        EQUALS(Events::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
+        EQUALS(Framework::Integrations::Shared::Scripting::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
                    return v8::Local<v8::Value>();
                }) == Framework::Networking::Replication::kInvalidStateChangeHandle,
             true);
@@ -51,11 +50,11 @@ MODULE(state_bag_scripting, {
         auto *manager = peer.GetReplicationManager();
         manager->Init(peer.GetPeer(), true);
         Framework::CoreModules::SetReplication(manager);
-        auto handle = Events::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
+        auto handle = Framework::Integrations::Shared::Scripting::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
             return v8::Local<v8::Value>();
         });
         const bool subscribed = handle != Framework::Networking::Replication::kInvalidStateChangeHandle;
-        Events::ReleaseStateBagEvents(handle);
+        Framework::Integrations::Shared::Scripting::ReleaseStateBagEvents(handle);
         const bool released = handle == Framework::Networking::Replication::kInvalidStateChangeHandle;
         Framework::CoreModules::SetReplication(nullptr);
         EQUALS(subscribed, true);
@@ -64,7 +63,7 @@ MODULE(state_bag_scripting, {
 
     IT("releasing an unset subscription does nothing", {
         Framework::Networking::Replication::StateChangeHandle handle = Framework::Networking::Replication::kInvalidStateChangeHandle;
-        Events::ReleaseStateBagEvents(handle);
+        Framework::Integrations::Shared::Scripting::ReleaseStateBagEvents(handle);
         EQUALS(handle == Framework::Networking::Replication::kInvalidStateChangeHandle, true);
     });
 
@@ -194,7 +193,7 @@ MODULE(state_bag_scripting, {
             change.previous    = change.value;
             change.previous.text = "farmer";
 
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8pp::to_v8(isolate, "entity-handle"));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8pp::to_v8(isolate, "entity-handle"));
             EQUALS(args.size(), size_t(4));
             // The handle is passed through untouched: deciding it is the game's job, not this one's.
             EQUALS(args[0]->IsString(), true);
@@ -211,7 +210,7 @@ MODULE(state_bag_scripting, {
             change.previous.type = Framework::Networking::Replication::StateValue::Type::String;
             change.previous.text = "blacksmith";
 
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8::Null(isolate));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8::Null(isolate));
             // null is a value a script can store, so a removal cannot report it and stay
             // distinguishable from a key that holds null.
             EQUALS(args[2]->IsUndefined(), true);
@@ -224,7 +223,7 @@ MODULE(state_bag_scripting, {
             change.value.type = Framework::Networking::Replication::StateValue::Type::String;
             change.value.text = "blacksmith";
 
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8::Null(isolate));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8::Null(isolate));
             EQUALS(args[2]->IsString(), true);
             EQUALS(args[3]->IsUndefined(), true);
         });
@@ -235,7 +234,7 @@ MODULE(state_bag_scripting, {
             change.hadPrevious = true;
             // Both the new and the previous value are a stored null. Neither is an absence, and the
             // whole reason removals use undefined is so this case stays readable.
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8::Null(isolate));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8::Null(isolate));
             EQUALS(args[2]->IsNull(), true);
             EQUALS(args[3]->IsNull(), true);
         });

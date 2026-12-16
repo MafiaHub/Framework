@@ -35,31 +35,30 @@
 // correct keyed hash, opacity, distinctness, determinism, non-recoverability of the salt, and that the
 // token never costs more on the wire than the name it replaced.
 MODULE(rpc_identifier, {
-    namespace RPC = Framework::Networking::RPC;
 
     // Every readable name converted to FW_RPC_IDENTIFIER, paired with the digest that ships instead.
     // Kept in sync by hand: a new framework RPC belongs here so the sweeps below cover it.
     struct Identifier {
         const char *name;
-        RPC::Identifier digest;
+        Framework::Networking::RPC::Identifier digest;
     };
     static const Identifier kIdentifiers[] = {
-        {"Framework::ClientJoin", RPC::ClientJoin::kIdentifier},
-        {"Framework::ClientSpawnReady", RPC::ClientSpawnReady::kIdentifier},
-        {"Framework::ServerSpawnReady", RPC::ServerSpawnReady::kIdentifier},
-        {"Framework::ChatMessage", RPC::ChatMessage::kIdentifier},
-        {"Framework::ServerResources", RPC::ServerResources::kIdentifier},
-        {"Framework::ResourceRefresh", RPC::ResourceRefresh::kIdentifier},
-        {"Framework::ResourceStop", RPC::ResourceStop::kIdentifier},
-        {"Framework::VoiceSettings", RPC::VoiceSettings::kIdentifier},
-        {"Framework::VoiceSpeakerRange", RPC::VoiceSpeakerRange::kIdentifier},
-        {"Framework::VoicePreference", RPC::VoicePreference::kIdentifier},
+        {"Framework::ClientJoin", Framework::Networking::RPC::ClientJoin::kIdentifier},
+        {"Framework::ClientSpawnReady", Framework::Networking::RPC::ClientSpawnReady::kIdentifier},
+        {"Framework::ServerSpawnReady", Framework::Networking::RPC::ServerSpawnReady::kIdentifier},
+        {"Framework::ChatMessage", Framework::Networking::RPC::ChatMessage::kIdentifier},
+        {"Framework::ServerResources", Framework::Networking::RPC::ServerResources::kIdentifier},
+        {"Framework::ResourceRefresh", Framework::Networking::RPC::ResourceRefresh::kIdentifier},
+        {"Framework::ResourceStop", Framework::Networking::RPC::ResourceStop::kIdentifier},
+        {"Framework::VoiceSettings", Framework::Networking::RPC::VoiceSettings::kIdentifier},
+        {"Framework::VoiceSpeakerRange", Framework::Networking::RPC::VoiceSpeakerRange::kIdentifier},
+        {"Framework::VoicePreference", Framework::Networking::RPC::VoicePreference::kIdentifier},
         {"Framework::EmitScriptEvent", Framework::Integrations::Shared::RPC::EmitScriptEvent::kIdentifier},
         {"Framework::ForceState", FW_RPC_IDENTIFIER("Framework::ForceState")},
         {"Framework::SetOwner", FW_RPC_IDENTIFIER("Framework::SetOwner")},
     };
     static constexpr size_t kIdentifierCount = sizeof(kIdentifiers) / sizeof(kIdentifiers[0]);
-    static constexpr uint64_t kSalt          = RPC::kDefaultIdentifierSalt;
+    static constexpr uint64_t kSalt          = Framework::Networking::RPC::kDefaultIdentifierSalt;
 
     // Bits WriteCompressed spends on a C string, i.e. exactly what MafiaNet RPC Signal pays to name the slot.
     const auto encodedBits = [](const char *value) {
@@ -80,15 +79,15 @@ MODULE(rpc_identifier, {
         char input[16] = {0};
         for (size_t length = 0; length < 16; ++length) {
             input[length] = static_cast<char>(length);
-            UEQUALS(RPC::detail::SipHash24(0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL, std::string_view(input, length)), expected[length]);
+            UEQUALS(Framework::Networking::RPC::detail::SipHash24(0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL, std::string_view(input, length)), expected[length]);
         }
     });
 
     IT("renders an opaque 16-character token that does not embed the readable name", {
         for (const auto &entry : kIdentifiers) {
-            const RPC::Token token = RPC::TokenFor(kSalt, entry.digest);
+            const Framework::Networking::RPC::Token token = Framework::Networking::RPC::TokenFor(kSalt, entry.digest);
             EQUALS(strlen(token.c_str()), static_cast<size_t>(16));
-            EQUALS(strspn(token.c_str(), RPC::kIdentifierAlphabet), static_cast<size_t>(16));
+            EQUALS(strspn(token.c_str(), Framework::Networking::RPC::kIdentifierAlphabet), static_cast<size_t>(16));
             EQUALS(strstr(token.c_str(), "Framework") == nullptr, true);
             EQUALS(strstr(entry.name, token.c_str()) == nullptr, true);
         }
@@ -96,9 +95,9 @@ MODULE(rpc_identifier, {
 
     IT("draws tokens from an alphabet of sixteen distinct characters", {
         // Fewer than sixteen would silently fold hash nibbles together and lose entropy.
-        EQUALS(strlen(RPC::kIdentifierAlphabet), static_cast<size_t>(16));
+        EQUALS(strlen(Framework::Networking::RPC::kIdentifierAlphabet), static_cast<size_t>(16));
         for (size_t i = 0; i < 16; ++i) {
-            for (size_t j = i + 1; j < 16; ++j) { NEQUALS(RPC::kIdentifierAlphabet[i], RPC::kIdentifierAlphabet[j]); }
+            for (size_t j = i + 1; j < 16; ++j) { NEQUALS(Framework::Networking::RPC::kIdentifierAlphabet[i], Framework::Networking::RPC::kIdentifierAlphabet[j]); }
         }
     });
 
@@ -107,7 +106,7 @@ MODULE(rpc_identifier, {
         for (size_t i = 0; i < kIdentifierCount; ++i) {
             for (size_t j = i + 1; j < kIdentifierCount; ++j) {
                 NEQUALS(kIdentifiers[i].digest.digest, kIdentifiers[j].digest.digest);
-                STRNEQUALS(RPC::TokenFor(kSalt, kIdentifiers[i].digest).c_str(), RPC::TokenFor(kSalt, kIdentifiers[j].digest).c_str());
+                STRNEQUALS(Framework::Networking::RPC::TokenFor(kSalt, kIdentifiers[i].digest).c_str(), Framework::Networking::RPC::TokenFor(kSalt, kIdentifiers[j].digest).c_str());
             }
         }
     });
@@ -116,28 +115,28 @@ MODULE(rpc_identifier, {
         // Ties the on-wire token to the hash, so an independent implementation can reproduce it.
         for (const auto &entry : kIdentifiers) {
             char expected[17];
-            uint64_t value = RPC::HashIdentifierWith(kSalt, RPC::DigestName(entry.name));
+            uint64_t value = Framework::Networking::RPC::HashIdentifierWith(kSalt, Framework::Networking::RPC::DigestName(entry.name));
             for (int i = 15; i >= 0; --i) {
-                expected[i] = RPC::kIdentifierAlphabet[value & 0xFULL];
+                expected[i] = Framework::Networking::RPC::kIdentifierAlphabet[value & 0xFULL];
                 value >>= 4;
             }
             expected[16] = '\0';
-            STREQUALS(RPC::TokenFor(kSalt, entry.digest).c_str(), expected);
+            STREQUALS(Framework::Networking::RPC::TokenFor(kSalt, entry.digest).c_str(), expected);
         }
     });
 
     IT("derives the same identifier for a given name every time", {
         // Both peers must agree, so the mapping has to be a pure function of name + salt.
-        UEQUALS(RPC::DigestName("Framework::ChatMessage").digest, RPC::DigestName("Framework::ChatMessage").digest);
-        UEQUALS(RPC::HashIdentifierWith(1234ULL, RPC::DigestName("Framework::ChatMessage")), RPC::HashIdentifierWith(1234ULL, RPC::DigestName("Framework::ChatMessage")));
-        NEQUALS(RPC::DigestName("Framework::ChatMessage").digest, RPC::DigestName("Framework::ClientIdentity").digest);
+        UEQUALS(Framework::Networking::RPC::DigestName("Framework::ChatMessage").digest, Framework::Networking::RPC::DigestName("Framework::ChatMessage").digest);
+        UEQUALS(Framework::Networking::RPC::HashIdentifierWith(1234ULL, Framework::Networking::RPC::DigestName("Framework::ChatMessage")), Framework::Networking::RPC::HashIdentifierWith(1234ULL, Framework::Networking::RPC::DigestName("Framework::ChatMessage")));
+        NEQUALS(Framework::Networking::RPC::DigestName("Framework::ChatMessage").digest, Framework::Networking::RPC::DigestName("Framework::ClientIdentity").digest);
     });
 
     IT("rotates every identifier when the salt changes", {
         // The point of the salt: a table lifted from one deployment must not map onto the next.
         for (const auto &entry : kIdentifiers) {
-            const uint64_t a = RPC::HashIdentifierWith(0x0123456789ABCDEFULL, entry.digest);
-            const uint64_t b = RPC::HashIdentifierWith(0x0123456789ABCDF0ULL, entry.digest);
+            const uint64_t a = Framework::Networking::RPC::HashIdentifierWith(0x0123456789ABCDEFULL, entry.digest);
+            const uint64_t b = Framework::Networking::RPC::HashIdentifierWith(0x0123456789ABCDF0ULL, entry.digest);
             NEQUALS(a, b);
             // A near-identical salt must still scatter the output, not nudge it.
             uint64_t differing = 0;
@@ -147,8 +146,8 @@ MODULE(rpc_identifier, {
     });
 
     IT("scatters the digest when a single character of the name changes", {
-        const uint64_t a = RPC::DigestName("Framework::ChatMessage").digest;
-        const uint64_t b = RPC::DigestName("Framework::ChatMessagf").digest;
+        const uint64_t a = Framework::Networking::RPC::DigestName("Framework::ChatMessage").digest;
+        const uint64_t b = Framework::Networking::RPC::DigestName("Framework::ChatMessagf").digest;
         uint64_t differing = 0;
         for (uint64_t bit = a ^ b; bit; bit >>= 1) { differing += bit & 1ULL; }
         GREATER(differing, static_cast<uint64_t>(16));
@@ -163,9 +162,9 @@ MODULE(rpc_identifier, {
         const uint64_t salt          = 0xDEADBEEFCAFEF00DULL;
         const uint64_t fnvBasis      = 14695981039346656037ULL;
         const uint64_t fnvInvPrime   = 0xCE965057AFF6957BULL; // modular inverse of the FNV prime mod 2^64
-        const RPC::Identifier digest = RPC::DigestName("Framework::ChatMessage");
+        const Framework::Networking::RPC::Identifier digest = Framework::Networking::RPC::DigestName("Framework::ChatMessage");
 
-        uint64_t state = RPC::HashIdentifierWith(salt, digest);
+        uint64_t state = Framework::Networking::RPC::HashIdentifierWith(salt, digest);
         for (size_t i = 8; i-- > 0;) {
             state *= fnvInvPrime;
             state ^= static_cast<uint8_t>(digest.digest >> (8 * i));
@@ -179,7 +178,7 @@ MODULE(rpc_identifier, {
         // fixed English table. Hex tokens cost ~151 bits there, above most of these names; the
         // alphabet in rpc_identifier.h is chosen to stay under every one of them.
         MafiaNet::StringCompressor::AddReference();
-        for (const auto &entry : kIdentifiers) { LESSER(encodedBits(RPC::TokenFor(kSalt, entry.digest).c_str()), encodedBits(entry.name)); }
+        for (const auto &entry : kIdentifiers) { LESSER(encodedBits(Framework::Networking::RPC::TokenFor(kSalt, entry.digest).c_str()), encodedBits(entry.name)); }
         MafiaNet::StringCompressor::RemoveReference();
     });
 
@@ -191,16 +190,16 @@ MODULE(rpc_identifier, {
         const std::string c = Framework::Networking::NetworkPeer::BuildToken("Game", "1.0", "37.0.0", "1.6.1", 0x1111ULL);
         STRNEQUALS(a.c_str(), b.c_str());
         STREQUALS(a.c_str(), c.c_str());
-        EQUALS(strstr(a.c_str(), RPC::IdentifierSaltTag(0x1111ULL).c_str()) != nullptr, true);
+        EQUALS(strstr(a.c_str(), Framework::Networking::RPC::IdentifierSaltTag(0x1111ULL).c_str()) != nullptr, true);
     });
 
     IT("digests names entirely at compile time", {
         // The readable name must never reach the binary, which only holds while it stays inside a
         // constant expression.
-        static_assert(FW_RPC_IDENTIFIER("Framework::ChatMessage") == RPC::DigestName("Framework::ChatMessage"));
-        static_assert(RPC::DigestName("Framework::ChatMessage") != RPC::DigestName("Framework::ClientIdentity"));
-        static_assert(RPC::TokenFor(RPC::kDefaultIdentifierSalt, FW_RPC_IDENTIFIER("Framework::ChatMessage")).value[16] == '\0');
-        static_assert(RPC::detail::SipHash24(0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL, std::string_view("", 0)) == 0x726fdb47dd0e0e31ULL);
+        static_assert(FW_RPC_IDENTIFIER("Framework::ChatMessage") == Framework::Networking::RPC::DigestName("Framework::ChatMessage"));
+        static_assert(Framework::Networking::RPC::DigestName("Framework::ChatMessage") != Framework::Networking::RPC::DigestName("Framework::ClientIdentity"));
+        static_assert(Framework::Networking::RPC::TokenFor(Framework::Networking::RPC::kDefaultIdentifierSalt, FW_RPC_IDENTIFIER("Framework::ChatMessage")).value[16] == '\0');
+        static_assert(Framework::Networking::RPC::detail::SipHash24(0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL, std::string_view("", 0)) == 0x726fdb47dd0e0e31ULL);
         EQUALS(true, true);
     });
 });

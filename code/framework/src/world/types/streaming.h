@@ -15,7 +15,6 @@
 #include <cstdint>
 
 namespace Framework::World::Archetypes {
-    namespace Replication = Framework::Networking::Replication;
 
     // Hands a streamed entity to a connection (UNASSIGNED_PEER_GUID gives it back to the server),
     // through the handle held on it. Ownership is the server's to give; a client reads it from the
@@ -23,7 +22,7 @@ namespace Framework::World::Archetypes {
     class StreamingArchetype final {
       public:
         template <typename T>
-        void SetupServer(Replication::ReplicationManager &replication, const Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
+        void SetupServer(Framework::Networking::Replication::ReplicationManager &replication, const Framework::Networking::Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
             if (entity) {
                 replication.SetOwner(entity.Entity(), guid);
             }

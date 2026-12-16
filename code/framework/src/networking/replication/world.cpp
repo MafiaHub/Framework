@@ -19,7 +19,6 @@
 #include <vector>
 
 namespace Framework::Networking::Replication {
-    namespace ecs = MafiaNet::ecs;
 
     namespace {
         struct Held {
@@ -187,7 +186,7 @@ namespace Framework::Networking::Replication {
             return flecs::entity();
         }
         const flecs::entity entity(_flecs, it->second);
-        return entity.has<ecs::Despawning>() ? flecs::entity() : entity;
+        return entity.has<MafiaNet::ecs::Despawning>() ? flecs::entity() : entity;
     }
 
     Ref<AnyEntity> World::Create(uint32_t typeId) {
@@ -206,7 +205,7 @@ namespace Framework::Networking::Replication {
         if (type->init) {
             type->init(entity);
         }
-        entity.add<ecs::Replicated>();
+        entity.add<MafiaNet::ecs::Replicated>();
 
         if (_onEntityCreated) {
             try {
@@ -245,7 +244,7 @@ namespace Framework::Networking::Replication {
     std::vector<EntityId> World::IdsOfType(uint32_t typeId) const {
         std::vector<EntityId> ids;
         _flecs.each([&](flecs::entity entity, const ServerId &id, const EntityType &type) {
-            if ((typeId == 0 || type.id == typeId) && !entity.has<ecs::Despawning>()) {
+            if ((typeId == 0 || type.id == typeId) && !entity.has<MafiaNet::ecs::Despawning>()) {
                 ids.push_back(id.value);
             }
         });

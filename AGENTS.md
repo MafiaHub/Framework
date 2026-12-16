@@ -242,8 +242,8 @@ Both expose virtual methods (`PostInit`, `PostUpdate`, `PreShutdown`, `ModuleReg
 - Header guards: Use `#pragma once`
 - Variables: `_` prefix for private members, camelCase naming
 - Classes: PascalCase, mark as `final` when possible
-- Fully qualified names: no using-declarations (`using Foo::Bar;`) and no using-directives
-  (`using namespace Foo;`) at any scope, including functions and test `MODULE` blocks. Write
+- Fully qualified names: no using-declarations (`using Foo::Bar;`), no using-directives
+  (`using namespace Foo;`) and no namespace aliases (`namespace ecs = MafiaNet::ecs;`) at any scope, including functions and test `MODULE` blocks. Write
   `Framework::Networking::Replication::Streaming` at the use site, or add a type alias
   (`using Streaming = Framework::Networking::Replication::Streaming;`) where a long name repeats.
   Class-body `using Base::Base;` and `using Base::Method;` stay allowed. Prefer
