@@ -31,7 +31,7 @@ client                                        server
   |<-- ID_SESSION_CONFIG_STATUS (update(), 0..n) -|  restarts the session timeout on both ends
   |<-- ID_SESSION_CONFIG (session config) --------|  AcceptSession: the connection now exists
   |    or ID_SESSION_CONFIG_REJECTED (reason) ----|  RejectSession: it never will
-  | -- build challenge, resource list, download, ClientJoin: unchanged
+  | -- build token, resource list, download, ClientJoin: unchanged
 ```
 
 The identity (`RPC::ClientIdentity`: nickname, ids, ticket, account proof) is
@@ -41,8 +41,9 @@ server's session config (the replicated `server.json` subset) is the accept's
 payload, so a client only learns the level and the mod config once it is let
 in.
 
-Everything after acceptance is the handshake the framework always had: build
-token challenge, `ServerResources`, the asset download, `ClientJoin`, the spawn
+Everything after acceptance is the framework's own handshake: the build
+token check (`ID_FRAMEWORK_BUILD_TOKEN`, see
+[replication_transport.md](replication_transport.md#build-check)), `ServerResources`, the asset download, `ClientJoin`, the spawn
 barrier. None of it can start for a refused player, because a refused player
 never has a connection to run it over.
 

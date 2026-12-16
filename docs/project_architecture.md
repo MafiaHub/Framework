@@ -240,7 +240,7 @@ The rule the projects most consistently break. Polling a game value every frame 
 | Source of truth | Correct mechanism |
 |---|---|
 | Local game (the player fired, entered a car, died, changed district) | hook the call site, dispatch through `LocalEvents` |
-| Server / replicated entity (a remote's health, a scripted teleport, a lock state) | diff-on-apply in the module's `Frame()` / `OnDeserialized()` |
+| Server / replicated entity (a remote's health, a scripted teleport, a lock state) | diff-on-apply in the module's `Frame()`, or a flecs observer on the component (`OnSet`) |
 | Genuinely unhookable game state (no stable call site found) | poll, with a comment naming what was searched for and why it failed |
 
 `m2o/code/client/src/core/modules/human.cpp:642` (`danger != _lastInjectedDanger`) is the second kind and is correct. `hogwarts/code/client/src/core/local_player_events.cpp:110` (`readinessMask != _lastReadinessMask`, recomputed on every `Refresh()`) is the first kind and should be edge-driven from the world-ready hook.
@@ -322,8 +322,8 @@ struct ControlStyle {
     static constexpr uint32_t NoWeapons = All & ~(Fire | WeaponManip | WeaponSelect);
 };
 
-// tuning owned by the entity
-class HumanEntity : public Replication::NetworkEntity {
+// tuning owned by the entity type
+struct HumanEntity {
     static constexpr float kStreamRange       = 250.0f;
     static constexpr uint32_t kInterestBudget = 60;
 };
@@ -351,7 +351,7 @@ A feature is one folder per side (§2.3) containing every file that implements i
 
 | Role | File | Class | Instances | Defining test |
 |---|---|---|---|---|
-| **Entity** | `<feature>.{h,cpp}` | `Feature` | one per replicated instance | derives from the feature's `_entity.h` type |
+| **Entity** | `<feature>.{h,cpp}` | `Feature` | one per replicated instance | binds a native object to a flecs entity of the feature's `_entity.h` type |
 | **Service** | `<feature>_service.{h,cpp}` | `FeatureService` | exactly one, owned by `Application` / server `Instance` | has `Update()` and `Reset()`; owns state that is not on a replica |
 | **Bindings** | `<feature>_scripting.{h,cpp}` | `Feature` in `<Project>::Scripting` | none - static registration | its only non-callback member is the registration entry point |
 | **Hooks** | `<feature>_hooks.cpp` | none | none | free functions plus one `InitFunction` |
@@ -426,15 +426,18 @@ If a feature has state that survives a call, it has a service. Free functions in
 
 ## 8. Entities and replication
 
-- A replicated type is defined **once**, in `shared/features/<stem>/<stem>_entity.h`, deriving from `Framework::Networking::Replication::NetworkEntity`.
-- It declares `static constexpr const char *kTypeName = "<Project>::<Name>";` and its streaming and quantization constants as `static constexpr` members.
-- All types register in one place: `shared/register_entities.cpp`, called once per side before connecting. Framework-provided entities (`TextLabelEntity`) go in the same list.
-- Serialization splits three ways and the split MUST be respected: `OnSerializeConstruction` (spawn metadata), `SerializeTransform` (high-frequency, unreliable), `SerializeFields` (low-frequency reliable deltas). A rarely-changing string in `SerializeTransform` costs bandwidth on every idle player.
-- Quantize explicitly - `FloatBits`, `Float16` with stated ranges - and comment the resulting precision.
-- Server-only bookkeeping fields live on the same class, are not serialized, and are marked `// server-only, not serialized`.
-- The **client half** is `features/<stem>/<stem>.{h,cpp}`, a `final` subclass of the shared entity that owns the native game object. It implements the Replica3 hooks (`OnConstructed`, `OnDeserialized`, `OnStateForced`, `DeallocReplica`) and a `Frame()`.
-- The owner/remote asymmetry is stated in the class comment: the owner captures native state upstream; remotes inject received state and apply only authoritative outcomes.
-- A forced state always carries the pose, whatever it was pushed for. `OnStateForced` moves the native object onto it only when `WasPoseForced()` says the server authored that pose; otherwise it is the owner's own report a round trip old, and taking it jerks the object backwards.
+The Framework is ECS first. A replicated entity is a flecs entity in the world the `ReplicationManager` owns; its replicated state is its components, and MafiaNet replicates every component that carries `ecs::Replicate`, when flecs sees it change.
+
+- A replicated type is defined **once**, in `shared/features/<stem>/<stem>_entity.h`: a struct with `static constexpr const char *kTypeName = "<Project>::<Name>";`, its streaming and quantization constants as `static constexpr` members, and the two registry hooks `static void RegisterComponents(flecs::world &)` (both peers: the type's components with their traits and codecs) and `static void Init(flecs::entity)` (server: what a new entity starts with).
+- Its components are plain structs declared next to it, in a named namespace (a component's wire name is its C++ name). Every entity already has the Framework's: `ServerId`, `EntityType`, `Transform`, `Ownership`, `Streaming` (server only) and `StateBag` (`replication/components.h`).
+- All types register in one place: `shared/register_entities.cpp`, calling `EntityRegistry::Get().Register<T>()` once per side before the replication manager starts. Framework-provided entities (`TextLabelEntity`) go in the same list. Components no single type owns go through `ReplicationManager::RegisterProtocol`, in the same order on both peers.
+- State splits by how often it changes, and the split MUST be respected: the pose lives in `Transform` (owner-written, interpolated), and every other component holds data that changes together. A rarely-changing string in a component written every frame costs bandwidth on every idle player.
+- Each component's writer is chosen on purpose: `ecs::Writer::Server` for what the server decides (seats, alive, a script-set name), `ecs::Writer::Owner` for what the owning client measures. A server correction of owner components is `ReplicationManager::ForceState(id)`.
+- Quantize explicitly in the component's `ecs::Codec` - `FloatBits`, `Float16` with stated ranges - and comment the resulting precision.
+- Server-only bookkeeping lives in components without `ecs::Replicate`, marked `// server-only, not replicated`.
+- A write reaches the wire only through flecs's change detection: `Set()`, `Modify()`, or `ensure()` followed by `modified()`. Writing through a pointer from `get_mut` without `modified()` does not replicate.
+- The **client half** is `features/<stem>/<stem>.{h,cpp}`, a `final` class that owns the native game object and is bound to the flecs entity (by `ServerId`, or as a component on the client entity). It reacts to arrivals, changes and despawns through flecs observers or its service's `Update()`, and has a `Frame()`.
+- The owner/remote asymmetry is stated in the class comment: the owner (`ecs::Controlled` on its client) writes native state into its owner components; remotes draw `Interpolated<T>` and apply only authoritative outcomes.
 
 ---
 
@@ -522,8 +525,8 @@ Use this to bring a project to the reference, or to review a change against it. 
 
 **Replication**
 
-24. Every replicated type is declared once under `shared/features/<stem>/` and registered in `shared/register_entities.cpp`.
-25. `SerializeTransform` carries only high-frequency data; strings and rarely-changing fields are in `SerializeFields`.
+24. Every replicated type is declared once under `shared/features/<stem>/` and registered with `EntityRegistry::Register<T>()` in `shared/register_entities.cpp`.
+25. Components group data that changes together; strings and rarely-changing fields never share a component with the pose or other per-frame data.
 26. Every quantized field states its range and resulting precision.
 
 **Hooks**

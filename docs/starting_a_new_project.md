@@ -251,63 +251,69 @@ server/src/features/player/
   player_service.{h,cpp}
 ```
 
-**The wire contract, defined once and compiled into both sides:**
+**The wire contract, defined once and compiled into both sides.** The Framework is ECS first: a replicated entity is a flecs entity in the world the `ReplicationManager` owns, and what it replicates is its components. Every entity already carries the Framework's own (`ServerId`, `EntityType`, `Transform`, `Ownership`, `StateBag`, see `replication/components.h`); a type adds its own components, each with MafiaNet's replication traits (`ecs::Replicate`, an `ecs::Codec`, optionally `ecs::Interpolate`):
 
 ```cpp
 namespace NewMP::Shared::Features {
-    class PlayerEntity : public Framework::Networking::Replication::NetworkEntity {
-      public:
+    namespace ecs = MafiaNet::ecs;
+
+    // A component: plain data. Its wire name is its C++ name, so keep it in a named namespace.
+    struct PlayerInfo {
+        std::string nickname;
+    };
+
+    struct PlayerEntity {
         static constexpr const char *kTypeName = "NewMP::Player";
         static constexpr float kStreamRange = 250.0f;
-        static constexpr float kWorldMin = -10000.0f, kWorldMax = 10000.0f;
-        static constexpr int kPosBits = 24;                 // ~1.2 mm over a 20000-unit span
 
-        std::string nickname;
-
-        void OnSerializeConstruction(Replication::FieldSerializer &f) override { /* spawn metadata */ }
-        void SerializeTransform(Replication::FieldSerializer &f) override {      // high-frequency, unreliable
-            f.FloatBits(position.x, kWorldMin, kWorldMax, kPosBits);
-            f.FloatBits(position.y, kWorldMin, kWorldMax, kPosBits);
-            f.FloatBits(position.z, kWorldMin, kWorldMax, kPosBits);
+        // Both peers: the type's components and their traits.
+        static void RegisterComponents(flecs::world &world) {
+            world.component<PlayerInfo>()
+                .set(ecs::Replicate {ecs::Audience::All, ecs::Writer::Server})
+                .set(ecs::Codec::Of<PlayerInfo>(
+                    [](const PlayerInfo &v, MafiaNet::BitStream &out, const ecs::WriteContext &) { /* write */ },
+                    [](PlayerInfo &v, MafiaNet::BitStream &in, ecs::ReadContext &) { /* read */ return true; }));
         }
-        void SerializeFields(Replication::FieldSerializer &f) override { /* low-frequency reliable deltas */ }
+
+        // Server: what a new entity of this type starts with.
+        static void Init(flecs::entity entity) {
+            entity.set<PlayerInfo>({});
+            entity.set<Framework::Networking::Replication::Streaming>({.range = kStreamRange});
+        }
     };
 }
 ```
 
-The three-way split is the single most important decision in the file. Spawn metadata goes in construction, the transform on the unreliable channel, everything else as reliable deltas. A rarely-changing string in `SerializeTransform` costs bandwidth on every idle player, every tick, forever.
+Splitting state into components is the single most important decision in the file. MafiaNet sends a component only when flecs sees it change, so what changes every frame (the pose, in `Transform`, sent unreliably and interpolated on the other clients) and what rarely changes (a name, a seat) belong in different components. A rarely-changing string packed next to the position costs bandwidth on every idle player, every tick, forever.
 
-**Server fields.** On an entity a client owns, the owner's `SerializeFields` stream goes upstream and the server takes it as the truth. That is right for what the owner measures and wrong for what the server decides: who sits in a seat, whether a delegated animal is alive, a name a script set. Write those with `f.ServerField(value)`. It travels only where the server writes, which is its relay, construction and forced state, and it is absent from the owner's upstream stream on both ends. The owner hears a server field only through `SerializeForcedState`, so append it there as well. Without this, a forced state pushed for some other reason carries whatever the server held at that instant, and the owner echoes it back over a verdict that landed a moment later.
+**Who writes a component.** The trait says it: `ecs::Writer::Server` is written by the server only, `ecs::Writer::Owner` by the client that owns the entity (the server for an unowned one). The owner's writes of an owner component go upstream and the server takes them as the truth. That is right for what the owner measures and wrong for what the server decides: who sits in a seat, whether a delegated animal is alive, a name a script set. Put those in server components. To push the server's values of owner components back to the owner (a teleport, a correction), call `ReplicationManager::ForceState(id)`.
 
 **Registration.** Type ids are CRC32 of `kTypeName`, so order does not matter - but both sides must register the *same set*, which is why the list lives in shared code:
 
 ```cpp
 // shared/register_entities.cpp
 void RegisterEntities() {
-    auto &factory = Framework::Networking::Replication::EntityRegistry::Get();
-    factory.Register<PlayerEntity>(PlayerEntity::kTypeName);
+    auto &registry = Framework::Networking::Replication::EntityRegistry::Get();
+    registry.Register<PlayerEntity>();
 }
 ```
 
-Call it once per side before connecting. Keep it an explicit list rather than a static self-registrar in each header: static registrars in a static library get stripped by the linker when nothing references the translation unit, and the symptom is a null replica at runtime, not a link error.
+`Register<T>()` takes `kTypeName`, and `RegisterComponents` and `Init` when the type has them. Call it once per side before the replication manager starts: the protocol is frozen from then on. Components that belong to no single type go through `ReplicationManager::RegisterProtocol`. Keep it an explicit list rather than a static self-registrar in each header: static registrars in a static library get stripped by the linker when nothing references the translation unit, and the symptom is a missing type at runtime, not a link error.
 
-**The client half** subclasses the shared entity and drives the native object:
+**The client half** reads the entities it was sent and drives the native objects. A client has one thread and reads its world directly through `Replication::ClientEntities`, or with its own flecs systems and observers:
 
 ```cpp
-class Player final : public Shared::Features::PlayerEntity {
-  public:
-    void OnConstructed() override;              // remote appeared - spawn a ped
-    void OnDeserialized(bool transformUpdated) override;
-    void DeallocReplica(MafiaNet::Connection_RM3 *) override;
-    void Frame();                               // per-frame drive
-
-    bool isLocalPlayer = false;
-};
+void PlayerService::Update() {
+    const Framework::Networking::Replication::ClientEntities entities(*replication);
+    entities.ForEach<Shared::Features::PlayerEntity>([this](flecs::entity entity) {
+        // Remote players: draw Interpolated<Transform>. The local one (ecs::Controlled): write Transform.
+    });
+}
 ```
 
-The owner captures its native state upstream; remotes apply what arrives. Write that asymmetry in the class comment - it is the thing every reader needs first.
+The owner captures its native state upstream; remotes apply what arrives. Write that asymmetry in the service's comment - it is the thing every reader needs first.
 
-**The server half** creates a player entity per connection and registers it as that connection's viewer:
+**The server half** creates a player entity per connection and makes it that connection's avatar:
 
 ```cpp
 using Framework::Networking::Replication::World;
@@ -317,10 +323,10 @@ void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnec
     if (!player) {
         return;
     }
-    player->nickname = data.nickname;
+    player.Set(Shared::Features::PlayerInfo {data.nickname});
     auto *replication = Framework::CoreModules::GetReplication();
-    replication->SetOwner(player, data.guid);
-    replication->SetViewer(data.guid, player);
+    replication->SetOwner(player.Entity(), data.guid);
+    replication->SetViewer(data.guid, player.Id());
 }
 void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, World &world) {
     // The avatar still resolves here; the framework destroys it after this returns.
@@ -329,7 +335,7 @@ void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, World &world) {
 
 Both run on the packet thread, not in the tick. On the server an entity is only ever reached through a handle of the `World`, which holds its lock; anything else these overrides touch is state registered with `World::RegisterState` or guards itself. `docs/server_threading.md` has the rules.
 
-The avatar is also the viewer: its position and stream range decide what that connection is told about. A player whose entity is not the registered viewer sees everything, everywhere.
+The avatar is also the viewer: its `Transform` and `Streaming` range decide what that connection is told about. Without an avatar, interest has nothing to centre that connection on.
 
 **Milestone 2: two clients connect and see each other move.** This is the real first light. Everything after it is more features of the same shape.
 
@@ -414,7 +420,7 @@ Milestones 1-4 are game-specific reverse engineering and take the longest. 5 onw
 
 The framework already provides them. Reaching for your own is the most common way a new project accumulates work it does not need:
 
-networking and reconnect · entity replication, interest grid and streaming · typed RPC · JS/TS scripting on both sides · CEF and ImGui · chat · proximity voice (the server relays opaque Opus frames without decoding) · asset download · Discord presence · masterlist registration · HTTP endpoints · console and chat commands · crash reporting · signature scanning and hooking · pattern tables · state machine · fiber job system · profiler · logging · JSON · persistent config.
+networking and reconnect · entity replication on flecs, interest and streaming, delegated simulation · typed RPC · JS/TS scripting on both sides · CEF and ImGui · chat · proximity voice (the server relays opaque Opus frames without decoding) · asset download · Discord presence · masterlist registration · HTTP endpoints · console and chat commands · crash reporting · signature scanning and hooking · pattern tables · state machine · fiber job system · profiler · logging · JSON · persistent config.
 
 ---
 

@@ -1,6 +1,7 @@
 # RPC identifiers
 
-Every RPC the framework sends is named. RPC4 keys its slots by that name and
+Every RPC the framework sends is named. MafiaNet's built-in RPC service
+(`_peer->GetRPC()`) keys its slots by that name and
 puts it on the wire, so before this feature a packet capture read like a table
 of contents:
 
@@ -42,14 +43,14 @@ Nothing else about writing an RPC changes.
 "M2O::PlayerReload"  ──►  SipHash-2-4 keyed by FW_RPC_IDENTIFIER_SALT  ──►  64-bit hash
                                                                               │
                                      4 bits per character, 16 characters      ▼
-                          RPC4 slot key + wire  ◄──  "baabatlnofbdftgr"  ◄──  token
+                            RPC slot key + wire  ◄──  "baabatlnofbdftgr"  ◄──  token
 ```
 
 The name is only ever an argument to a template parameter, which C++ must
 evaluate at compile time. It therefore has no runtime existence: the compiler
 emits the finished token and nothing else. The token is a `static constexpr`
 array in the class template, so `.data()` hands back a plain `const char *` with
-static storage duration — exactly what RPC4's string-keyed API already wanted.
+static storage duration — exactly what the RPC service's string-keyed API already wanted.
 
 Two design choices are worth knowing about, because both look arbitrary until
 you hit the thing they avoid.
@@ -63,7 +64,7 @@ salt and with it every other identifier in the build — which is precisely what
 the salt exists to prevent. SipHash-2-4 offers no such shortcut. It is pinned
 against its published reference vectors in `code/tests/modules/rpc_identifier_ut.h`.
 
-**The token is not hex.** RPC4 writes the identifier with `WriteCompressed`,
+**The token is not hex.** The RPC service writes the identifier with `WriteCompressed`,
 which Huffman-codes it against RakNet's fixed *English* frequency table. Digits
 are expensive there — `0`–`9` cost 10 to 16 bits each — so a 16-character hex
 token would cost about 151 bits, *more* than most of the readable names it
@@ -128,7 +129,7 @@ Unchanged — `RegisterRPC<T>` reads `T::kIdentifier` for you:
 ```cpp
 // client/src/core/modules/human.cpp
 net->RegisterRPC<Shared::RPC::PlayerReload>([](const Shared::RPC::PlayerReload &reload, MafiaNet::Packet *) {
-    auto *human = Framework::Networking::Replication::ClientEntities(*Replication()).GetEntityByNetworkID(reload.networkId);
+    auto *human = Framework::Networking::Replication::ClientEntities(*Replication()).Find(reload.networkId);  // a flecs entity
     // ... replay the reload on the remote ped
 });
 ```
@@ -139,10 +140,10 @@ Unchanged, in all three flavours:
 
 ```cpp
 Shared::RPC::PlayerReload reload;
-reload.networkId = GetNetworkID();
+reload.networkId = entity.get<Replication::ServerId>().value;
 
 net->BroadcastRPC(reload);                                    // to everyone
-net->SendRPC(reload, MafiaNet::ToGuid(human->ownerGUID));     // to one peer
+net->SendRPC(reload, MafiaNet::ToGuid(entity.get<Replication::Ownership>().owner));     // to one peer
 ```
 
 Raw sends that pass the identifier themselves keep working too, because the
@@ -189,12 +190,12 @@ applied only at declaration sites.** Nothing in the send or register path
 transforms an identifier:
 
 ```cpp
-RegisterRPC<T>(…)   →  RegisterRawRPC(T::kIdentifier, …)  →  _rpc.RegisterSlot(identifier, …)
-BroadcastRPC(T&)    →  _rpc.Signal(T::kIdentifier, …)
-SendRPC(T&, guid)   →  _rpc.Signal(T::kIdentifier, …)
+RegisterRPC<T>(…)   →  RegisterRawRPC(T::kIdentifier, …)  →  Rpc().RegisterSlot(identifier, …)
+BroadcastRPC(T&)    →  Rpc().Signal(T::kIdentifier, …)
+SendRPC(T&, guid)   →  Rpc().Signal(T::kIdentifier, …)
 ```
 
-`T::kIdentifier` reaches RPC4 verbatim. An unconverted `"M2O::PlayerReload"`
+`T::kIdentifier` reaches the RPC service verbatim. An unconverted `"M2O::PlayerReload"`
 therefore registers and signals under that exact string, on both peers, byte for
 byte as before. There is no path by which an identifier could be hashed on one
 side and not the other, so **unconverted RPCs cannot go missing or arrive
@@ -333,7 +334,7 @@ with different salts would complete the handshake and then silently exchange
 nothing at all.
 
 `NetworkPeer::BuildToken` therefore folds `RPC::IdentifierSaltTag()` into the
-`TwoWayAuthentication` challenge, alongside the game and framework versions. A
+build token the client sends when it connects (`ID_FRAMEWORK_BUILD_TOKEN`), alongside the game and framework versions. A
 salt mismatch is refused at the gate, the same way a version mismatch already is.
 Mods get this for free — they already call `BuildToken`:
 

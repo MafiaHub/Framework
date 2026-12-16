@@ -11,6 +11,18 @@ server-side entity access changes. There is no compatibility path and no
 setting. The client keeps its single thread; what changes for it is listed
 in section 9.
 
+> **Superseded entity model.** This page was written for the ReplicaManager3
+> entity model (`NetworkEntity` subclasses, `DelegationManager`, network ids
+> from `NetworkIDManager`). Replication is now ECS first on MafiaNet 1.0:
+> entities are flecs entities, types are registered with
+> `EntityRegistry::Register<T>()` (`RegisterComponents`, `Init`), state is
+> components with replication traits, and the world has one lock rather than
+> one per entity, so nested handles are allowed. The packet-thread rules
+> still hold; for the entity API, follow
+> [server_threading.md](server_threading.md) and
+> [starting_a_new_project.md](starting_a_new_project.md), not the
+> before/after code below.
+
 The examples use a mod's own types (`Human`, `Vehicle`, `VehicleAction`).
 The aliases they assume:
 
