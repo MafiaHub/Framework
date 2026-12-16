@@ -22,7 +22,7 @@ add_executable(FrameworkTests
 
 # The pattern table, the base-relocation helpers and the Epic manifest scan live in
 # FrameworkClient/FrameworkLoader, neither of which the tests link. Compile them and the
-# standalone D3D12 backend and compositor directly; their regressions use WARP without a game or browser.
+# standalone D3D12 backend, compositor and view textures directly; their regressions use WARP without a game or browser.
 if(WIN32)
     target_sources(FrameworkTests PRIVATE
         ../framework/src/utils/hooking/pattern_table.cpp
@@ -30,6 +30,8 @@ if(WIN32)
         ../framework/src/utils/hooking/hooking.cpp
         ../framework/src/graphics/backend/d3d12.cpp
         ../framework/src/graphics/backend/d3d12_ui_compositor.cpp
+        ../framework/src/gui/backend/shared_copy_d3d12.cpp
+        ../framework/src/gui/backend/view_texture_d3d12.cpp
         ../framework/src/external/epic/manifest.cpp)
     target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui)
 

@@ -384,6 +384,9 @@ namespace Framework::GUI {
             }
         }
 
+        // Freed after the lock, which Present needs
+        std::vector<std::unique_ptr<View>> expired;
+
         // Render() takes the same mutex from the Present hook, so this can be a stall
         // rather than work; time it separately from what it guards.
         std::unique_lock<std::recursive_mutex> lock;
@@ -400,22 +403,29 @@ namespace Framework::GUI {
                 ReconcileSuppression(view.get());
                 view->CheckNavigationStarted();
                 view->RequestBeginFrame();
-                view->Update();
                 visible += view->IsOnScreen() ? 1 : 0;
             }
             FW_PROFILE_PLOT("cef.views", static_cast<int64_t>(_views.size()));
             FW_PROFILE_PLOT("cef.views.visible", static_cast<int64_t>(visible));
         }
 
-        // Free retired views once in-flight frames referencing their textures drained
+        // Free retired views once ImGui no longer draws them and the GPU is done with them
         constexpr int kDyingViewTicks = 8;
         for (auto it = _dyingViews.begin(); it != _dyingViews.end();) {
-            if (++it->second > kDyingViewTicks) {
+            if (++it->second > kDyingViewTicks && it->first->IsUnused()) {
+                expired.push_back(std::move(it->first));
                 it = _dyingViews.erase(it);
             }
             else {
                 ++it;
             }
+        }
+        lock.unlock();
+
+        // Without the lock, which Present needs: this makes and frees full-size textures. The views stay alive, since
+        // only this function and Shutdown free any, both on the CEF thread; destroying one elsewhere merely retires it.
+        for (auto *view : GetAllViews()) {
+            view->Update();
         }
     }
 
@@ -578,7 +588,7 @@ namespace Framework::GUI {
 
         // Callers hand us a size per window message, so the same size arrives many
         // times over a drag-resize. Re-applying it costs a CEF relayout per view and,
-        // on the next Render(), a GPU drain plus texture reallocation.
+        // on the next Render(), a texture of the new size.
         if (width == _viewportConfiguration.width && height == _viewportConfiguration.height) {
             return;
         }

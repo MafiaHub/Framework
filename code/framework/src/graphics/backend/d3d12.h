@@ -39,7 +39,7 @@ namespace Framework::Graphics {
         // Signalled on the game's queue after each overlay list, so resources a
         // frame reads can be held until that frame has run.
         ID3D12Fence *_frameFence = nullptr;
-        UINT64 _frameFenceValue  = 0;
+        std::atomic<UINT64> _frameFenceValue {0}; // the GUI reads it on the game thread
 
         UINT _srvDescriptorSize = 0;
         UINT _srvHeapSize       = 0;

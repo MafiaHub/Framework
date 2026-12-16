@@ -113,7 +113,14 @@ namespace Framework::GUI {
         virtual void Update();
         virtual void Render() = 0;
 
-        void RequestBeginFrame();
+        // Manager calls it before Update each tick
+        virtual void RequestBeginFrame();
+
+        // A closed view is kept until this is true, so freeing it never waits for the GPU. Asked each tick once no ImGui frame draws the view anymore.
+        [[nodiscard]] virtual bool IsUnused() {
+            return true;
+        }
+
         void CheckNavigationStarted();
 
         // Submit the view's quad; called inside an ImGui frame on the game thread.

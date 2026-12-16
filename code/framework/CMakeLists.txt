@@ -152,6 +152,8 @@ list(APPEND FRAMEWORK_CLIENT_SRC
     src/gui/backend/view_d3d9.cpp
     src/gui/backend/view_d3d11.cpp
     src/gui/backend/view_d3d12.cpp
+    src/gui/backend/shared_copy_d3d12.cpp
+    src/gui/backend/view_texture_d3d12.cpp
     src/gui/cef/app.cpp
     src/gui/cef/renderer_app.cpp
     src/gui/cef/client.cpp
