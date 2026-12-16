@@ -208,13 +208,12 @@ jobs:
       # Release, static: the one configuration the Framework maps every build type onto
       # (vendors/CMakeLists.txt). Its flags are RelWithDebInfo's, as in MafiaNet's own TSan
       # preset: the baseline names functions that are inlined, and the reports only show those
-      # frames with debug information. FLECS_ACCURATE_COUNTERS makes flecs's process-wide
-      # allocation counters atomic, which a process with two worlds on two threads needs.
+      # frames with debug information.
       - name: Build MafiaNet with ThreadSanitizer
         run: |
           cmake -S .mafianet-src -B "${RUNNER_TEMP}/mafianet-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_C_FLAGS_RELEASE=-O2 -g -DNDEBUG -DFLECS_ACCURATE_COUNTERS" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g -DNDEBUG -DFLECS_ACCURATE_COUNTERS" \
+            "-DCMAKE_C_FLAGS_RELEASE=-O2 -g -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g -DNDEBUG" \
             -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
             -DMAFIANET_SANITIZER=thread \
             -DMAFIANET_BUILD_SHARED=OFF -DMAFIANET_BUILD_STATIC=ON \

@@ -18,9 +18,13 @@
 # Test-only: the server sets its sinks up before any thread logs.
 race:spdlog::sinks::base_sink
 
-# flecs (built inside MafiaNet): type_impl<T>::init rewrites the process-wide flag s_has_data,
-# always to the same value, each time any world registers T, while a world on another thread
-# reads it through size(). Only a process with two worlds hits it, as the tests do with a server
-# and a client side by side. flecs's allocation counters race the same way unless they are
-# atomic: the job builds flecs with -DFLECS_ACCURATE_COUNTERS rather than suppress them.
+# flecs (built inside MafiaNet), only in a process with two worlds on two threads, as the tests
+# have with a server and a client side by side:
+# - type_impl<T>::init rewrites the process-wide flag s_has_data, always to the same value, each
+#   time any world registers T, while the other world reads it through size().
+# - The allocation statistics are plain process-wide counters (ecs_os_linc); nothing reads them.
+#   FLECS_ACCURATE_COUNTERS would make them atomic, but flecs 4.2.0 does not build with it on GCC.
 race:flecs::_::type_impl*::init
+race:ecs_os_api_*_count
+race:ecs_block_allocator_*_count
+race:ecs_stack_allocator_*_count
