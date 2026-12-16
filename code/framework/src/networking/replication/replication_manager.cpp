@@ -518,24 +518,24 @@ namespace Framework::Networking::Replication {
 
         // A viewer filter hides the entity from every connection it does not admit: applied when the
         // filter is set, and to each connection as it arrives.
-        world.observer<const ViewerFilter>("fw::Replication::ViewerFilter").event(flecs::OnSet).each([](flecs::entity entity, const ViewerFilter &current) {
+        _connectedClients = world.query_builder<const MafiaNet::ecs::ConnectedClient>("fw::Replication::ConnectedClients").cached().build();
+        _viewerFilters    = world.query_builder<const ViewerFilter>("fw::Replication::ViewerFilters").cached().build();
+        world.observer<const ViewerFilter>("fw::Replication::ViewerFilter").event(flecs::OnSet).each([this](flecs::entity entity, const ViewerFilter &current) {
             // Adding pairs moves the entity, and its filter with it.
             const ViewerFilter filter = current;
-            flecs::world world        = entity.world();
             entity.remove<MafiaNet::ecs::HiddenFrom>(flecs::Wildcard);
             if (filter.Open()) {
                 return;
             }
-            world.each([&](flecs::entity client, const MafiaNet::ecs::ConnectedClient &connected) {
+            _connectedClients.each([&](flecs::entity client, const MafiaNet::ecs::ConnectedClient &connected) {
                 if (!filter.Admits(connected.guid)) {
                     entity.add<MafiaNet::ecs::HiddenFrom>(client);
                 }
             });
         });
-        world.observer<const MafiaNet::ecs::ConnectedClient>("fw::Replication::ViewerFilterJoin").event(flecs::OnSet).each([](flecs::entity client, const MafiaNet::ecs::ConnectedClient &connected) {
+        world.observer<const MafiaNet::ecs::ConnectedClient>("fw::Replication::ViewerFilterJoin").event(flecs::OnSet).each([this](flecs::entity client, const MafiaNet::ecs::ConnectedClient &connected) {
             const MafiaNet::PeerGuid guid = connected.guid;
-            flecs::world world            = client.world();
-            world.each([&](flecs::entity entity, const ViewerFilter &filter) {
+            _viewerFilters.each([&](flecs::entity entity, const ViewerFilter &filter) {
                 const bool hide = !filter.Admits(guid);
                 if (hide != entity.has<MafiaNet::ecs::HiddenFrom>(client)) {
                     if (hide) {

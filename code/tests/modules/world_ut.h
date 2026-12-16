@@ -432,9 +432,42 @@ MODULE(world, {
             EQUALS(world.IdsOf<WorldTest::Walker>().size(), size_t {2});
             EQUALS(world.HeldByThisThread(), true);
         }
+        EQUALS(world.Count<WorldTest::Walker>(), size_t {2});
+        EQUALS(world.Count<Framework::Networking::Replication::AnyEntity>(), size_t {3});
         world.Destroy(walkerA);
         EQUALS(world.Is<WorldTest::Walker>(walkerA), false);
         EQUALS(world.IdsOf<WorldTest::Walker>().size(), size_t {1});
+        EQUALS(world.Count<WorldTest::Walker>(), size_t {1});
+        EQUALS(world.WithFlecs([&](flecs::world &) {
+            return world.TypeEntity(Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>()).name() == flecs::string_view("Test::World::Walker");
+        }), true);
+    });
+
+    IT("lets several readers list and count a type at the same time", {
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
+        for (int i = 0; i < 16; ++i) {
+            fixture.Make<WorldTest::Walker>();
+            fixture.Make<WorldTest::Prop>();
+        }
+
+        std::atomic<int> wrong {0};
+        const auto read = [&world, &wrong] {
+            for (int i = 0; i < 500; ++i) {
+                size_t visited = 0;
+                world.ForEachRead<WorldTest::Walker>([&visited](const Framework::Networking::Replication::ConstRef<WorldTest::Walker> &) {
+                    ++visited;
+                });
+                if (visited != 16 || world.IdsOf<WorldTest::Prop>().size() != 16 || world.Count<Framework::Networking::Replication::AnyEntity>() != 32) {
+                    ++wrong;
+                }
+            }
+        };
+        std::thread first(read);
+        std::thread second(read);
+        first.join();
+        second.join();
+        EQUALS(wrong.load(), 0);
     });
 
     IT("builds a registered state in place", {

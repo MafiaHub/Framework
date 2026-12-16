@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <tuple>
 #include <type_traits>
@@ -30,6 +31,11 @@ namespace Framework::Networking::Replication {
 
     // Asks the world for an entity whatever its registered type.
     struct AnyEntity {};
+
+    // Local relationship (OfType, type) from a replicated entity to the entity standing for its
+    // registered type (a child of fw::EntityTypes named after the type), so "every T" is a query.
+    // Exclusive, not replicated: each peer adds it from EntityType.
+    struct OfType {};
 
     // Entity types are asked for by id (they have a kTypeName, or are AnyEntity); any other type is
     // registered state, of which there is one per type, asked for without an id.
@@ -308,6 +314,12 @@ namespace Framework::Networking::Replication {
             Detail::WorldHold hold(this, false);
             return IdsOfType(TypeIdFor<T>());
         }
+        // How many T there are (every entity, for AnyEntity).
+        template <EntityKind T>
+        size_t Count() {
+            Detail::WorldHold hold(this, false);
+            return CountOfType(TypeIdFor<T>());
+        }
 
         // --- Registered state: one object per type, kept for the world's life ---
         template <typename T>
@@ -354,6 +366,16 @@ namespace Framework::Networking::Replication {
         // The local flecs entity a replicated id names (on a client, the copy of that server entity),
         // or an empty entity. For a caller that holds the world.
         flecs::entity Find(EntityId id) const;
+
+        // The entity standing for a registered type (the target of OfType), or an empty entity when
+        // no entity of it has been seen. For a caller that holds the world.
+        flecs::entity TypeEntity(uint32_t typeId) const;
+        // Visits the live (not despawning) replicated entities, of one registered type or of all (0),
+        // in no particular order, with cached queries. For a caller that holds the world; fn must not
+        // add or remove components (snapshot the ids first for that).
+        void EachEntity(uint32_t typeId, const fu2::function<void(flecs::entity) const> &fn) const;
+        // Visits every live avatar. Same rules as EachEntity.
+        void EachAvatar(const fu2::function<void(flecs::entity, const Avatar &) const> &fn) const;
 
         // --- Threads ---
         // Whether the calling thread holds this world.
@@ -439,6 +461,9 @@ namespace Framework::Networking::Replication {
 
         // Ascending; every replicated entity for 0.
         std::vector<EntityId> IdsOfType(uint32_t typeId) const;
+        size_t CountOfType(uint32_t typeId) const;
+        // The type entity, made on first use. Needs the world held for writing.
+        flecs::entity EnsureTypeEntity(uint32_t typeId);
 
         template <typename T>
         static const void *StateKey() {
@@ -458,8 +483,17 @@ namespace Framework::Networking::Replication {
         bool _isServer;
         std::shared_mutex _mutex;
         std::unordered_map<const void *, std::unique_ptr<void, void (*)(void *)>> _states;
-        // Client: the local copy of each server entity, kept by observers on ServerId.
+        // Client: the local copy of each server entity, kept by observers on ServerId. flecs has no
+        // index by component value, and MafiaNet's FindRemote keys by NetworkId, not ServerId.
         std::unordered_map<EntityId, flecs::entity_t> _remote;
+        flecs::entity _typesRoot;
+        // Live replicated entities: all of them, those of one type ($type), and avatars.
+        flecs::query<const ServerId> _entities;
+        flecs::query<const ServerId> _entitiesOfType;
+        flecs::query<const Avatar> _avatars;
+        // flecs iterators allocate from the world's stack allocator, which is not thread safe, and
+        // readers hold the world only shared: one query iterates at a time.
+        mutable std::mutex _queryMutex;
         fu2::function<void(EntityId) const> _onEntityCreated;
         fu2::function<void(EntityId) const> _onEntityDestroyed;
     };

@@ -62,6 +62,12 @@ namespace Framework::Networking::Replication {
     } // namespace Detail
 
     World::World(flecs::world &world, bool isServer): _flecs(world), _isServer(isServer) {
+        _flecs.component<OfType>().add(flecs::Exclusive);
+        _typesRoot = _flecs.entity("fw::EntityTypes");
+        _entities  = _flecs.query_builder<const ServerId>("fw::World::Entities").with<OfType>(flecs::Wildcard).without<MafiaNet::ecs::Despawning>().cached().build();
+        _entitiesOfType = _flecs.query_builder<const ServerId>("fw::World::EntitiesOfType").with<OfType>("$type").without<MafiaNet::ecs::Despawning>().cached().build();
+        _avatars        = _flecs.query_builder<const Avatar>("fw::World::Avatars").with<ServerId>().without<MafiaNet::ecs::Despawning>().cached().build();
+
         if (_isServer) {
             _flecs.observer<const ServerId>("fw::World::Destroyed").event(flecs::OnRemove).each([this](flecs::entity, const ServerId &id) {
                 if (_onEntityDestroyed) {
@@ -72,6 +78,12 @@ namespace Framework::Networking::Replication {
         else {
             _flecs.observer<const ServerId>("fw::World::RemoteSpawned").event(flecs::OnSet).each([this](flecs::entity entity, const ServerId &id) {
                 _remote[id.value] = entity.id();
+            });
+            // The type arrives with the spawn; the relationship that makes it queryable is local.
+            _flecs.observer<const EntityType>("fw::World::RemoteTyped").event(flecs::OnSet).each([this](flecs::entity entity, const EntityType &type) {
+                if (const flecs::entity typeEntity = EnsureTypeEntity(type.id)) {
+                    entity.add<OfType>(typeEntity);
+                }
             });
             _flecs.observer<const ServerId>("fw::World::RemoteDespawned").event(flecs::OnRemove).each([this](flecs::entity entity, const ServerId &id) {
                 const auto it = _remote.find(id.value);
@@ -202,6 +214,7 @@ namespace Framework::Networking::Replication {
         entity.set<Ownership>({});
         entity.set<Streaming>({});
         entity.add<StateBag>();
+        entity.add<OfType>(EnsureTypeEntity(typeId));
         if (type->init) {
             type->init(entity);
         }
@@ -241,14 +254,75 @@ namespace Framework::Networking::Replication {
         return type != nullptr ? type->id : 0;
     }
 
+    flecs::entity World::TypeEntity(uint32_t typeId) const {
+        const EntityRegistry::Type *type = EntityRegistry::Get().Find(typeId);
+        if (type == nullptr) {
+            return flecs::entity();
+        }
+        const flecs::entity_t found = ecs_lookup_child(_flecs.c_ptr(), _typesRoot.id(), type->name.c_str());
+        return found != 0 ? flecs::entity(_flecs, found) : flecs::entity();
+    }
+
+    flecs::entity World::EnsureTypeEntity(uint32_t typeId) {
+        if (const flecs::entity found = TypeEntity(typeId)) {
+            return found;
+        }
+        const EntityRegistry::Type *type = EntityRegistry::Get().Find(typeId);
+        if (type == nullptr) {
+            return flecs::entity();
+        }
+        flecs::entity typeEntity = _flecs.entity().child_of(_typesRoot);
+        ecs_set_name(_flecs.c_ptr(), typeEntity.id(), type->name.c_str());
+        return typeEntity;
+    }
+
+    void World::EachEntity(uint32_t typeId, const fu2::function<void(flecs::entity) const> &fn) const {
+        std::vector<flecs::entity> entities;
+        {
+            std::lock_guard lock(_queryMutex);
+            const auto collect = [&entities](flecs::entity entity, const ServerId &) {
+                entities.push_back(entity);
+            };
+            if (typeId == 0) {
+                _entities.each(collect);
+            }
+            else if (const flecs::entity typeEntity = TypeEntity(typeId)) {
+                _entitiesOfType.set_var("type", typeEntity).each(collect);
+            }
+        }
+        for (const flecs::entity entity : entities) {
+            fn(entity);
+        }
+    }
+
+    void World::EachAvatar(const fu2::function<void(flecs::entity, const Avatar &) const> &fn) const {
+        std::vector<std::pair<flecs::entity, Avatar>> avatars;
+        {
+            std::lock_guard lock(_queryMutex);
+            _avatars.each([&avatars](flecs::entity entity, const Avatar &avatar) {
+                avatars.emplace_back(entity, avatar);
+            });
+        }
+        for (const auto &[entity, avatar] : avatars) {
+            fn(entity, avatar);
+        }
+    }
+
     std::vector<EntityId> World::IdsOfType(uint32_t typeId) const {
         std::vector<EntityId> ids;
-        _flecs.each([&](flecs::entity entity, const ServerId &id, const EntityType &type) {
-            if ((typeId == 0 || type.id == typeId) && !entity.has<MafiaNet::ecs::Despawning>()) {
-                ids.push_back(id.value);
-            }
+        EachEntity(typeId, [&ids](flecs::entity entity) {
+            ids.push_back(entity.get<ServerId>().value);
         });
         std::sort(ids.begin(), ids.end());
         return ids;
+    }
+
+    size_t World::CountOfType(uint32_t typeId) const {
+        std::lock_guard lock(_queryMutex);
+        if (typeId == 0) {
+            return static_cast<size_t>(_entities.count());
+        }
+        const flecs::entity typeEntity = TypeEntity(typeId);
+        return typeEntity ? static_cast<size_t>(_entitiesOfType.set_var("type", typeEntity).count()) : 0;
     }
 } // namespace Framework::Networking::Replication

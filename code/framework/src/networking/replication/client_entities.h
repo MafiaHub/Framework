@@ -46,29 +46,21 @@ namespace Framework::Networking::Replication {
         }
 
         void ForEachEntity(const fu2::function<void(flecs::entity) const> &fn) const {
-            Flecs().each([&fn](flecs::entity entity, const ServerId &) {
-                if (!entity.has<MafiaNet::ecs::Despawning>()) {
-                    fn(entity);
-                }
-            });
+            _manager.GetWorld().EachEntity(0, fn);
         }
         template <EntityKind T>
         void ForEach(const fu2::function<void(flecs::entity) const> &fn) const {
-            ForEachEntity([&fn](flecs::entity entity) {
-                if constexpr (std::is_same_v<T, AnyEntity>) {
-                    fn(entity);
-                }
-                else if (IsEntityOfType<T>(entity)) {
-                    fn(entity);
-                }
-            });
+            if constexpr (std::is_same_v<T, AnyEntity>) {
+                ForEachEntity(fn);
+            }
+            else {
+                _manager.GetWorld().EachEntity(EntityTypeId<T>(), fn);
+            }
         }
         // Every player's avatar with the guid of the player it stands for.
         void ForEachAvatar(const fu2::function<void(MafiaNet::PeerGuid, flecs::entity) const> &fn) const {
-            Flecs().each([&fn](flecs::entity entity, const Avatar &avatar) {
-                if (!entity.has<MafiaNet::ecs::Despawning>()) {
-                    fn(avatar.player, entity);
-                }
+            _manager.GetWorld().EachAvatar([&fn](flecs::entity entity, const Avatar &avatar) {
+                fn(avatar.player, entity);
             });
         }
 

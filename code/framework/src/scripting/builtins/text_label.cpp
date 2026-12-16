@@ -1410,11 +1410,7 @@ namespace Framework::Scripting::Builtins {
         }
 
         Networking::Replication::World &world = replication->GetWorld();
-        int count                             = 0;
-        world.ForEach<LabelEntity>([&count](Networking::Replication::Ref<LabelEntity> &) {
-            ++count;
-        });
-        if (count >= kMaxLabels) {
+        if (world.Count<LabelEntity>() >= static_cast<size_t>(kMaxLabels)) {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "TextLabel.create: label limit reached")));
             return;
         }

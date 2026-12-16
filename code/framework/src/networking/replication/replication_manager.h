@@ -189,6 +189,9 @@ namespace Framework::Networking::Replication {
         std::unique_ptr<flecs::world> _flecs;
         std::unique_ptr<World> _world;
         std::vector<std::function<void(flecs::world &)>> _protocols;
+        // Server: walked by the viewer-filter observers.
+        flecs::query<const MafiaNet::ecs::ConnectedClient> _connectedClients;
+        flecs::query<const ViewerFilter> _viewerFilters;
 
         MafiaNet::ecs::ServerConfig _serverConfig;
         MafiaNet::ecs::ClientConfig _clientConfig;

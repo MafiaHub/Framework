@@ -376,8 +376,10 @@ net->RegisterRPC<VehicleHorn>([](const VehicleHorn &msg, Sender sender, World &w
   `world.ForEachRead<T>(fn)` is the same walk with a `ConstRef<T> &`, with
   the world held for reading. In both, `fn` returns nothing, or a
   `Replication::Walk`: `Walk::Stop` ends the walk there.
-- `world.Exists(id)`, `world.Is<T>(id)`, `world.TypeIdOf(id)` and
-  `world.IdsOf<T>()` answer about ids. The answer may be old by the time it
+- `world.Exists(id)`, `world.Is<T>(id)`, `world.TypeIdOf(id)`,
+  `world.IdsOf<T>()` and `world.Count<T>()` answer about ids. Each entity
+  carries the local pair `(OfType, type)`, so these, the walks and
+  `ClientEntities::ForEach<T>` are cached flecs queries on the type. The answer may be old by the time it
   is read once the thread has let go of the world.
 - `world.Create<T>()` creates an entity, runs its type's `Init`, and returns
   it held: no other thread reaches it, and the pass does not send it, before
