@@ -372,17 +372,6 @@ namespace Framework::Integrations::Server {
             engine->BindOffThreadRuntime("tick");
         }
 
-        // Every entity type and protocol the mod registered (PostInit, PostScriptInit) is in: freeze the
-        // protocol and start replicating over the started peer.
-        if (replication) {
-            // The replication workers rebuild interest in the pass (replication-threads); read when
-            // the server starts.
-            replication->ConfigureServer([this](MafiaNet::ecs::ServerConfig &config) {
-                config.executor = _tickWorkers.get();
-            });
-            replication->Start();
-        }
-
         // Last: a handler may raise an event, which needs the runtimes made just above, and every
         // handler the mod registered in PostInit and PostScriptInit is in place.
         _packetThread.Start(*_networkingEngine->GetNetworkServer(), [this] {
@@ -450,6 +439,19 @@ namespace Framework::Integrations::Server {
         });
 
         PostScriptInit();
+
+        // Every entity type and protocol the mod registered (PostInit, PostScriptInit) is in: freeze the
+        // protocol and start replicating over the started peer. Before any resource runs, so that every
+        // entity has its id (a network id, known once replication runs) from its creation.
+        if (replication) {
+            replication->ConfigureServer([this](MafiaNet::ecs::ServerConfig &config) {
+                // The replication workers rebuild interest in the pass (replication-threads).
+                config.executor = _tickWorkers.get();
+                // Nothing replicates to a connection until its player joined (ClientJoin admits it).
+                config.requireAdmission = true;
+            });
+            replication->Start();
+        }
 
         // Discover resources
         _scriptingModule->GetResourceManager()->DiscoverResources();
@@ -816,6 +818,7 @@ namespace Framework::Integrations::Server {
             // still have been registered in the router by a position push.
             _voiceServer.OnPlayerDisconnect(guid.g);
             _assetFileServer.Revoke(guid.g);
+            net->GetReplicationManager()->SetAdmitted(MafiaNet::ToPeerGuid(guid), false);
             _clientEventLimits.erase(guid.g);
 
             // Player notification and avatar teardown run in the replication pass that sees the
@@ -848,8 +851,9 @@ namespace Framework::Integrations::Server {
             const auto guid = sender.Connection();
             const auto peerGuid = MafiaNet::ToPeerGuid(guid);
 
-            // Replication runs for every connection whose protocol hash matched, so whether it has a
-            // connection says nothing about a join; a place on the player roster or an avatar does.
+            // Replication runs for every connection whose protocol hash matched (admitted only once it
+            // joins), so whether it has a connection says nothing about a join; a place on the player
+            // roster or an avatar does.
             if (sender.Avatar() != 0 || net->IsPlayer(guid)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring duplicate join from {}", guid.g);
                 return;
@@ -897,8 +901,11 @@ namespace Framework::Integrations::Server {
                 OnPlayerConnect(data, world);
             });
 
-            // The connection has replicated since its protocol hash matched; the avatar the override
-            // registered as its viewer (ReplicationManager::SetViewer) centres its interest from here.
+            // Replication to the connection starts now, its interest centred on the avatar the override
+            // registered as its viewer (ReplicationManager::SetViewer).
+            if (!net->GetReplicationManager()->SetAdmitted(peerGuid, true)) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Joined guid {} has no replication connection to admit", guid.g);
+            }
 
             {
                 const std::lock_guard guard(_connectionsMutex);
