@@ -292,10 +292,10 @@ turn it off and no handler chooses its thread.
 
 | Arrives | Runs on | Notes |
 | --- | --- | --- |
-| RPC, typed and raw | Packet | The handler is given the `Sender` and the `World` |
+| RPC, typed and raw | Packet | The handler is given the `Framework::Networking::Sender` and the `Framework::Networking::Replication::World` |
 | Inbound entity state (owner-written components) | Tick | Applied by MafiaNet's receive phase in the replication pass; flecs observers on those components run there |
-| Connect, join, ready, disconnect | Packet | `OnPlayerConnect`, `OnPlayerReady`, `OnPlayerDisconnect` are called there with the `World` |
-| Chat | Packet | `OnChatMessage`, `OnChatCommand`, with the `World` |
+| Connect, join, ready, disconnect | Packet | `OnPlayerConnect`, `OnPlayerReady`, `OnPlayerDisconnect` are called there with the `Framework::Networking::Replication::World` |
+| Chat | Packet | `OnChatMessage`, `OnChatCommand`, with the `Framework::Networking::Replication::World` |
 | Client script event (`Events.emitServer`) | Packet, then script | Decoded on the packet thread; `OnClientEvent` and the handlers run on the script thread |
 | Connection request | Packet, then script | `playerConnecting` handlers run on the script thread |
 | Voice frames | MafiaNet's thread | As before; `VoiceServer`'s public functions are safe from any thread |
@@ -326,7 +326,7 @@ on the packet thread without a lock, so registering later logs a critical
 line and aborts. The client's handler form, which is given the packet, does
 not exist on a server: it is `NetworkClient`'s.
 
-Sends (`SendRPC`, `BroadcastRPC`, `Sender::Reply`) are
+Sends (`SendRPC`, `BroadcastRPC`, `Framework::Networking::Sender::Reply`) are
 callable from any thread, with or without a handle held.
 
 At shutdown the packet thread is stopped first. The handler in progress
@@ -339,10 +339,8 @@ finishes; RPCs still queued behind it are dropped unhandled.
 `On*` overrides are passed it.
 
 ```cpp
-using Framework::Networking::Sender;
-using Framework::Networking::Replication::World;
 
-net->RegisterRPC<VehicleHorn>([](const VehicleHorn &msg, Sender sender, World &world) {
+net->RegisterRPC<VehicleHorn>([](const VehicleHorn &msg, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
     auto [player, vehicle] = world.Write<Human, Vehicle>(sender.Avatar(), msg.vehicleId);
     if (!player || !vehicle) {
         return;
@@ -441,7 +439,7 @@ the scripts touch does not have to be registered: the handoff between those
 two still protects it. State that lives naturally on the world, rather than
 beside it, can also be a flecs singleton reached through `WithFlecs`.
 
-### `Sender`
+### `Framework::Networking::Sender`
 
 An RPC handler is given the connection its packet came from
 (`networking/sender.h`):
@@ -458,7 +456,7 @@ An RPC handler is given the connection its packet came from
   client as written. Packets the connection had already sent are still
   queued; their handlers may run after `Drop` returns.
 
-A `Sender` is valid for the length of the handler. What is kept beyond it
+A `Framework::Networking::Sender` is valid for the length of the handler. What is kept beyond it
 is the guid.
 
 ### The rules
@@ -535,9 +533,9 @@ inside a handle's scope elsewhere.
 **Systems and observers run with the world held.** A flecs system or
 observer the game registers runs inside the tick's pass, or inside the
 handle whose write triggered it, with the world already held. It works on
-the world it is given and does not ask `World` for handles. What must wait
+the world it is given and does not ask `Framework::Networking::Replication::World` for handles. What must wait
 until nothing is held (an emit that waits, a task run on the script thread)
-it hands to `World::WhenNoneHeld`, which runs it on the same thread once
+it hands to `Framework::Networking::Replication::World::WhenNoneHeld`, which runs it on the same thread once
 that thread lets go of its last handle. Capture ids, not entities: the
 entity may be gone when the task runs.
 
@@ -547,7 +545,7 @@ entity's id. An owner-changed callback (`SetOnOwnerChanged`) is called with
 the id when `SetOwner` or a delegation election changes the owner. Both may
 run with the world held by the thread that made the change: they ask the
 world for nothing that would wait, and hand anything else to
-`World::WhenNoneHeld`. A script's listener (`entity.state.onChange`, the
+`Framework::Networking::Replication::World::WhenNoneHeld`. A script's listener (`entity.state.onChange`, the
 `entityStateChange` event) is not one of these: it always runs on the script
 thread, later, whoever wrote the bag.
 

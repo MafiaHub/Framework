@@ -251,11 +251,10 @@ server/src/features/player/
   player_service.{h,cpp}
 ```
 
-**The wire contract, defined once and compiled into both sides.** The Framework is ECS first: a replicated entity is a flecs entity in the world the `ReplicationManager` owns, and what it replicates is its components. Every entity already carries the Framework's own (`EntityType`, `Transform`, `Ownership`, `StateBag`, see `replication/components.h`); a type adds its own components, each with MafiaNet's replication traits (`ecs::Replicate`, an `ecs::Codec`, optionally `ecs::Interpolate`):
+**The wire contract, defined once and compiled into both sides.** The Framework is ECS first: a replicated entity is a flecs entity in the world the `ReplicationManager` owns, and what it replicates is its components. Every entity already carries the Framework's own (`EntityType`, `Transform`, `Ownership`, `StateBag`, see `replication/components.h`); a type adds its own components, each with MafiaNet's replication traits (`MafiaNet::ecs::Replicate`, an `MafiaNet::ecs::Codec`, optionally `MafiaNet::ecs::Interpolate`):
 
 ```cpp
 namespace NewMP::Shared::Features {
-    namespace ecs = MafiaNet::ecs;
 
     // A component: plain data. Its wire name is its C++ name, so keep it in a named namespace.
     struct PlayerInfo {
@@ -269,10 +268,10 @@ namespace NewMP::Shared::Features {
         // Both peers: the type's components and their traits.
         static void RegisterComponents(flecs::world &world) {
             world.component<PlayerInfo>()
-                .set(ecs::Replicate {ecs::Audience::All, ecs::Writer::Server})
-                .set(ecs::Codec::Of<PlayerInfo>(
-                    [](const PlayerInfo &v, MafiaNet::BitStream &out, const ecs::WriteContext &) { /* write */ },
-                    [](PlayerInfo &v, MafiaNet::BitStream &in, ecs::ReadContext &) { /* read */ return true; }));
+                .set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Server})
+                .set(MafiaNet::ecs::Codec::Of<PlayerInfo>(
+                    [](const PlayerInfo &v, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) { /* write */ },
+                    [](PlayerInfo &v, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) { /* read */ return true; }));
         }
 
         // Server: what a new entity of this type starts with.
@@ -286,7 +285,7 @@ namespace NewMP::Shared::Features {
 
 Splitting state into components is the single most important decision in the file. MafiaNet sends a component only when flecs sees it change, so what changes every frame (the pose, in `Transform`, sent unreliably and interpolated on the other clients) and what rarely changes (a name, a seat) belong in different components. A rarely-changing string packed next to the position costs bandwidth on every idle player, every tick, forever.
 
-**Who writes a component.** The trait says it: `ecs::Writer::Server` is written by the server only, `ecs::Writer::Owner` by the client that owns the entity (the server for an unowned one). The owner's writes of an owner component go upstream and the server takes them as the truth. That is right for what the owner measures and wrong for what the server decides: who sits in a seat, whether a delegated animal is alive, a name a script set. Put those in server components. To push the server's values of owner components back to the owner (a teleport, a correction), call `ReplicationManager::ForceState(id)`.
+**Who writes a component.** The trait says it: `MafiaNet::ecs::Writer::Server` is written by the server only, `MafiaNet::ecs::Writer::Owner` by the client that owns the entity (the server for an unowned one). The owner's writes of an owner component go upstream and the server takes them as the truth. That is right for what the owner measures and wrong for what the server decides: who sits in a seat, whether a delegated animal is alive, a name a script set. Put those in server components. To push the server's values of owner components back to the owner (a teleport, a correction), call `ReplicationManager::ForceState(id)`.
 
 **Registration.** Type ids are CRC32 of `kTypeName`, so order does not matter - but both sides must register the *same set*, which is why the list lives in shared code:
 
@@ -306,7 +305,7 @@ void RegisterEntities() {
 void PlayerService::Update() {
     const Framework::Networking::Replication::ClientEntities entities(*replication);
     entities.ForEach<Shared::Features::PlayerEntity>([this](flecs::entity entity) {
-        // Remote players: draw Interpolated<Transform>. The local one (ecs::Controlled): write Transform.
+        // Remote players: draw Interpolated<Transform>. The local one (MafiaNet::ecs::Controlled): write Transform.
     });
 }
 ```
@@ -316,9 +315,8 @@ The owner captures its native state upstream; remotes apply what arrives. Write 
 **The server half** creates a player entity per connection and makes it that connection's avatar:
 
 ```cpp
-using Framework::Networking::Replication::World;
 
-void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, World &world) {
+void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, Framework::Networking::Replication::World &world) {
     auto player = world.Create<Shared::Features::PlayerEntity>();   // held: nobody else sees it until this scope ends
     if (!player) {
         return;
@@ -328,12 +326,12 @@ void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnec
     replication->SetOwner(player.Entity(), data.guid);
     replication->SetViewer(data.guid, player.Id());
 }
-void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, World &world) {
+void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &world) {
     // The avatar still resolves here; the framework destroys it after this returns.
 }
 ```
 
-Both run on the packet thread, not in the tick. On the server an entity is only ever reached through a handle of the `World`, which holds its lock; anything else these overrides touch is state registered with `World::RegisterState` or guards itself. `docs/server_threading.md` has the rules.
+Both run on the packet thread, not in the tick. On the server an entity is only ever reached through a handle of the `Framework::Networking::Replication::World`, which holds its lock; anything else these overrides touch is state registered with `Framework::Networking::Replication::World::RegisterState` or guards itself. `docs/server_threading.md` has the rules.
 
 The avatar is also the viewer: its `Transform` and `Streaming` range decide what that connection is told about. Without an avatar, interest has nothing to centre that connection on.
 
