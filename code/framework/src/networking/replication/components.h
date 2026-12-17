@@ -30,13 +30,15 @@ namespace Framework::Networking::Replication {
     //
     // The wire name of a component is its C++ name: keep them in this named namespace.
 
-    // The id of a replicated entity: the server's flecs entity id, sent once with the spawn so both
-    // peers name an entity by the same number (RPC payloads, state changes, attachments). 0 is none.
+    // The id of a replicated entity: its MafiaNet network id (ecs::GetNetworkId), which both peers
+    // name an entity by (RPC payloads, state changes, attachments). 0 is none. The server knows it
+    // while replication runs, from the moment the entity is ecs::Replicated (World::Create); a client
+    // for the entities it was sent. A freed id is reused once MafiaNet's quarantine is over, so a
+    // stale id may come to name another entity: hold ids only as long as their entity lives.
     using EntityId = uint64_t;
 
-    struct ServerId {
-        EntityId value = 0;
-    };
+    // The id of a replicated entity on this peer, 0 when it has none (see EntityId).
+    EntityId IdOf(flecs::entity entity);
 
     // The registered type of the entity (EntityRegistry, CRC32 of the type's kTypeName). Sent once.
     struct EntityType {
@@ -78,12 +80,12 @@ namespace Framework::Networking::Replication {
         EntityId dependency = 0;
     };
 
-    // Server only: which connections may be sent the entity (range and visibility still apply). Every
-    // connected client it does not admit gets (ecs::HiddenFrom, client) each pass, those that join
-    // later included. Set it with ReplicationManager::SetViewerFilter, which lifts every HiddenFrom pair
-    // of the entity when the filter changes; an open filter admits everyone. An entity type that
-    // edits it while holding pointers to its other components adds it in Init, so that setting it
-    // never moves the entity to another table.
+    // Server only: which connections may be sent the entity (range and visibility still apply). The
+    // game's rule: each pass turns it, with Streaming::visible, into MafiaNet's ecs::ViewerFilter, which
+    // replication evaluates for every client, those that join later included. Set it with
+    // ReplicationManager::SetViewerFilter; an open filter admits everyone. An entity type that edits it
+    // while holding pointers to its other components adds it in Init, so that setting it never moves
+    // the entity to another table.
     struct ViewerFilter {
         // Set: just these, and empty means nobody.
         std::optional<std::vector<MafiaNet::PeerGuid>> only;

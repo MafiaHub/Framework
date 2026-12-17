@@ -98,10 +98,9 @@ namespace Framework::Networking::Replication {
         explicit operator bool() const {
             return _entity.id() != 0;
         }
-        // The entity's replicated id (ServerId), 0 for an empty handle.
+        // The entity's replicated id (its network id, see EntityId), 0 for an empty handle.
         EntityId Id() const {
-            const ServerId *id = _entity ? _entity.try_get<ServerId>() : nullptr;
-            return id != nullptr ? id->value : 0;
+            return IdOf(_entity);
         }
         uint32_t TypeId() const {
             const EntityType *type = _entity ? _entity.try_get<EntityType>() : nullptr;
@@ -483,13 +482,10 @@ namespace Framework::Networking::Replication {
         bool _isServer;
         std::shared_mutex _mutex;
         std::unordered_map<const void *, std::unique_ptr<void, void (*)(void *)>> _states;
-        // Client: the local copy of each server entity, kept by observers on ServerId. flecs has no
-        // index by component value, and MafiaNet's FindRemote keys by NetworkId, not ServerId.
-        std::unordered_map<EntityId, flecs::entity_t> _remote;
         flecs::entity _typesRoot;
         // Live replicated entities: all of them, those of one type ($type), and avatars.
-        flecs::query<const ServerId> _entities;
-        flecs::query<const ServerId> _entitiesOfType;
+        flecs::query<const EntityType> _entities;
+        flecs::query<const EntityType> _entitiesOfType;
         flecs::query<const Avatar> _avatars;
         // flecs iterators allocate from the world's stack allocator, which is not thread safe, and
         // readers hold the world only shared: one query iterates at a time.

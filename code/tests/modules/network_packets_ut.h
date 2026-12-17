@@ -93,6 +93,8 @@ namespace NetworkPacketsTest {
 
         Loopback(): rig(), server((rig.StartServer(false), *rig.server)), client(*rig.client) {
             Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
+            // An entity has its id (a network id) while replication runs.
+            server.GetReplicationManager()->Start();
         }
 
         bool Connect() {

@@ -687,8 +687,7 @@ namespace Framework::Scripting::Builtins {
             if (label.attachNetworkId == 0) {
                 label.ownVirtualWorld = VirtualWorldOf(self);
             }
-            const auto *targetId  = target.try_get<Networking::Replication::ServerId>();
-            label.attachNetworkId = targetId != nullptr ? targetId->value : 0;
+            label.attachNetworkId = Networking::Replication::IdOf(target);
             label.attachOffset    = offset;
             label.attachBone      = bone;
             // From where the target is now, rather than from the next tick.

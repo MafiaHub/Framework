@@ -211,7 +211,7 @@ MODULE(replication, {
         }),
             true);
         const flecs::entity copy = net.OnClient(walkerId);
-        EQUALS(copy.try_get<Framework::Networking::Replication::ServerId>()->value, walkerId);
+        EQUALS(Framework::Networking::Replication::IdOf(copy), walkerId);
         EQUALS(Framework::Networking::Replication::IsEntityOfType<ReplicationTest::Walker>(copy), true);
         EQUALS(static_cast<bool>(Framework::Networking::Replication::ClientEntities(*net.Client()).Get<ReplicationTest::Walker>(walkerId)), true);
         EQUALS(copy.try_get<ReplicationTest::Health>()->value, 42u);
@@ -312,8 +312,8 @@ MODULE(replication, {
             return !net.OnClient(prop);
         }),
             true);
-        const bool hidden = world.WithFlecs([&](flecs::world &) {
-            return world.Find(prop).has<MafiaNet::ecs::HiddenFrom>(net.replication->FindClient(net.ClientGuid()));
+        const bool hidden = world.WithFlecs([&](flecs::world &flecsWorld) {
+            return world.Find(prop).has<MafiaNet::ecs::ViewerFilter>() && !MafiaNet::ecs::IsVisibleTo(flecsWorld, world.Find(prop).id(), net.replication->FindClient(net.ClientGuid()).id());
         });
         EQUALS(hidden, true);
 

@@ -210,9 +210,9 @@ MODULE(voice_positions, {
         // The client's copies as replication spawns them: the avatar carries Avatar, the NPC she
         // owns only Ownership.
         const flecs::entity avatar = world.entity();
-        avatar.set<Framework::Networking::Replication::ServerId>({9001}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Avatar>({alice}).set<Framework::Networking::Replication::Transform>({aliceAt});
+        avatar.set<Framework::Networking::Replication::EntityType>({1}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Avatar>({alice}).set<Framework::Networking::Replication::Transform>({aliceAt});
         const flecs::entity npc = world.entity();
-        npc.set<Framework::Networking::Replication::ServerId>({9002}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Transform>({farAway});
+        npc.set<Framework::Networking::Replication::EntityType>({1}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Transform>({farAway});
 
         const auto clientAvatars = [&] {
             std::vector<Reported> out;
@@ -227,7 +227,7 @@ MODULE(voice_positions, {
 
         // A respawn: the server moved Avatar to another body, and the old one lost it.
         const flecs::entity replacement = world.entity();
-        replacement.set<Framework::Networking::Replication::ServerId>({9003}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Avatar>({alice}).set<Framework::Networking::Replication::Transform>({bobAt});
+        replacement.set<Framework::Networking::Replication::EntityType>({1}).set<Framework::Networking::Replication::Ownership>({alice}).set<Framework::Networking::Replication::Avatar>({alice}).set<Framework::Networking::Replication::Transform>({bobAt});
         avatar.remove<Framework::Networking::Replication::Avatar>();
         const std::vector<Reported> afterRespawn = clientAvatars();
         const bool atReplacement                 = afterRespawn.size() == 1 && afterRespawn[0].position == bobAt;

@@ -13,9 +13,11 @@
 #include <logging/logger.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <vector>
 
 namespace Framework::Networking::Replication {
@@ -64,31 +66,23 @@ namespace Framework::Networking::Replication {
     World::World(flecs::world &world, bool isServer): _flecs(world), _isServer(isServer) {
         _flecs.component<OfType>().add(flecs::Exclusive);
         _typesRoot = _flecs.entity("fw::EntityTypes");
-        _entities  = _flecs.query_builder<const ServerId>("fw::World::Entities").with<OfType>(flecs::Wildcard).without<MafiaNet::ecs::Despawning>().cached().build();
-        _entitiesOfType = _flecs.query_builder<const ServerId>("fw::World::EntitiesOfType").with<OfType>("$type").without<MafiaNet::ecs::Despawning>().cached().build();
-        _avatars        = _flecs.query_builder<const Avatar>("fw::World::Avatars").with<ServerId>().without<MafiaNet::ecs::Despawning>().cached().build();
+        _entities       = _flecs.query_builder<const EntityType>("fw::World::Entities").with<OfType>(flecs::Wildcard).without<MafiaNet::ecs::Despawning>().cached().build();
+        _entitiesOfType = _flecs.query_builder<const EntityType>("fw::World::EntitiesOfType").with<OfType>("$type").without<MafiaNet::ecs::Despawning>().cached().build();
+        _avatars        = _flecs.query_builder<const Avatar>("fw::World::Avatars").with<EntityType>().without<MafiaNet::ecs::Despawning>().cached().build();
 
         if (_isServer) {
-            _flecs.observer<const ServerId>("fw::World::Destroyed").event(flecs::OnRemove).each([this](flecs::entity, const ServerId &id) {
-                if (_onEntityDestroyed) {
-                    _onEntityDestroyed(id.value);
+            _flecs.observer<const EntityType>("fw::World::Destroyed").event(flecs::OnRemove).each([this](flecs::entity entity, const EntityType &) {
+                const EntityId id = IdOf(entity);
+                if (id != 0 && _onEntityDestroyed) {
+                    _onEntityDestroyed(id);
                 }
             });
         }
         else {
-            _flecs.observer<const ServerId>("fw::World::RemoteSpawned").event(flecs::OnSet).each([this](flecs::entity entity, const ServerId &id) {
-                _remote[id.value] = entity.id();
-            });
             // The type arrives with the spawn; the relationship that makes it queryable is local.
             _flecs.observer<const EntityType>("fw::World::RemoteTyped").event(flecs::OnSet).each([this](flecs::entity entity, const EntityType &type) {
                 if (const flecs::entity typeEntity = EnsureTypeEntity(type.id)) {
                     entity.add<OfType>(typeEntity);
-                }
-            });
-            _flecs.observer<const ServerId>("fw::World::RemoteDespawned").event(flecs::OnRemove).each([this](flecs::entity entity, const ServerId &id) {
-                const auto it = _remote.find(id.value);
-                if (it != _remote.end() && it->second == entity.id()) {
-                    _remote.erase(it);
                 }
             });
         }
@@ -183,22 +177,15 @@ namespace Framework::Networking::Replication {
     }
 
     flecs::entity World::Find(EntityId id) const {
-        if (id == 0) {
+        if (id == 0 || id > std::numeric_limits<uint32_t>::max()) {
             return flecs::entity();
         }
-        if (_isServer) {
-            if (!ecs_is_valid(_flecs.c_ptr(), id) || !ecs_is_alive(_flecs.c_ptr(), id)) {
-                return flecs::entity();
-            }
-            const flecs::entity entity(_flecs, id);
-            return entity.has<ServerId>() ? entity : flecs::entity();
-        }
-        const auto it = _remote.find(id);
-        if (it == _remote.end() || !ecs_is_alive(_flecs.c_ptr(), it->second)) {
+        const flecs::entity_t found = MafiaNet::ecs::FindByNetworkId(_flecs, MafiaNet::ecs::NetworkId {static_cast<uint32_t>(id)});
+        if (found == 0 || !ecs_is_alive(_flecs.c_ptr(), found)) {
             return flecs::entity();
         }
-        const flecs::entity entity(_flecs, it->second);
-        return entity.has<MafiaNet::ecs::Despawning>() ? flecs::entity() : entity;
+        const flecs::entity entity(_flecs, found);
+        return entity.has<EntityType>() && !entity.has<MafiaNet::ecs::Despawning>() ? entity : flecs::entity();
     }
 
     Ref<AnyEntity> World::Create(uint32_t typeId) {
@@ -208,7 +195,6 @@ namespace Framework::Networking::Replication {
         }
         Detail::WorldHold hold(this, true);
         flecs::entity entity = _flecs.entity();
-        entity.set<ServerId>({entity.id()});
         entity.set<EntityType>({typeId});
         entity.set<Transform>({});
         entity.set<Ownership>({});
@@ -219,10 +205,15 @@ namespace Framework::Networking::Replication {
             type->init(entity);
         }
         entity.add<MafiaNet::ecs::Replicated>();
+        // The id replication just reserved, on the entity at once rather than at the next pass, so
+        // that IdOf still finds it while the entity is destroyed.
+        if (const EntityId id = IdOf(entity)) {
+            entity.set<MafiaNet::ecs::NetworkId>({static_cast<uint32_t>(id)});
+        }
 
         if (_onEntityCreated) {
             try {
-                _onEntityCreated(entity.id());
+                _onEntityCreated(IdOf(entity));
             }
             catch (...) {
                 entity.destruct();
@@ -280,7 +271,7 @@ namespace Framework::Networking::Replication {
         std::vector<flecs::entity> entities;
         {
             std::lock_guard lock(_queryMutex);
-            const auto collect = [&entities](flecs::entity entity, const ServerId &) {
+            const auto collect = [&entities](flecs::entity entity, const EntityType &) {
                 entities.push_back(entity);
             };
             if (typeId == 0) {
@@ -311,7 +302,7 @@ namespace Framework::Networking::Replication {
     std::vector<EntityId> World::IdsOfType(uint32_t typeId) const {
         std::vector<EntityId> ids;
         EachEntity(typeId, [&ids](flecs::entity entity) {
-            ids.push_back(entity.get<ServerId>().value);
+            ids.push_back(IdOf(entity));
         });
         std::sort(ids.begin(), ids.end());
         return ids;

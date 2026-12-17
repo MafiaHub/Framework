@@ -65,7 +65,7 @@ namespace Framework::Networking::Replication {
     };
 
     struct StateChange {
-        // The entity whose bag changed (ServerId on both peers).
+        // The entity whose bag changed (its EntityId, the network id both peers share).
         EntityId entity = 0;
         std::string key;
         StateValue value;

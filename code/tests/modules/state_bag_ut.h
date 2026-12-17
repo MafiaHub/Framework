@@ -77,7 +77,8 @@ MODULE(state_bag, {
 
     IT("refuses a write on a world that is not a running server", {
         TestWorld::Server stopped(false);
-        const flecs::entity entity = stopped.Entity(stopped.Make());
+        // Not resolved by id: an entity has one only while replication runs.
+        const flecs::entity entity = stopped.world.Create(TestWorld::PlainType()).Entity();
         EQUALS(Framework::Networking::Replication::StateBag::Set(entity, "job", text("x")) == Framework::Networking::Replication::StateBag::WriteResult::NotServer, true);
         EQUALS(Framework::Networking::Replication::StateBag::Remove(entity, "job"), false);
         EQUALS(entity.try_get<Framework::Networking::Replication::StateBag>()->Empty(), true);
@@ -164,7 +165,7 @@ MODULE(state_bag, {
 
     IT("raises a change with the entity, the previous value and whether there was one", {
         const flecs::entity entity = make();
-        const Framework::Networking::Replication::EntityId id          = entity.try_get<Framework::Networking::Replication::ServerId>()->value;
+        const Framework::Networking::Replication::EntityId id          = Framework::Networking::Replication::IdOf(entity);
         std::vector<Framework::Networking::Replication::StateChange> seen;
         const Framework::Networking::Replication::StateChangeHandle handle = manager->AddStateChangeHandler({}, [&seen](const Framework::Networking::Replication::StateChange &change) {
             seen.push_back(change);
@@ -211,13 +212,13 @@ MODULE(state_bag, {
         });
         size_t byEntity = 0;
         Framework::Networking::Replication::StateChangeFilter entityFilter;
-        entityFilter.entity              = watched.try_get<Framework::Networking::Replication::ServerId>()->value;
+        entityFilter.entity              = Framework::Networking::Replication::IdOf(watched);
         const Framework::Networking::Replication::StateChangeHandle entityed = manager->AddStateChangeHandler(entityFilter, [&byEntity](const Framework::Networking::Replication::StateChange &) {
             ++byEntity;
         });
         size_t byBoth = 0;
         Framework::Networking::Replication::StateChangeFilter bothFilter;
-        bothFilter.entity             = watched.try_get<Framework::Networking::Replication::ServerId>()->value;
+        bothFilter.entity             = Framework::Networking::Replication::IdOf(watched);
         bothFilter.key                = "job";
         const Framework::Networking::Replication::StateChangeHandle both  = manager->AddStateChangeHandler(bothFilter, [&byBoth](const Framework::Networking::Replication::StateChange &) {
             ++byBoth;
@@ -295,7 +296,8 @@ MODULE(state_bag, {
         });
 
         const flecs::entity entity = client->Flecs().entity();
-        entity.set<Framework::Networking::Replication::ServerId>({777});
+        // What replication puts on a spawn names it here: the id falls back to the NetworkId component.
+        entity.set<MafiaNet::ecs::NetworkId>({777});
         entity.set<Framework::Networking::Replication::PublicState>({{{"job", text("blacksmith")}, {"mood", text("calm")}}});
         EQUALS(seen.size(), size_t(2));
         STREQUALS(entity.try_get<Framework::Networking::Replication::StateBag>()->Get("job")->text.c_str(), "blacksmith");

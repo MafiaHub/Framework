@@ -87,6 +87,20 @@ namespace Framework::Networking::Replication {
         }
     } // namespace
 
+    EntityId IdOf(flecs::entity entity) {
+        if (!entity) {
+            return 0;
+        }
+        flecs::world world = entity.world();
+        if (const uint32_t id = MafiaNet::ecs::GetNetworkId(world, entity.id()).value) {
+            return id;
+        }
+        // Server: replication forgets the id of a dying entity in its own OnRemove observer, which may
+        // run before the game's; the NetworkId component (World::Create sets it at once) outlives it.
+        const MafiaNet::ecs::NetworkId *id = entity.try_get<MafiaNet::ecs::NetworkId>();
+        return id != nullptr ? id->value : 0;
+    }
+
     Transform LerpTransform(const Transform &from, const Transform &to, float fraction) {
         Transform out;
         out.position = from.position + (to.position - from.position) * fraction;
@@ -184,14 +198,6 @@ namespace Framework::Networking::Replication {
         world.module<FrameworkProtocol>();
         world.import<MafiaNet::ecs::Replication>();
 
-        world.component<ServerId>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Server, true}).set(MafiaNet::ecs::Codec::Of<ServerId>(
-            [](const ServerId &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
-                MafiaNet::ecs::detail::WriteVarUInt(out, value.value);
-            },
-            [](ServerId &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
-                return MafiaNet::ecs::detail::ReadVarUInt(in, value.value);
-            },
-            "fw.server_id"));
         world.component<EntityType>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Server, true}).set(MafiaNet::ecs::Codec::Bytes<EntityType>());
         world.component<Transform>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Owner}).set(TransformCodec()).set(MafiaNet::ecs::Interpolate::With<Transform>(&LerpTransform));
         world.component<Ownership>().set(MafiaNet::ecs::Replicate {}).set(GuidCodec("fw.ownership", true));

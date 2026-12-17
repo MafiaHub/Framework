@@ -42,7 +42,7 @@ namespace Framework::Networking::Replication {
     // simulation (ecs::Delegated), interpolation on clients.
     //
     // What this class adds is the Framework's model on top: entity types (EntityRegistry), ids that
-    // both peers share (ServerId), a player's avatar (the entity interest is centred on), the
+    // both peers share (EntityId, MafiaNet's network id), a player's avatar (the entity interest is centred on), the
     // Streaming component mapped onto MafiaNet's interest components, state bags, and the World's
     // thread-safe handles on the server.
     //
@@ -71,6 +71,9 @@ namespace Framework::Networking::Replication {
         bool IsStarted() const {
             return _started;
         }
+        // Stops replicating and forgets the peer, which may then be destroyed (MafiaNet lets go of it
+        // when the role is removed). For the peer's own shutdown: nothing starts again afterwards.
+        void ReleasePeer();
 
         // One pass of the world, on the tick thread: ReceivePhase, the game's phases and SimulatePhase,
         // SendPhase. Holds the world for writing throughout.
@@ -100,6 +103,10 @@ namespace Framework::Networking::Replication {
         flecs::entity FindClient(MafiaNet::PeerGuid guid);
         // Whether replication to this peer runs (its protocol was accepted).
         bool HasConnection(MafiaNet::PeerGuid guid);
+        // Server, with ecs::ServerConfig::requireAdmission: nothing replicates to a connection until it
+        // is admitted (ecs::Admitted, the player joined), and withdrawing it despawns everything there.
+        // False if the connection has not reached the world.
+        bool SetAdmitted(MafiaNet::PeerGuid guid, bool admitted);
 
         // --- Authority (server) ---
         // Hands control of the entity to a client (its Writer::Owner components, Transform included,
@@ -130,8 +137,8 @@ namespace Framework::Networking::Replication {
         void SetVirtualWorld(EntityId id, MafiaNet::VirtualWorldId virtualWorld);
         // Always sent to this client, whatever interest says: (ecs::VisibleTo, client).
         void SetVisibleTo(EntityId id, MafiaNet::PeerGuid guid, bool visible);
-        // Who may be sent the entity (ViewerFilter, kept as (ecs::HiddenFrom, client) pairs, those that
-        // join later included); an open filter lifts it.
+        // Who may be sent the entity (ViewerFilter, applied as MafiaNet's ecs::ViewerFilter, which covers
+        // those that join later); an open filter lifts it.
         void SetViewerFilter(EntityId id, const ViewerFilter &filter);
         void SetViewerFilter(flecs::entity entity, const ViewerFilter &filter);
         // Streams the entity to this one connection alone; UNASSIGNED_PEER_GUID lifts it.
@@ -181,6 +188,7 @@ namespace Framework::Networking::Replication {
         uint16_t CategoryOf(uint32_t typeId);
         MafiaNet::PeerGuid GuidOfClient(flecs::entity_t client) const;
         void MirrorOwner(flecs::entity entity, MafiaNet::PeerGuid owner);
+        void SyncViewerFilter(flecs::entity entity, const Streaming &streaming);
 
         MafiaNet::RakPeerInterface *_peer = nullptr;
         bool _isServer                    = false;
@@ -191,9 +199,6 @@ namespace Framework::Networking::Replication {
         std::unique_ptr<flecs::world> _flecs;
         std::unique_ptr<World> _world;
         std::vector<std::function<void(flecs::world &)>> _protocols;
-        // Server: walked by the viewer-filter observers.
-        flecs::query<const MafiaNet::ecs::ConnectedClient> _connectedClients;
-        flecs::query<const ViewerFilter> _viewerFilters;
 
         MafiaNet::ecs::ServerConfig _serverConfig;
         MafiaNet::ecs::ClientConfig _clientConfig;
@@ -207,9 +212,6 @@ namespace Framework::Networking::Replication {
 
         mutable std::mutex _viewersMutex;
         std::unordered_map<MafiaNet::PeerGuid, EntityId> _viewers;
-        // Owners named before replication has seen their connection (a connect is handled on the
-        // packet thread, the connection reaches the world at the next tick). Under the world lock.
-        std::unordered_map<MafiaNet::PeerGuid, std::vector<EntityId>> _pendingOwners;
 
         std::mutex _handlersMutex;
         struct Handler {

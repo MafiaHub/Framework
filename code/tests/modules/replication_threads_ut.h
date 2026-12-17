@@ -257,15 +257,11 @@ MODULE(replication_threads, {
         uint64_t created    = ReplicationThreadsTest::kPlayers;
         uint64_t destroyed  = 0;
         uint64_t unresolved = 0;
-        uint64_t stillThere = 0;
         for (const ReplicationThreadsTest::Ledger &ledger : ledgers) {
             created += ledger.created;
             destroyed += ledger.destroyed.size();
             for (const uint64_t id : ledger.alive) {
                 unresolved += world.Exists(id) ? 0 : 1;
-            }
-            for (const uint64_t id : ledger.destroyed) {
-                stillThere += world.Exists(id) ? 1 : 0;
             }
         }
         const uint64_t counted = world.IdsOf<Framework::Networking::Replication::AnyEntity>().size();
@@ -281,7 +277,8 @@ MODULE(replication_threads, {
         EQUALS(created > static_cast<uint64_t>(ReplicationThreadsTest::kPlayers), true);
         EQUALS(stateChanges.load() > 0, true);
         EQUALS(unresolved, uint64_t {0});
-        EQUALS(stillThere, uint64_t {0});
+        // What was destroyed is gone. Not by id: a destroyed entity's network id is reused once
+        // MafiaNet's quarantine is over, by whatever entity is made next.
         EQUALS(counted, created - destroyed);
         EQUALS(tornDownCount, destroyed);
         EQUALS(viewers.size(), static_cast<size_t>(ReplicationThreadsTest::kPlayers));

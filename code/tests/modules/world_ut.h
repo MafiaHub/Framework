@@ -116,7 +116,7 @@ MODULE(world, {
         const uint64_t walker = fixture.Make<WorldTest::Walker>();
         const auto handle     = world.Read<WorldTest::Walker>(walker);
         EQUALS(static_cast<bool>(handle), true);
-        EQUALS(handle.Get<Framework::Networking::Replication::ServerId>()->value, walker);
+        EQUALS(handle.Id(), walker);
         EQUALS(handle.Get<Framework::Networking::Replication::EntityType>()->id, Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>());
         EQUALS(handle.TypeId(), Framework::Networking::Replication::EntityTypeId<WorldTest::Walker>());
         EQUALS(handle.Has<Framework::Networking::Replication::Transform>(), true);

@@ -29,8 +29,9 @@
 
 namespace Framework::Scripting::Builtins {
     // Base scripting handle for a replicated entity, reusable across mods. Wraps the entity's
-    // replicated id (ServerId) and resolves the live flecs entity on demand through the replication
-    // world, so a stale JS handle to a destroyed entity resolves to nothing instead of dangling. What
+    // replicated id (Networking::Replication::EntityId, MafiaNet's network id) and resolves the live
+    // flecs entity on demand through the replication world, so a stale JS handle to a destroyed entity
+    // resolves to nothing instead of dangling (until its id is reused, past MafiaNet's quarantine). What
     // Resolve gives holds the world for the scope that keeps it: take it, use the entity, let go
     // before calling into script. Exposes the common Transform (position/rotation); writing it is
     // followed by ReplicationManager::ForceState, so the server's value is authoritative even over an

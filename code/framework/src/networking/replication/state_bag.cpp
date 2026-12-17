@@ -87,11 +87,6 @@ namespace Framework::Networking::Replication {
                 id);
         }
 
-        EntityId IdOf(flecs::entity entity) {
-            const ServerId *id = entity.try_get<ServerId>();
-            return id != nullptr ? id->value : 0;
-        }
-
         void Notify(flecs::entity entity, const std::string &key, const StateValue &value, const StateValue &previous, bool hadPrevious, bool removed) {
             const StateChangeSink *sink = entity.world().try_get<StateChangeSink>();
             if (sink == nullptr || !sink->notify) {
