@@ -634,7 +634,8 @@ namespace ServerPacketThreadTest {
             const auto deadline = Clock::now() + std::chrono::seconds(10);
             while (!(client.ready && server.Replication()->GetViewerId(client.Guid()) != 0)) {
                 if (Clock::now() >= deadline) {
-                    fprintf(stderr, "server_packet_thread: client %d of %d did not get in\n", i + 1, clientCount);
+                    fprintf(stderr, "server_packet_thread: client %d of %d did not get in: connected=%d disconnected=%d joined=%d downloaded=%d ready=%d avatar=%llu\n", i + 1, clientCount, client.connected, client.disconnected, client.joined,
+                        client.net.IsInitialReplicationDownloadComplete(), client.ready, static_cast<unsigned long long>(server.Replication()->GetViewerId(client.Guid())));
                     return result;
                 }
                 server.Update();
