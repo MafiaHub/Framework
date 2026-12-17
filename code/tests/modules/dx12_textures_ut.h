@@ -111,12 +111,17 @@ namespace DX12TexturesTests {
                 updated            = textures.Update(backend);
                 drawData->Textures = nullptr;
             }
-            if (updated) {
+            if (ours && updated) {
+                // Read without GetTexID(), which asserts on the very case this looks for
                 for (const ImDrawList *list : drawData->CmdLists) {
                     for (const ImDrawCmd &command : list->CmdBuffer) {
-                        texturesValid = texturesValid && (command.UserCallback || command.GetTexID() != ImTextureID_Invalid);
+                        const ImTextureRef &texture = command.TexRef;
+                        const ImTextureID id        = texture._TexData ? texture._TexData->TexID : texture._TexID;
+                        texturesValid               = texturesValid && (command.UserCallback || id != ImTextureID_Invalid);
                     }
                 }
+            }
+            if (updated) {
                 ImGui_ImplDX12_RenderDrawData(drawData, commands);
             }
 
