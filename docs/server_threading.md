@@ -12,7 +12,7 @@ beside the entities, is asked of `Replication::World`, which answers with a
 handle that holds the world's lock for as long as the handle lives. This is
 the only way to an entity on a server, on every thread: the tick, a script
 binding, a packet handler. What is kept across calls is the entity's id
-(`ServerId`), never a `flecs::entity`.
+(`EntityId`, its network id), never a `flecs::entity`.
 
 **Everything else belongs to one thread at a time.** What a mod's `Instance`
 holds and has not registered is the tick thread's for the length of a tick
@@ -80,9 +80,11 @@ iteration runs on the thread that started it, under the same lane.
 Replication uses these same workers, at a different point of the tick: the
 pool is MafiaNet's `ParallelExecutor` (`ecs::ServerConfig::executor`, set by
 the server `Instance` before replication starts), and the pass rebuilds its
-observers' interest on it. A second caller of `Run` waits for the first; a
-parallel loop of MafiaNet's that finds the pool busy runs on its own thread
-instead of waiting.
+observers' interest on it. The threads are MafiaNet's `ThreadPoolExecutor`'s;
+the pool adds the lanes and `Run`. A second caller of `Run` waits for the
+first; a parallel loop of MafiaNet's that finds the pool busy runs on its own
+thread instead of waiting. An iteration that throws does not stop the others:
+the first exception is rethrown once every iteration has returned.
 
 ## Work that blocks: `TaskScheduler`
 
@@ -367,7 +369,7 @@ net->RegisterRPC<VehicleHorn>([](const VehicleHorn &msg, Sender sender, World &w
   lets go of it early. Readers share the world; a writer has it alone.
   Handles move and do not copy. Keep one in the scope that took it; what is
   kept across calls is the id.
-- `handle.Id()` is the entity's id (`ServerId`), on a `Ref` and a `ConstRef`
+- `handle.Id()` is the entity's id (its network id), on a `Ref` and a `ConstRef`
   alike, and 0 for an empty handle. `handle.TypeId()` is its registered type.
 - `world.Write<A, B>(a, b)` and `world.Read<A, B>(a, b)` take several at
   once and return a tuple of handles. Each is empty or not on its own.

@@ -140,7 +140,7 @@ Unchanged, in all three flavours:
 
 ```cpp
 Shared::RPC::PlayerReload reload;
-reload.networkId = entity.get<Replication::ServerId>().value;
+reload.networkId = Replication::IdOf(entity);
 
 net->BroadcastRPC(reload);                                    // to everyone
 net->SendRPC(reload, MafiaNet::ToGuid(entity.get<Replication::Ownership>().owner));     // to one peer

@@ -38,13 +38,26 @@ ReplicaManager3, RPC4, the transform batch and the interest grid are gone.
 
 - entity types: `EntityRegistry`, with a type id that is the CRC32 of
   `kTypeName`, sent once in `EntityType`;
-- ids both peers share: `ServerId`, the server's flecs id, sent once with the
-  spawn. RPC payloads and state changes name entities by it;
+- ids both peers share: `EntityId`, MafiaNet's network id
+  (`ecs::GetNetworkId`, resolved with `ecs::FindByNetworkId`; `IdOf(entity)`).
+  The server has it while replication runs, from the moment the entity is
+  `ecs::Replicated` (`World::Create`), so the server `Instance` starts
+  replication before any resource runs. A destroyed entity's id is reused once
+  MafiaNet's quarantine is over. RPC payloads and state changes name entities
+  by it;
 - avatars: `SetViewer` makes an entity a connection's avatar, the entity
   interest is centred on;
 - `Streaming` (range, dimension, always visible, visible, dependency) mapped
   onto MafiaNet's interest components, plus `SetViewerFilter`, `SetVisibleTo`,
-  per-type budgets (`SetInterestBudget`) and `SetInterestUsesEntityRange`;
+  per-type budgets (`SetInterestBudget`) and `SetInterestUsesEntityRange`. The
+  viewer filter and `Streaming::visible` become MafiaNet's `ecs::ViewerFilter`,
+  which replication evaluates for every client, later ones included;
+- ownership by guid (`SetOwner`, MafiaNet's `ecs::SetOwner`), also for a
+  connection replication has not seen yet;
+- admission: the server `Instance` turns on `ServerConfig::requireAdmission`
+  and adds `ecs::Admitted` when a player joins (`ClientJoin`), so a connection
+  that has not joined is sent nothing; a client learns that its initial
+  snapshot is in from `ecs::SnapshotApplied`;
 - state bags, carried as components;
 - the `World` handles that let other server threads reach the world safely
   (`docs/server_threading.md`).

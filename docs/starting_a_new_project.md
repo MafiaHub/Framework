@@ -251,7 +251,7 @@ server/src/features/player/
   player_service.{h,cpp}
 ```
 
-**The wire contract, defined once and compiled into both sides.** The Framework is ECS first: a replicated entity is a flecs entity in the world the `ReplicationManager` owns, and what it replicates is its components. Every entity already carries the Framework's own (`ServerId`, `EntityType`, `Transform`, `Ownership`, `StateBag`, see `replication/components.h`); a type adds its own components, each with MafiaNet's replication traits (`ecs::Replicate`, an `ecs::Codec`, optionally `ecs::Interpolate`):
+**The wire contract, defined once and compiled into both sides.** The Framework is ECS first: a replicated entity is a flecs entity in the world the `ReplicationManager` owns, and what it replicates is its components. Every entity already carries the Framework's own (`EntityType`, `Transform`, `Ownership`, `StateBag`, see `replication/components.h`); a type adds its own components, each with MafiaNet's replication traits (`ecs::Replicate`, an `ecs::Codec`, optionally `ecs::Interpolate`):
 
 ```cpp
 namespace NewMP::Shared::Features {
