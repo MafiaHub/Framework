@@ -31,6 +31,8 @@ namespace DX12TexturesTests {
         ImGuiContext *previous = ImGui::GetCurrentContext();
         ImGuiContext *context  = ImGui::CreateContext();
         bool ready             = false;
+        // Cleared when a draw it rendered used a texture without an ID
+        bool texturesValid = true;
         bool ours;
 
         explicit Text(bool ours): ours(ours) {
@@ -110,6 +112,11 @@ namespace DX12TexturesTests {
                 drawData->Textures = nullptr;
             }
             if (updated) {
+                for (const ImDrawList *list : drawData->CmdLists) {
+                    for (const ImDrawCmd &command : list->CmdBuffer) {
+                        texturesValid = texturesValid && (command.UserCallback || command.GetTexID() != ImTextureID_Invalid);
+                    }
+                }
                 ImGui_ImplDX12_RenderDrawData(drawData, commands);
             }
 
@@ -205,6 +212,7 @@ MODULE(dx12_textures, {
 
         GREATEREQ(atlases, 3u); // the one it had, one never rendered, and the next
         EQUALS(atlases, expectedAtlases);
+        EQUALS(text.texturesValid, true);
         EQUALS(text.Picture() == expected.Picture(), true);
     });
 
@@ -256,7 +264,37 @@ MODULE(dx12_textures, {
 
         EQUALS(drawn, true);
         EQUALS(drained, true);
+        EQUALS(text.texturesValid, true);
         LESSER(fewestFree, freeSlots - 1);
         EQUALS(text.overlay.backend.GetFreeSRVSlotCount(), freeSlots);
+    });
+
+    IT("draws the same glyphs as imgui_impl_dx12 when uploads share the ring with frames still on the GPU", {
+        const std::string pangram = "The quick brown fox jumps over the lazy dog 0123456789";
+        const auto run            = [&pangram](Text &text, bool behind) {
+            bool drawn = true;
+            for (UINT64 frame = 1; frame <= 40; ++frame) {
+                if (behind) {
+                    text.overlay.HoldUntil(frame);
+                }
+                drawn = text.Draw(pangram, 10.0f + 3.0f * static_cast<float>(frame)) && drawn;
+                if (behind && frame > 6) {
+                    text.overlay.gate->Signal(frame - 6);
+                    text.overlay.backend.GetFrameFence()->SetEventOnCompletion(frame - 6, nullptr);
+                }
+            }
+            return drawn && (behind ? text.overlay.ReleaseAndDrain() : text.overlay.backend.WaitForGpu());
+        };
+        Text expected(false);
+        EQUALS(expected.ready, true);
+        const bool expectedDrawn = run(expected, false);
+        Text text(true);
+        EQUALS(text.ready, true);
+        const bool drawn = run(text, true);
+
+        EQUALS(expectedDrawn, true);
+        EQUALS(drawn, true);
+        EQUALS(text.texturesValid, true);
+        EQUALS(text.Picture() == expected.Picture(), true);
     });
 });

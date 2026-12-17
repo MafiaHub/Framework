@@ -16,6 +16,31 @@
 #include <logging/logger.h>
 
 namespace Framework::External::ImGUI {
+    namespace {
+        constexpr UINT64 AlignPlacement(UINT64 value) {
+            return (value + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~static_cast<UINT64>(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+        }
+
+        Microsoft::WRL::ComPtr<ID3D12Resource> CreateUploadBuffer(ID3D12Device *device, UINT64 size, uint8_t **pixels) {
+            D3D12_HEAP_PROPERTIES heap {};
+            heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC desc {};
+            desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+            desc.Width            = size;
+            desc.Height           = 1;
+            desc.DepthOrArraySize = 1;
+            desc.MipLevels        = 1;
+            desc.SampleDesc.Count = 1;
+            desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+            const D3D12_RANGE noRead {};
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer))) || FAILED(buffer->Map(0, &noRead, reinterpret_cast<void **>(pixels)))) {
+                return nullptr;
+            }
+            return buffer;
+        }
+    } // namespace
+
     bool DX12Textures::Update(Graphics::D3D12Backend &backend) {
         const UINT64 finished = backend.GetFrameFence()->GetCompletedValue();
         std::erase_if(_retired, [&backend, finished](const Resource &old) {
@@ -30,10 +55,12 @@ namespace Framework::External::ImGUI {
 
         bool drawable = true;
         for (ImTextureData *data : ImGui::GetPlatformIO().Textures) {
-            if (data->Status == ImTextureStatus_WantDestroy) {
-                auto texture           = _textures.extract(data);
-                texture.mapped().fence = backend.GetPendingFrameFenceValue();
-                _retired.push_back(std::move(texture.mapped()));
+            // Only once this frame's draws no longer use it: ImDrawCmd reads the texture's ID when it is rendered
+            if (data->Status == ImTextureStatus_WantDestroy && data->UnusedFrames > 0) {
+                if (auto texture = _textures.extract(data); !texture.empty()) {
+                    texture.mapped().fence = backend.GetPendingFrameFenceValue();
+                    _retired.push_back(std::move(texture.mapped()));
+                }
                 data->SetTexID(ImTextureID_Invalid);
                 data->SetStatus(ImTextureStatus_Destroyed);
             }
@@ -51,6 +78,62 @@ namespace Framework::External::ImGUI {
             }
         }
         return drawable;
+    }
+
+    bool DX12Textures::AllocateFromRing(Graphics::D3D12Backend &backend, UINT64 size, Staging &staging) {
+        if (size > kUploadRingSize) {
+            return false;
+        }
+        if (!_ring) {
+            _ring = CreateUploadBuffer(backend.GetDevice(), kUploadRingSize, &_ringPixels);
+            if (!_ring) {
+                return false;
+            }
+        }
+        const UINT64 finished = backend.GetFrameFence()->GetCompletedValue();
+        while (!_ringSpans.empty() && _ringSpans.front().fence <= finished) {
+            _ringSpans.pop_front();
+        }
+
+        UINT64 begin = 0;
+        if (!_ringSpans.empty()) {
+            const UINT64 oldest = _ringSpans.front().begin;
+            begin               = AlignPlacement(_ringSpans.back().end);
+            if (_ringSpans.back().end > oldest) {
+                // Free behind the newest span to the end, and from the start to the oldest
+                if (begin + size > kUploadRingSize) {
+                    if (size > oldest) {
+                        return false;
+                    }
+                    begin = 0;
+                }
+            }
+            else if (begin + size > oldest) {
+                // Wrapped: free only between the newest span and the oldest
+                return false;
+            }
+        }
+
+        _ringSpans.push_back({begin, begin + size, backend.GetPendingFrameFenceValue()});
+        staging = {_ring.Get(), begin, _ringPixels + begin};
+        return true;
+    }
+
+    DX12Textures::Staging DX12Textures::AllocateStaging(Graphics::D3D12Backend &backend, UINT64 size) {
+        Staging staging;
+        if (AllocateFromRing(backend, size, staging)) {
+            return staging;
+        }
+        // Larger than the ring, or the ring is full: a buffer of its own, freed once this frame has run
+        Resource buffer;
+        buffer.resource = CreateUploadBuffer(backend.GetDevice(), size, &staging.pixels);
+        if (!buffer.resource) {
+            return {};
+        }
+        staging.buffer = buffer.resource.Get();
+        buffer.fence   = backend.GetPendingFrameFenceValue();
+        _retired.push_back(std::move(buffer));
+        return staging;
     }
 
     bool DX12Textures::Upload(Graphics::D3D12Backend &backend, ImTextureData &data) {
@@ -79,30 +162,23 @@ namespace Framework::External::ImGUI {
         rectDesc.Width  = rect.w;
         rectDesc.Height = rect.h;
         D3D12_TEXTURE_COPY_LOCATION source {};
-        source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        D3D12_RESOURCE_DESC bufferDesc {};
-        bufferDesc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bufferDesc.Height           = 1;
-        bufferDesc.DepthOrArraySize = 1;
-        bufferDesc.MipLevels        = 1;
-        bufferDesc.SampleDesc.Count = 1;
-        bufferDesc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        device->GetCopyableFootprints(&rectDesc, 0, 1, 0, &source.PlacedFootprint, nullptr, nullptr, &bufferDesc.Width);
+        source.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        UINT64 rectBytes = 0;
+        device->GetCopyableFootprints(&rectDesc, 0, 1, 0, &source.PlacedFootprint, nullptr, nullptr, &rectBytes);
 
-        Resource buffer;
-        uint8_t *pixels = nullptr;
-        D3D12_HEAP_PROPERTIES heap {};
-        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
-        const D3D12_RANGE noRead {};
-        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer.resource))) || FAILED(buffer.resource->Map(0, &noRead, reinterpret_cast<void **>(&pixels)))) {
+        const Staging staging = AllocateStaging(backend, rectBytes);
+        if (!staging.buffer) {
             return false;
         }
         for (int y = 0; y < rect.h; ++y) {
-            std::memcpy(pixels + static_cast<size_t>(y) * source.PlacedFootprint.Footprint.RowPitch, data.GetPixelsAt(rect.x, rect.y + y), static_cast<size_t>(rect.w) * data.BytesPerPixel);
+            std::memcpy(staging.pixels + static_cast<size_t>(y) * source.PlacedFootprint.Footprint.RowPitch, data.GetPixelsAt(rect.x, rect.y + y), static_cast<size_t>(rect.w) * data.BytesPerPixel);
         }
+        source.pResource              = staging.buffer;
+        source.PlacedFootprint.Offset = staging.offset;
 
         if (create) {
             Resource texture;
+            D3D12_HEAP_PROPERTIES heap {};
             heap.Type = D3D12_HEAP_TYPE_DEFAULT;
             if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture.resource)))) {
                 return false;
@@ -119,15 +195,12 @@ namespace Framework::External::ImGUI {
         D3D12_TEXTURE_COPY_LOCATION target {};
         target.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         target.pResource = _textures.at(&data).resource.Get();
-        source.pResource = buffer.resource.Get();
         if (!create) {
             Graphics::TransitionResource(commands, target.pResource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         }
         commands->CopyTextureRegion(&target, rect.x, rect.y, 0, &source, nullptr);
         Graphics::TransitionResource(commands, target.pResource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
-        buffer.fence = backend.GetPendingFrameFenceValue();
-        _retired.push_back(std::move(buffer));
         data.SetStatus(ImTextureStatus_OK);
         return true;
     }
@@ -145,5 +218,8 @@ namespace Framework::External::ImGUI {
             }
         }
         _retired.clear();
+        _ringSpans.clear();
+        _ring.Reset();
+        _ringPixels = nullptr;
     }
 } // namespace Framework::External::ImGUI

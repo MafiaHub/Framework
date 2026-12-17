@@ -10,7 +10,9 @@
 
 #include "utils/safe_win32.h"
 
+#include <cstdint>
 #include <d3d12.h>
+#include <deque>
 #include <unordered_map>
 #include <vector>
 #include <wrl/client.h>
@@ -25,6 +27,11 @@ namespace Framework::External::ImGUI {
     // ImGui's textures (the font atlas) on D3D12, uploaded in the overlay's own list. imgui_impl_dx12 would submit
     // each upload by itself and wait for the whole queue to drain, the game's work included, on the presenting thread.
     class DX12Textures final {
+      public:
+        // Uploads are carved from one buffer of this size; a larger one gets a buffer of its own.
+        static constexpr UINT64 kUploadRingSize = 4ull * 1024 * 1024;
+
+      private:
         struct Resource {
             Microsoft::WRL::ComPtr<ID3D12Resource> resource;
             int srvSlot  = -1; // none for an upload buffer
@@ -34,7 +41,27 @@ namespace Framework::External::ImGUI {
         std::vector<Resource> _retired;
         bool _failureLogged = false; // until an upload succeeds again
 
+        // Where an upload's pixels are written, in the ring or a buffer of its own
+        struct Staging {
+            ID3D12Resource *buffer = nullptr;
+            UINT64 offset          = 0;
+            uint8_t *pixels        = nullptr;
+        };
+
+        // The ring's allocations, oldest first, each free once the frame fence reaches its fence
+        struct RingSpan {
+            UINT64 begin = 0;
+            UINT64 end   = 0;
+            UINT64 fence = 0;
+        };
+        Microsoft::WRL::ComPtr<ID3D12Resource> _ring;
+        uint8_t *_ringPixels = nullptr;
+        std::deque<RingSpan> _ringSpans;
+
         bool Upload(Graphics::D3D12Backend &backend, ImTextureData &data);
+        // Null buffer when there is no memory for it.
+        Staging AllocateStaging(Graphics::D3D12Backend &backend, UINT64 size);
+        bool AllocateFromRing(Graphics::D3D12Backend &backend, UINT64 size, Staging &staging);
 
       public:
         // In a frame Begin() handed out, before the draws that sample the textures. Never waits. What fails is tried
