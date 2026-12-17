@@ -44,7 +44,8 @@ find_dependency(cxxopts CONFIG)
 find_dependency(function2 CONFIG)
 find_dependency(sentry CONFIG)
 # libsodium for MafiaNet::MafiaNetStatic, handed to MafiaNet's package as the `sodium` target it
-# takes from a consumer (see vendors/CMakeLists.txt).
+# takes from a consumer: the vcpkg build rather than whichever libsodium MafiaNet's own search finds
+# first (see vendors/CMakeLists.txt).
 find_dependency(unofficial-sodium CONFIG)
 if(NOT TARGET sodium)
     add_library(sodium INTERFACE IMPORTED)

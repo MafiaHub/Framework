@@ -150,7 +150,9 @@ endif()
 # MafiaNet 1.0 encrypts every connection with libsodium, a dependency whoever links the static
 # library has to link too. Its package config takes a `sodium` target the consumer already defines
 # instead of searching the disk, so the one vcpkg builds (vcpkg.json, the /MD static triplet) is
-# handed over under that name.
+# handed over under that name. Since 1.0.1 it falls back to vcpkg's unofficial-sodium by itself,
+# but only after its bundled Findsodium (the release archives' flavour), which would pick a system
+# libsodium (Homebrew, libsodium-dev) where there is one: the alias keeps it the pinned vcpkg build.
 find_package(unofficial-sodium CONFIG REQUIRED)
 if(NOT TARGET sodium)
     add_library(sodium INTERFACE IMPORTED GLOBAL)
