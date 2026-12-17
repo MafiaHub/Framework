@@ -71,16 +71,22 @@ namespace Framework::Networking::Replication {
         _avatars        = _flecs.query_builder<const Avatar>("fw::World::Avatars").with<EntityType>().without<MafiaNet::ecs::Despawning>().cached().build();
 
         if (_isServer) {
-            _flecs.observer<const EntityType>("fw::World::Destroyed").event(flecs::OnRemove).each([this](flecs::entity entity, const EntityType &) {
+            _typeObserver = _flecs.observer<const EntityType>("fw::World::Destroyed").event(flecs::OnRemove).each([this](flecs::entity entity, const EntityType &) {
+                // The game hears of it once the world is let go of: its handler may create or destroy
+                // entities, which an observer must not do while flecs holds the tables locked.
                 const EntityId id = IdOf(entity);
                 if (id != 0 && _onEntityDestroyed) {
-                    _onEntityDestroyed(id);
+                    WhenNoneHeld([this, id] {
+                        if (_onEntityDestroyed) {
+                            _onEntityDestroyed(id);
+                        }
+                    });
                 }
             });
         }
         else {
             // The type arrives with the spawn; the relationship that makes it queryable is local.
-            _flecs.observer<const EntityType>("fw::World::RemoteTyped").event(flecs::OnSet).each([this](flecs::entity entity, const EntityType &type) {
+            _typeObserver = _flecs.observer<const EntityType>("fw::World::RemoteTyped").event(flecs::OnSet).each([this](flecs::entity entity, const EntityType &type) {
                 if (const flecs::entity typeEntity = EnsureTypeEntity(type.id)) {
                     entity.add<OfType>(typeEntity);
                 }
@@ -88,7 +94,11 @@ namespace Framework::Networking::Replication {
         }
     }
 
-    World::~World() = default;
+    World::~World() {
+        if (_typeObserver) {
+            _typeObserver.destruct();
+        }
+    }
 
     void World::Lock(bool exclusive) {
         if (Held *held = FindHeld(this)) {

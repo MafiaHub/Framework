@@ -323,4 +323,111 @@ MODULE(replication, {
         }),
             true);
     });
+
+    // Handlers the game sets are called once the world is let go of, never from inside a flecs
+    // observer, where the tables are locked and creating or destroying entities is not allowed.
+    IT("tells the game an entity was destroyed once the world is let go of", {
+        TestWorld::Server server;
+        const Framework::Networking::Replication::EntityId id = server.Make();
+        bool held                                             = true;
+        Framework::Networking::Replication::EntityId made     = 0;
+        server.manager->SetOnEntityDestroyed([&](Framework::Networking::Replication::EntityId gone) {
+            held = server.world.HeldByThisThread();
+            if (gone == id) {
+                made = server.Make();
+            }
+        });
+        EQUALS(server.world.Destroy(id), true);
+        EQUALS(held, false);
+        EQUALS(made != 0, true);
+        EQUALS(server.world.Exists(made), true);
+    });
+
+    IT("tells the game an owner changed once the world is let go of, so its handler may destroy the entity", {
+        ReplicationTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        Framework::Networking::Replication::World &world  = net.replication->GetWorld();
+        const Framework::Networking::Replication::EntityId walkerId = world.Create<ReplicationTest::Walker>().Id();
+        bool held                                         = false;
+        int changes                                       = 0;
+        net.replication->SetOnOwnerChanged([&](Framework::Networking::Replication::EntityId id, MafiaNet::PeerGuid, MafiaNet::PeerGuid current) {
+            held = held || world.HeldByThisThread();
+            if (id == walkerId && current == net.ClientGuid()) {
+                ++changes;
+                world.Destroy(id);
+            }
+        });
+        net.replication->SetOwner(walkerId, net.ClientGuid());
+        EQUALS(changes, 1);
+        EQUALS(held, false);
+        EQUALS(world.Exists(walkerId), false);
+        net.replication->SetOnOwnerChanged({});
+    });
+
+    IT("drops a client's owner keys when it loses the entity, telling its handlers outside the observer", {
+        ReplicationTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        Framework::Networking::Replication::World &world      = net.replication->GetWorld();
+        const Framework::Networking::Replication::EntityId walkerId = world.Create<ReplicationTest::Walker>().Id();
+        EQUALS(net.replication->SetOwner(walkerId, net.ClientGuid()), true);
+        {
+            auto walker = world.Write<ReplicationTest::Walker>(walkerId);
+            Framework::Networking::Replication::StateValue value;
+            value.type = Framework::Networking::Replication::StateValue::Type::String;
+            value.text = "x";
+            Framework::Networking::Replication::StateBag::Set(walker.Entity(), "job", value);
+            Framework::Networking::Replication::StateBag::Set(walker.Entity(), "secret", value, Framework::Networking::Replication::StateScope::Owner);
+        }
+        const auto bagOnClient = [&]() -> const Framework::Networking::Replication::StateBag * {
+            const flecs::entity copy = net.OnClient(walkerId);
+            return copy ? copy.try_get<Framework::Networking::Replication::StateBag>() : nullptr;
+        };
+        EQUALS(net.rig.PumpUntil([&] {
+            const Framework::Networking::Replication::StateBag *bag = bagOnClient();
+            return bag != nullptr && bag->Has("job") && bag->Has("secret");
+        }),
+            true);
+
+        bool removed = false;
+        bool held    = true;
+        const auto handle = net.Client()->AddStateChangeHandler({walkerId, "secret"}, [&](const Framework::Networking::Replication::StateChange &change) {
+            held    = net.Client()->GetWorld().HeldByThisThread();
+            removed = removed || change.removed;
+        });
+        EQUALS(net.replication->SetOwner(walkerId, MafiaNet::UNASSIGNED_PEER_GUID), true);
+        EQUALS(net.rig.PumpUntil([&] {
+            const Framework::Networking::Replication::StateBag *bag = bagOnClient();
+            return bag != nullptr && !bag->Has("secret");
+        }),
+            true);
+        EQUALS(bagOnClient()->Has("job"), true);
+        EQUALS(removed, true);
+        EQUALS(held, false);
+        net.Client()->RemoveStateChangeHandler(handle);
+    });
+
+    IT("tells the game a player left with its avatar still there, then destroys the avatar", {
+        ReplicationTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        Framework::Networking::Replication::World &world  = net.replication->GetWorld();
+        const Framework::Networking::Replication::EntityId avatar = world.Create<ReplicationTest::Walker>().Id();
+        net.replication->SetViewer(net.ClientGuid(), avatar);
+        const MafiaNet::PeerGuid guid = net.ClientGuid();
+        bool told                     = false;
+        bool held                     = true;
+        bool alive                    = false;
+        net.replication->SetOnClientDisconnect([&](MafiaNet::PeerGuid left) {
+            told  = left == guid;
+            held  = world.HeldByThisThread();
+            alive = world.Exists(avatar);
+        });
+        EQUALS(static_cast<bool>(net.rig.client->Disconnect()), true);
+        EQUALS(net.rig.PumpUntil([&] {
+            return told && !world.Exists(avatar);
+        }),
+            true);
+        EQUALS(held, false);
+        EQUALS(alive, true);
+        net.replication->SetOnClientDisconnect({});
+    });
 });

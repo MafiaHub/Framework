@@ -231,13 +231,14 @@ MODULE(world, {
         {
             Framework::Networking::Replication::Ref<WorldTest::Walker> handle = world.Write<WorldTest::Walker>(walker);
             EQUALS(world.Destroy(walker), true);
-            EQUALS(tornDown, 1);
-            EQUALS(named, walker);
+            // The game hears of it once the world is let go of.
+            EQUALS(tornDown, 0);
             EQUALS(world.Destroy(walker), false);
             EQUALS(world.Exists(walker), false);
             EQUALS(static_cast<bool>(world.Read<WorldTest::Walker>(walker)), false);
         }
         EQUALS(tornDown, 1);
+        EQUALS(named, walker);
         EQUALS(world.IdsOf<Framework::Networking::Replication::AnyEntity>().empty(), true);
     });
 

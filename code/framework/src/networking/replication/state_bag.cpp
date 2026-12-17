@@ -8,6 +8,8 @@
 
 #include "state_bag.h"
 
+#include "world.h"
+
 #include <tuple>
 #include <utility>
 
@@ -99,6 +101,14 @@ namespace Framework::Networking::Replication {
             change.previous    = previous;
             change.hadPrevious = hadPrevious;
             change.removed     = removed;
+            // Server writes come from game code; a client's come from the observers below, while flecs
+            // holds the tables locked, so the handlers run once the world is let go of.
+            if (entity.world().has<MafiaNet::ecs::Client>()) {
+                World::WhenNoneHeld([notify = sink->notify, change = std::move(change)] {
+                    notify(change);
+                });
+                return;
+            }
             sink->notify(change);
         }
 
@@ -264,10 +274,12 @@ namespace Framework::Networking::Replication {
     }
 
     void RegisterStateBag(flecs::world &world) {
-        world.component<StateBag>();
         world.component<StateChangeSink>().add(flecs::Singleton);
-        world.component<PublicState>().set(MafiaNet::ecs::Replicate {}).set(ValuesCodec<PublicState>("fw.state.public"));
-        world.component<OwnerState>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::Owner}).set(ValuesCodec<OwnerState>("fw.state.owner"));
+        // A projection brings the bag with it in the same move, so the observers below only assign to
+        // a bag that exists rather than adding one while flecs holds the table locked.
+        const flecs::entity bagComponent = world.component<StateBag>();
+        world.component<PublicState>().set(MafiaNet::ecs::Replicate {}).set(ValuesCodec<PublicState>("fw.state.public")).add(flecs::With, bagComponent);
+        world.component<OwnerState>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::Owner}).set(ValuesCodec<OwnerState>("fw.state.owner")).add(flecs::With, bagComponent);
 
         // Client: what the server sent becomes the bag. The server writes the bag itself.
         world.observer<const PublicState>("fw::StateBag::PublicReceived").event(flecs::OnSet).each([](flecs::entity entity, const PublicState &) {

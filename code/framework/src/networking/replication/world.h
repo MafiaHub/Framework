@@ -487,6 +487,8 @@ namespace Framework::Networking::Replication {
         flecs::query<const EntityType> _entities;
         flecs::query<const EntityType> _entitiesOfType;
         flecs::query<const Avatar> _avatars;
+        // Captures this; taken down with it, before the flecs world (and its last entities) go.
+        flecs::observer _typeObserver;
         // flecs iterators allocate from the world's stack allocator, which is not thread safe, and
         // readers hold the world only shared: one query iterates at a time.
         mutable std::mutex _queryMutex;

@@ -246,8 +246,13 @@ namespace Framework::Networking::Replication {
         }
         const MafiaNet::PeerGuid previous = ownership->owner;
         entity.set<Ownership>({owner});
+        // Called from the ownership observer: the game hears of it once the world is let go of.
         if (_onOwnerChanged) {
-            _onOwnerChanged(IdOf(entity), previous, owner);
+            World::WhenNoneHeld([this, id = IdOf(entity), previous, owner] {
+                if (_onOwnerChanged) {
+                    _onOwnerChanged(id, previous, owner);
+                }
+            });
         }
     }
 
@@ -533,11 +538,13 @@ namespace Framework::Networking::Replication {
         // A player's interest follows its avatar.
         world.system<const Avatar, const Transform, const Streaming>("fw::Replication::Observers")
             .kind(flecs::OnStore)
-            .each([this](flecs::entity, const Avatar &avatar, const Transform &transform, const Streaming &streaming) {
-                const flecs::entity client = FindClient(avatar.player);
-                if (!client) {
+            .each([this](flecs::entity entity, const Avatar &avatar, const Transform &transform, const Streaming &streaming) {
+                const flecs::entity found = FindClient(avatar.player);
+                if (!found) {
                     return;
                 }
+                // Written through the system's stage, as everything a system changes must be.
+                const flecs::entity client(entity.world(), found.id());
                 MafiaNet::ecs::InterestObserver observer;
                 if (const MafiaNet::ecs::InterestObserver *current = client.try_get<MafiaNet::ecs::InterestObserver>()) {
                     observer = *current;
@@ -576,25 +583,33 @@ namespace Framework::Networking::Replication {
             });
 
         // A connection closed: tell the game, then take its avatar down.
+        // Once the world is let go of: the game's handler may change anything, and destroying the
+        // avatar must not happen while flecs holds the tables locked for this observer.
         world.observer<const MafiaNet::ecs::ConnectedClient>("fw::Replication::ClientClosed").event(flecs::OnRemove).each([this](flecs::entity, const MafiaNet::ecs::ConnectedClient &connected) {
             if (!_started) {
                 return;
             }
-            if (_onClientDisconnect) {
-                _onClientDisconnect(connected.guid);
-            }
-            EntityId avatar = 0;
-            {
-                std::lock_guard lock(_viewersMutex);
-                const auto it = _viewers.find(connected.guid);
-                if (it != _viewers.end()) {
-                    avatar = it->second;
-                    _viewers.erase(it);
+            World::WhenNoneHeld([this, guid = connected.guid] {
+                if (!_started || !_world) {
+                    return;
                 }
-            }
-            if (const flecs::entity entity = _world->Find(avatar)) {
-                entity.destruct();
-            }
+                if (_onClientDisconnect) {
+                    _onClientDisconnect(guid);
+                }
+                Detail::WorldHold hold(_world.get(), true);
+                EntityId avatar = 0;
+                {
+                    std::lock_guard lock(_viewersMutex);
+                    const auto it = _viewers.find(guid);
+                    if (it != _viewers.end()) {
+                        avatar = it->second;
+                        _viewers.erase(it);
+                    }
+                }
+                if (const flecs::entity entity = _world->Find(avatar)) {
+                    entity.destruct();
+                }
+            });
         });
     }
 
