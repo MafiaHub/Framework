@@ -11,6 +11,7 @@
 #include "graphics/backend/d3d12.h"
 #include "graphics/backend/d3d12_barrier.h"
 #include "logging/logger.h"
+#include "utils/process_shutdown.h"
 
 #include <cstring>
 #include <utility>
@@ -28,8 +29,12 @@ namespace Framework::GUI {
     }
 
     void ViewTextureD3D12::Release(std::unique_ptr<ViewTextureD3D12> picture) {
-        if (!picture->IsUnused() && !picture->_backend.WaitForGpu()) {
-            Framework::Logging::GetLogger("Web")->warn("ViewD3D12: GPU drain unconfirmed, leaking the view's textures (teardown)");
+        // The queues died with the process's other threads
+        if (picture->IsUnused() || Utils::IsProcessShutdownInProgress()) {
+            return;
+        }
+        if (!WaitForFenceD3D12(picture->_backend.GetFrameFence(), *picture->_lastUse, GetTickCount64() + kReleaseTimeoutMsD3D12)) {
+            Framework::Logging::GetLogger("Web")->warn("ViewD3D12: GPU still uses the view's textures, leaking them (teardown)");
             (void)picture.release();
         }
     }

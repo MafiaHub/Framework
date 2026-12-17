@@ -19,8 +19,7 @@
 
 namespace Framework::GUI {
     namespace {
-        constexpr ULONGLONG kReleaseTimeoutMs = 500;
-        constexpr ULONGLONG kLateCopyMs       = 1000;
+        constexpr ULONGLONG kLateCopyMs = 1000;
 
         // A texture that does not open is tried again soon, then slowly: one from another adapter never does (see
         // use-adapter-luid), but a paint can also meet a GPU process that is restarting or a device short of memory.
@@ -49,8 +48,28 @@ namespace Framework::GUI {
         return texture;
     }
 
+    bool WaitForFenceD3D12(ID3D12Fence *fence, UINT64 value, ULONGLONG deadline) {
+        if (fence->GetCompletedValue() >= value) {
+            return true;
+        }
+        const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!event) {
+            return false;
+        }
+        if (SUCCEEDED(fence->SetEventOnCompletion(value, event))) {
+            const ULONGLONG now = GetTickCount64();
+            WaitForSingleObject(event, now < deadline ? static_cast<DWORD>(deadline - now) : 0);
+        }
+        CloseHandle(event);
+        // The fence decides, not the event: a timed-out wait leaves its registration armed
+        return fence->GetCompletedValue() >= value;
+    }
+
     std::shared_ptr<SharedCopyQueueD3D12> SharedCopyQueueD3D12::Get(ID3D12Device *device) {
+        // Views can be made from more than one thread
+        static std::mutex mutex;
         static std::weak_ptr<SharedCopyQueueD3D12> current;
+        std::scoped_lock lock(mutex);
         if (auto shared = current.lock(); shared && shared->device.Get() == device) {
             return shared;
         }
@@ -86,10 +105,11 @@ namespace Framework::GUI {
         return SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&_allocator))) && SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _allocator.Get(), nullptr, IID_PPV_ARGS(&_list))) && SUCCEEDED(_list->Close());
     }
 
-    bool SharedCopyD3D12::IsUnused() const {
+    bool SharedCopyD3D12::IsUnused() {
         if (!_queue->signalled) {
             _queue->Signal();
         }
+        std::scoped_lock lock(_mutex);
         const auto frames = _backend.GetFrameFence()->GetCompletedValue();
         return _queue->fence->GetCompletedValue() >= _copyValue && std::ranges::all_of(_staging, [frames](const Staging &staging) {
             return staging.readFence <= frames;
@@ -97,15 +117,24 @@ namespace Framework::GUI {
     }
 
     void SharedCopyD3D12::Release(std::unique_ptr<SharedCopyD3D12> copy) {
-        const auto deadline = GetTickCount64() + kReleaseTimeoutMs;
         // The queues died with the process's other threads
-        while (!copy->IsUnused() && !Utils::IsProcessShutdownInProgress()) {
-            if (GetTickCount64() >= deadline) {
-                Framework::Logging::GetLogger("Web")->warn("ViewD3D12: GPU still uses the shared copies, leaking them (teardown)");
-                (void)copy.release();
-                return;
+        if (copy->IsUnused() || Utils::IsProcessShutdownInProgress()) {
+            return;
+        }
+        UINT64 lastCopy = 0;
+        UINT64 lastRead = 0;
+        {
+            std::scoped_lock lock(copy->_mutex);
+            lastCopy = copy->_copyValue;
+            for (const Staging &staging : copy->_staging) {
+                lastRead = std::max(lastRead, staging.readFence);
             }
-            Sleep(1);
+        }
+        const auto deadline = GetTickCount64() + kReleaseTimeoutMsD3D12;
+        const bool done     = copy->_queue->signalled && WaitForFenceD3D12(copy->_queue->fence.Get(), lastCopy, deadline) && WaitForFenceD3D12(copy->_backend.GetFrameFence(), lastRead, deadline);
+        if (!done && !copy->IsUnused()) {
+            Framework::Logging::GetLogger("Web")->warn("ViewD3D12: GPU still uses the shared copies, leaking them (teardown)");
+            (void)copy.release();
         }
     }
 

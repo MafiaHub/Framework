@@ -103,7 +103,7 @@ namespace Framework::GUI {
         _sharedCopy->Update(popupOpen ? &popupAt : nullptr, GetRenderHandler()->GetPopupGeneration());
 
         for (const auto element : {PET_VIEW, PET_POPUP}) {
-            if (_sharedCopy->NeedsPaint(element == PET_POPUP)) {
+            if (_browser && _sharedCopy->NeedsPaint(element == PET_POPUP)) {
                 _browser->GetHost()->Invalidate(element);
             }
         }

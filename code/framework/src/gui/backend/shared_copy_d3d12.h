@@ -26,6 +26,12 @@ namespace Framework::GUI {
     // A full-size BGRA8 texture, as every stage from CEF's paint to the game's frame keeps one. Null when D3D12 refuses it.
     [[nodiscard]] Microsoft::WRL::ComPtr<ID3D12Resource> CreatePageTextureD3D12(ID3D12Device *device, UINT width, UINT height, D3D12_RESOURCE_STATES state);
 
+    // Teardown: blocks until |fence| reaches |value| or GetTickCount64() passes |deadline|. True once it is reached.
+    [[nodiscard]] bool WaitForFenceD3D12(ID3D12Fence *fence, UINT64 value, ULONGLONG deadline);
+
+    // How long a teardown waits for the GPU before it leaks what it would free.
+    constexpr ULONGLONG kReleaseTimeoutMsD3D12 = 500;
+
     // An allocation that failed is tried again about once a second, and logged once until one succeeds (= {}).
     struct AllocationRetry {
         ULONGLONG at = 0;
@@ -154,8 +160,9 @@ namespace Framework::GUI {
         // that does not help: freeing what the GPU reads removes the device.
         static void Release(std::unique_ptr<SharedCopyD3D12> copy);
 
-        // Once the view is neither painted nor rendered anymore: whether the GPU is done with the copy.
-        [[nodiscard]] bool IsUnused() const;
+        // Pump thread, once the view is neither painted nor rendered anymore: whether the GPU is done with the copy.
+        // Signals the copy queue again if its last Signal failed.
+        [[nodiscard]] bool IsUnused();
 
         // Pump thread. Takes over CEF's texture, whose handle is only valid during the paint. |popupGeneration| is the
         // render handler's, here and in Update.
