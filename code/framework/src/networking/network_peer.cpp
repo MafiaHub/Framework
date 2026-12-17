@@ -30,14 +30,11 @@ namespace Framework::Networking {
         if (_peer) {
             MafiaNet::RakPeerInterface::DestroyInstance(_peer);
         }
-        if (_retiredPeer) {
-            MafiaNet::RakPeerInterface::DestroyInstance(_retiredPeer);
-        }
     }
 
-    void NetworkPeer::ReleasePeer() {
-        _retiredPeer = _peer;
-        _peer        = nullptr;
+    void NetworkPeer::DestroyPeer() {
+        MafiaNet::RakPeerInterface::DestroyInstance(_peer);
+        _peer = nullptr;
     }
 
     void NetworkPeer::SetBuildToken(const std::string &token) {

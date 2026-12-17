@@ -248,10 +248,10 @@ namespace Framework::Networking {
             return;
         }
 
-        // Replication stops here; the peer itself is destroyed after the world (ReleasePeer).
-        _replicationManager->Stop();
+        // MafiaNet lets go of the peer when the replication role is removed.
+        _replicationManager->ReleasePeer();
         _peer->Shutdown(kShutdownBlockDurationMs);
-        ReleasePeer();
+        DestroyPeer();
         Lifecycle::Shutdown();
     }
 

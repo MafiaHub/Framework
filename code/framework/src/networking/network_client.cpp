@@ -52,6 +52,15 @@ namespace Framework::Networking {
         // disconnect shut the peer down, and the world (with its frozen protocol) outlives that.
         if (!_initialized) {
             _replicationManager->Init(_peer, false);
+            // Every entity the server saw visible to this client at its first pass is spawned, however
+            // many passes the spawn budget took. Reported once the world is let go of, outside the pass.
+            _replicationManager->Flecs().observer().with<MafiaNet::ecs::SnapshotApplied>().event(flecs::OnAdd).each([this](flecs::iter &, size_t) {
+                Replication::World::WhenNoneHeld([this] {
+                    if (_state == PeerState::CONNECTED) {
+                        NotifyInitialReplicationDownloaded();
+                    }
+                });
+            });
         }
 
         _initialized = true;
@@ -63,14 +72,14 @@ namespace Framework::Networking {
             return;
         }
 
-        // Replication stops here; the peer itself is destroyed after the world (ReleasePeer).
-        _replicationManager->Stop();
+        // MafiaNet lets go of the peer when the replication role is removed.
+        _replicationManager->ReleasePeer();
 
         // DestroyInstance only deletes the peer. Without this the notification
         // never goes out and the server waits out its connection-lost timeout.
         _peer->Shutdown(kShutdownBlockDurationMs, 0, MafiaNet::Priority::Immediate);
 
-        ReleasePeer();
+        DestroyPeer();
 
         Lifecycle::Shutdown();
     }
@@ -178,21 +187,6 @@ namespace Framework::Networking {
         }
     }
 
-    void NetworkClient::CheckInitialReplication() {
-        if (_initialReplicationDownloadComplete || _state != PeerState::CONNECTED || !_replicationManager->IsStarted()) {
-            return;
-        }
-        // MafiaNet sends no "initial snapshot" marker: the first server update applied after the
-        // protocol was accepted carries every entity in view, so a server tick received while
-        // authorized is that snapshot applied.
-        flecs::world &world                        = _replicationManager->Flecs();
-        const MafiaNet::ecs::ClientStatus *status  = world.try_get<MafiaNet::ecs::ClientStatus>();
-        const MafiaNet::ecs::ReplicationTick *tick = world.try_get<MafiaNet::ecs::ReplicationTick>();
-        if (status != nullptr && status->state == MafiaNet::ecs::ClientStatus::State::Authorized && tick != nullptr && tick->value != 0) {
-            NotifyInitialReplicationDownloaded();
-        }
-    }
-
     void NetworkClient::DrainStalePackets() {
         if (!_peer) {
             return;
@@ -216,7 +210,6 @@ namespace Framework::Networking {
         }
 
         NetworkPeer::Update();
-        CheckInitialReplication();
     }
 
     bool NetworkClient::HandlePacket(uint8_t packetID, MafiaNet::Packet *packet) {

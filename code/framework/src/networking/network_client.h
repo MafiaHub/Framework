@@ -36,9 +36,6 @@ namespace Framework::Networking {
         fu2::function<void(const std::string &status) const> _onSessionStatusCallback;
         bool _initialReplicationDownloadComplete {};
 
-        // Fires NotifyInitialReplicationDownloaded once the server's first update has been applied.
-        void CheckInitialReplication();
-
         // Single teardown for every terminal disconnect: drops the connection and clears the flags.
         void ResetConnectionState();
 

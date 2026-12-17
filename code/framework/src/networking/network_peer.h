@@ -66,10 +66,8 @@ namespace Framework::Networking {
 
         // Owns the replicated entity world. The concrete peer's Init() attaches it and sets its role.
         std::unique_ptr<Replication::ReplicationManager> _replicationManager;
-        // A shut-down peer is destroyed with this object, after the replication world: MafiaNet's
-        // replication state keeps the peer until the world goes away. See ReleasePeer.
-        MafiaNet::RakPeerInterface *_retiredPeer = nullptr;
-        void ReleasePeer();
+        // Shutdown's last step, once replication let go of the peer (ReplicationManager::ReleasePeer).
+        void DestroyPeer();
 
         // Decoded RPC handlers registered via RegisterRPC<T>. Each is kept alive here for the peer's
         // lifetime; its address is the context MafiaNet's RPC hands back to DispatchRPC, so handlers can capture.
