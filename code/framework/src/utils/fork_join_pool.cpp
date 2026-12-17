@@ -8,22 +8,40 @@
 
 #include "fork_join_pool.h"
 
-#include <exception>
+#include <atomic>
 #include <utility>
 
 namespace Framework::Utils {
     namespace {
-        // The pool whose loop this thread is inside, and the lane it runs there.
+        // The pool and loop this thread is inside, and the lane it runs there.
         thread_local const ForkJoinPool *tRunning = nullptr;
+        thread_local uint64_t tRun                = 0;
         thread_local uint32_t tLane               = 0;
+        // The lane this thread was numbered in the last loop it took part in; it keeps it for the
+        // rest of that loop.
+        thread_local const ForkJoinPool *tNumberedPool = nullptr;
+        thread_local uint64_t tNumberedRun             = 0;
+        thread_local uint32_t tNumberedLane            = 0;
 
-        // Marks this thread as inside a pool's loop, and puts back what it was, however the loop ends: an
-        // iteration that throws must not leave the thread looking as if it were still in there.
+        // Loops of every pool, numbered across pools: a pool made where a destroyed one was must not
+        // look like it.
+        std::atomic<uint64_t> gRuns {0};
+
+        struct Loop {
+            const ForkJoinPool *pool;
+            uint64_t run;
+            fu2::function_view<void(uint32_t, uint32_t)> *fn;
+            std::atomic<uint32_t> nextLane {0};
+        };
+
+        // Marks this thread as inside a pool's loop, and puts back what it was, however the iteration
+        // ends: one that throws must not leave the thread looking as if it were still in there.
         class InLoop final {
           public:
-            InLoop(const ForkJoinPool *pool, uint32_t lane): _pool(std::exchange(tRunning, pool)), _lane(std::exchange(tLane, lane)) {}
+            InLoop(const ForkJoinPool *pool, uint64_t run, uint32_t lane): _pool(std::exchange(tRunning, pool)), _run(std::exchange(tRun, run)), _lane(std::exchange(tLane, lane)) {}
             ~InLoop() {
                 tRunning = _pool;
+                tRun     = _run;
                 tLane    = _lane;
             }
             InLoop(const InLoop &)            = delete;
@@ -31,29 +49,28 @@ namespace Framework::Utils {
 
           private:
             const ForkJoinPool *_pool;
+            uint64_t _run;
             uint32_t _lane;
         };
+
+        void RunIteration(void *context, unsigned int index) {
+            Loop &loop = *static_cast<Loop *>(context);
+            // The first iteration a thread takes in this loop numbers it: the caller and the workers,
+            // so never more lanes than Lanes().
+            if (tNumberedPool != loop.pool || tNumberedRun != loop.run) {
+                tNumberedPool = loop.pool;
+                tNumberedRun  = loop.run;
+                tNumberedLane = loop.nextLane.fetch_add(1, std::memory_order_relaxed);
+            }
+            const uint32_t lane = tNumberedLane;
+            const InLoop inLoop(loop.pool, loop.run, lane);
+            (*loop.fn)(index, lane);
+        }
     } // namespace
 
-    ForkJoinPool::ForkJoinPool(uint32_t workers) {
-        _threads.reserve(workers);
-        for (uint32_t i = 0; i < workers; ++i) {
-            _threads.emplace_back([this, lane = i + 1] {
-                Work(lane);
-            });
-        }
-    }
+    ForkJoinPool::ForkJoinPool(uint32_t workers): _executor(workers) {}
 
-    ForkJoinPool::~ForkJoinPool() {
-        {
-            std::lock_guard lock(_mutex);
-            _stopping = true;
-        }
-        _wake.notify_all();
-        for (std::thread &thread : _threads) {
-            thread.join();
-        }
-    }
+    ForkJoinPool::~ForkJoinPool() = default;
 
     void ForkJoinPool::Run(uint32_t count, fu2::function_view<void(uint32_t, uint32_t)> fn) {
         if (count == 0) {
@@ -68,94 +85,11 @@ namespace Framework::Utils {
             return;
         }
         const std::lock_guard run(_runMutex);
-        RunLocked(count, fn);
+        Loop loop {this, gRuns.fetch_add(1, std::memory_order_relaxed) + 1, &fn};
+        _executor.ParallelFor(count, &RunIteration, &loop);
     }
 
     void ForkJoinPool::ParallelFor(unsigned int count, void (*fn)(void *context, unsigned int index), void *context) {
-        if (count == 0) {
-            return;
-        }
-        std::mutex errorMutex;
-        std::exception_ptr error;
-        const auto iteration = [&](uint32_t index, uint32_t) {
-            try {
-                fn(context, index);
-            }
-            catch (...) {
-                const std::lock_guard guard(errorMutex);
-                if (!error) {
-                    error = std::current_exception();
-                }
-            }
-        };
-        std::unique_lock run(_runMutex, std::defer_lock);
-        if (tRunning == this || !run.try_lock()) {
-            // Inside one of this pool's iterations, or another caller has the workers: on this thread.
-            for (uint32_t i = 0; i < count; ++i) {
-                iteration(i, 0);
-            }
-        }
-        else {
-            RunLocked(count, iteration);
-        }
-        if (error) {
-            std::rethrow_exception(error);
-        }
-    }
-
-    void ForkJoinPool::RunLocked(uint32_t count, fu2::function_view<void(uint32_t, uint32_t)> fn) {
-        // One iteration, or nobody to share with: waking a thread costs more than it saves.
-        if (_threads.empty() || count == 1) {
-            const InLoop inLoop(this, 0);
-            for (uint32_t i = 0; i < count; ++i) {
-                fn(i, 0);
-            }
-            return;
-        }
-        {
-            std::lock_guard lock(_mutex);
-            _fn    = &fn;
-            _count = count;
-            _next.store(0, std::memory_order_relaxed);
-            _pending = static_cast<uint32_t>(_threads.size());
-            ++_run;
-        }
-        _wake.notify_all();
-        Drain(0);
-        std::unique_lock lock(_mutex);
-        _done.wait(lock, [this] {
-            return _pending == 0;
-        });
-        _fn = nullptr;
-    }
-
-    void ForkJoinPool::Drain(uint32_t lane) {
-        const InLoop inLoop(this, lane);
-        for (uint32_t i = _next.fetch_add(1, std::memory_order_relaxed); i < _count; i = _next.fetch_add(1, std::memory_order_relaxed)) {
-            (*_fn)(i, lane);
-        }
-    }
-
-    void ForkJoinPool::Work(uint32_t lane) {
-        uint64_t seen = 0;
-        for (;;) {
-            {
-                std::unique_lock lock(_mutex);
-                _wake.wait(lock, [&] {
-                    return _stopping || _run != seen;
-                });
-                if (_stopping) {
-                    return;
-                }
-                seen = _run;
-            }
-            Drain(lane);
-            {
-                std::lock_guard lock(_mutex);
-                if (--_pending == 0) {
-                    _done.notify_one();
-                }
-            }
-        }
+        _executor.ParallelFor(count, fn, context);
     }
 } // namespace Framework::Utils
