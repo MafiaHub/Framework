@@ -15,11 +15,9 @@
 #include <vector>
 
 namespace ViewTextureD3D12Tests {
-    using namespace SharedCopyD3D12Tests;
-    using Framework::GUI::ViewTextureD3D12;
 
     // One game frame that paints the view in memory, as ViewD3D12::Render does. Not drained.
-    inline bool Upload(Game &game, ViewTextureD3D12 &picture, uint32_t color, UINT width, UINT height = kSize) {
+    inline bool Upload(SharedCopyD3D12Tests::Game &game, Framework::GUI::ViewTextureD3D12 &picture, uint32_t color, UINT width, UINT height = SharedCopyD3D12Tests::kSize) {
         const std::vector<uint32_t> pixels(static_cast<size_t>(width) * height, color);
         game.backend.Begin();
         const bool uploaded = picture.Upload(reinterpret_cast<const uint8_t *>(pixels.data()), width, height);
@@ -28,13 +26,13 @@ namespace ViewTextureD3D12Tests {
     }
 
     // Records a read of a texture that rests in PIXEL_SHADER_RESOURCE, as a draw of the view would.
-    inline Drawn Read(Game &game, ID3D12Resource *texture) {
+    inline SharedCopyD3D12Tests::Drawn Read(SharedCopyD3D12Tests::Game &game, ID3D12Resource *texture) {
         const auto desc = texture->GetDesc();
-        Drawn drawn;
+        SharedCopyD3D12Tests::Drawn drawn;
         drawn.width       = static_cast<UINT>(desc.Width);
         drawn.readback    = game.CreateBuffer(D3D12_HEAP_TYPE_READBACK, desc.Height);
-        const auto target = Game::Footprint(drawn.readback.Get(), drawn.width, desc.Height);
-        const auto source = Game::Subresource(texture);
+        const auto target = SharedCopyD3D12Tests::Game::Footprint(drawn.readback.Get(), drawn.width, desc.Height);
+        const auto source = SharedCopyD3D12Tests::Game::Subresource(texture);
         game.backend.Begin();
         auto *list = game.backend.GetGraphicsCommandList();
         Framework::Graphics::TransitionResource(list, texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -53,42 +51,41 @@ namespace ViewTextureD3D12Tests {
 
 // Held queues run again and drain before any check can fail, so a failing one never frees what they still read.
 MODULE(view_texture_d3d12, {
-    using namespace ViewTextureD3D12Tests;
 
     IT("keeps a resized view's old picture until ImGui stopped drawing it and the last list that could has run", {
-        Game game;
+        SharedCopyD3D12Tests::Game game;
         EQUALS(game.Create(), true);
-        auto picture     = std::make_unique<ViewTextureD3D12>(game.backend);
+        auto picture     = std::make_unique<Framework::GUI::ViewTextureD3D12>(game.backend);
         const auto slots = game.backend.GetFreeSRVSlotCount();
 
-        bool painted = Upload(game, *picture, kRed, kSize);
-        ComPtr<ID3D12Resource> old(picture->Get());
+        bool painted = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kRed, SharedCopyD3D12Tests::kSize);
+        Microsoft::WRL::ComPtr<ID3D12Resource> old(picture->Get());
         const auto oldHandle = picture->GetHandle().ptr;
         picture->OnImGuiFrame();
 
         // The frame that resizes swaps at once, with the new picture filled.
-        painted              = painted && Upload(game, *picture, kGreen, kSize * 2);
-        const bool swapped   = picture->Is(kSize * 2, kSize) && picture->GetHandle().ptr != oldHandle;
+        painted              = painted && ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kGreen, SharedCopyD3D12Tests::kSize * 2);
+        const bool swapped   = picture->Is(SharedCopyD3D12Tests::kSize * 2, SharedCopyD3D12Tests::kSize) && picture->GetHandle().ptr != oldHandle;
         const bool drained   = game.backend.WaitForGpu();
-        const bool untilDraw = IsHeld(old.Get());
+        const bool untilDraw = ViewTextureD3D12Tests::IsHeld(old.Get());
 
         // Presents go on drawing ImGui's last frame, which still has the old picture, until the next one is built.
         game.Hold(game.warp.queue.Get());
-        const auto lastDraw = Read(game, old.Get());
+        const auto lastDraw = ViewTextureD3D12Tests::Read(game, old.Get());
         picture->OnImGuiFrame();
         picture->OnImGuiFrame();
-        const bool untilFence   = IsHeld(old.Get());
+        const bool untilFence   = ViewTextureD3D12Tests::IsHeld(old.Get());
         const auto slotsWhile   = game.backend.GetFreeSRVSlotCount();
-        const bool secondResize = Upload(game, *picture, kBlue, kSize);
+        const bool secondResize = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kBlue, SharedCopyD3D12Tests::kSize);
 
         game.Resume();
         const bool ran = game.backend.WaitForGpu();
         picture->OnImGuiFrame();
-        const bool freed     = !IsHeld(old.Get());
+        const bool freed     = !ViewTextureD3D12Tests::IsHeld(old.Get());
         const auto slotsFree = game.backend.GetFreeSRVSlotCount();
-        const auto current   = Read(game, picture->Get());
+        const auto current   = ViewTextureD3D12Tests::Read(game, picture->Get());
         const bool done      = game.backend.WaitForGpu();
-        ViewTextureD3D12::Release(std::move(picture));
+        Framework::GUI::ViewTextureD3D12::Release(std::move(picture));
 
         EQUALS(painted && swapped, true);
         EQUALS(drained && ran && done, true);
@@ -96,19 +93,19 @@ MODULE(view_texture_d3d12, {
         EQUALS(untilFence, true);
         EQUALS(slotsWhile, slots - 2);
         EQUALS(secondResize, false);
-        EQUALS(lastDraw.Pixel(0, 0), kRed);
+        EQUALS(lastDraw.Pixel(0, 0), SharedCopyD3D12Tests::kRed);
         EQUALS(freed, true);
         EQUALS(slotsFree, slots - 1);
-        EQUALS(current.Pixel(kSize * 2 - 1, kSize - 1), kGreen);
+        EQUALS(current.Pixel(SharedCopyD3D12Tests::kSize * 2 - 1, SharedCopyD3D12Tests::kSize - 1), SharedCopyD3D12Tests::kGreen);
         EQUALS(game.backend.GetFreeSRVSlotCount(), slots);
     });
 
     IT("keeps the old picture when no new one is to be had, leaves ImGui its slots, and tries again a second later", {
-        Game game;
+        SharedCopyD3D12Tests::Game game;
         EQUALS(game.Create(), true);
-        auto picture        = std::make_unique<ViewTextureD3D12>(game.backend);
+        auto picture        = std::make_unique<Framework::GUI::ViewTextureD3D12>(game.backend);
         const auto allSlots = game.backend.GetFreeSRVSlotCount();
-        bool painted        = Upload(game, *picture, kRed, kSize);
+        bool painted        = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kRed, SharedCopyD3D12Tests::kSize);
         auto *old           = picture->Get();
 
         // Other views hold all but the last few slots.
@@ -116,15 +113,15 @@ MODULE(view_texture_d3d12, {
         while (game.backend.GetFreeSRVSlotCount() > 8) {
             taken.push_back(game.backend.AllocateSRVSlot());
         }
-        const bool withoutSlot = Upload(game, *picture, kGreen, kSize * 2);
+        const bool withoutSlot = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kGreen, SharedCopyD3D12Tests::kSize * 2);
         const bool keptPicture = picture->Get() == old && picture->GetHandle().ptr != 0;
         const auto leftOver    = game.backend.GetFreeSRVSlotCount();
         for (const int slot : taken) {
             game.backend.FreeSRVSlot(slot);
         }
-        const bool atOnce = Upload(game, *picture, kGreen, kSize * 2);
+        const bool atOnce = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kGreen, SharedCopyD3D12Tests::kSize * 2);
         Sleep(1050);
-        const bool later = Upload(game, *picture, kGreen, kSize * 2);
+        const bool later = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kGreen, SharedCopyD3D12Tests::kSize * 2);
 
         // A size D3D12 refuses stands in for one there is no memory for. The first resize has to be over for it to get that far.
         picture->OnImGuiFrame();
@@ -138,9 +135,9 @@ MODULE(view_texture_d3d12, {
         const bool refused = picture->Copy({nullptr, 1u << 27, 1});
         game.backend.End();
         const bool keptSecond = picture->Get() == second && game.backend.GetFreeSRVSlotCount() == slots;
-        const auto shown      = Read(game, picture->Get());
+        const auto shown      = ViewTextureD3D12Tests::Read(game, picture->Get());
         drained               = game.backend.WaitForGpu() && drained;
-        ViewTextureD3D12::Release(std::move(picture));
+        Framework::GUI::ViewTextureD3D12::Release(std::move(picture));
 
         EQUALS(painted && drained, true);
         EQUALS(withoutSlot, false);
@@ -151,43 +148,43 @@ MODULE(view_texture_d3d12, {
         EQUALS(slots, allSlots - 1);
         EQUALS(refused, false);
         EQUALS(keptSecond, true);
-        EQUALS(shown.Pixel(kSize * 2 - 1, 0), kGreen);
+        EQUALS(shown.Pixel(SharedCopyD3D12Tests::kSize * 2 - 1, 0), SharedCopyD3D12Tests::kGreen);
     });
 
     IT("uploads only into buffers no frame on the GPU still reads", {
-        Game game;
+        SharedCopyD3D12Tests::Game game;
         EQUALS(game.Create(), true);
-        auto picture = std::make_unique<ViewTextureD3D12>(game.backend);
+        auto picture = std::make_unique<Framework::GUI::ViewTextureD3D12>(game.backend);
 
         game.Hold(game.warp.queue.Get());
-        const bool first   = Upload(game, *picture, kRed, kSize);
-        const auto asRed   = Read(game, picture->Get());
-        const bool second  = Upload(game, *picture, kGreen, kSize);
-        const auto asGreen = Read(game, picture->Get());
-        const bool third   = Upload(game, *picture, kRed, kSize);
-        const bool fourth  = Upload(game, *picture, kBlue, kSize);
+        const bool first   = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kRed, SharedCopyD3D12Tests::kSize);
+        const auto asRed   = ViewTextureD3D12Tests::Read(game, picture->Get());
+        const bool second  = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kGreen, SharedCopyD3D12Tests::kSize);
+        const auto asGreen = ViewTextureD3D12Tests::Read(game, picture->Get());
+        const bool third   = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kRed, SharedCopyD3D12Tests::kSize);
+        const bool fourth  = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kBlue, SharedCopyD3D12Tests::kSize);
         game.Resume();
         bool drained       = game.backend.WaitForGpu();
-        const bool retried = Upload(game, *picture, kBlue, kSize);
-        const auto asBlue  = Read(game, picture->Get());
+        const bool retried = ViewTextureD3D12Tests::Upload(game, *picture, SharedCopyD3D12Tests::kBlue, SharedCopyD3D12Tests::kSize);
+        const auto asBlue  = ViewTextureD3D12Tests::Read(game, picture->Get());
         drained            = game.backend.WaitForGpu() && drained;
-        ViewTextureD3D12::Release(std::move(picture));
+        Framework::GUI::ViewTextureD3D12::Release(std::move(picture));
 
         EQUALS(first && second && third, true);
         EQUALS(fourth, false);
         EQUALS(retried && drained, true);
-        EQUALS(asRed.Pixel(0, 0), kRed);
-        EQUALS(asGreen.Pixel(0, 0), kGreen);
-        EQUALS(asBlue.Pixel(0, 0), kBlue);
+        EQUALS(asRed.Pixel(0, 0), SharedCopyD3D12Tests::kRed);
+        EQUALS(asGreen.Pixel(0, 0), SharedCopyD3D12Tests::kGreen);
+        EQUALS(asBlue.Pixel(0, 0), SharedCopyD3D12Tests::kBlue);
     });
 
     IT("lets go of a closed view once the lists from before have run, however much is queued since", {
-        Game game;
+        SharedCopyD3D12Tests::Game game;
         EQUALS(game.Create(), true);
-        auto picture = std::make_unique<ViewTextureD3D12>(game.backend);
-        auto copy    = SharedCopyD3D12::Create(game.backend);
+        auto picture = std::make_unique<Framework::GUI::ViewTextureD3D12>(game.backend);
+        auto copy    = Framework::GUI::SharedCopyD3D12::Create(game.backend);
         EQUALS(copy != nullptr, true);
-        const bool sent = game.Paint(*copy, kRed);
+        const bool sent = game.Paint(*copy, SharedCopyD3D12Tests::kRed);
         game.Settle(*copy);
 
         // The last frame with the view in it, then one the game queues after the view was closed.
@@ -210,8 +207,8 @@ MODULE(view_texture_d3d12, {
         }
         const bool unused  = picture->IsUnused() && copy->IsUnused();
         const auto closing = GetTickCount64();
-        ViewTextureD3D12::Release(std::move(picture));
-        SharedCopyD3D12::Release(std::move(copy));
+        Framework::GUI::ViewTextureD3D12::Release(std::move(picture));
+        Framework::GUI::SharedCopyD3D12::Release(std::move(copy));
         const auto waited = GetTickCount64() - closing;
 
         game.Resume();

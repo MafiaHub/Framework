@@ -21,13 +21,12 @@
 #include <thread>
 
 namespace DX12TexturesTests {
-    using namespace D3D12BackendTests;
 
     // Text on the overlay, as Wrapper draws it. imgui_impl_dx12 can upload the atlas instead, as the reference.
     struct Text {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         Framework::External::ImGUI::DX12Textures textures;
-        ComPtr<ID3D12Resource> readback;
+        Microsoft::WRL::ComPtr<ID3D12Resource> readback;
         ImGuiContext *previous = ImGui::GetCurrentContext();
         ImGuiContext *context  = ImGui::CreateContext();
         bool ready             = false;
@@ -154,17 +153,16 @@ namespace DX12TexturesTests {
 } // namespace DX12TexturesTests
 
 MODULE(dx12_textures, {
-    using namespace DX12TexturesTests;
 
     IT("uploads a new glyph without waiting for a busy queue, and draws it right", {
-        Text expected(false);
+        DX12TexturesTests::Text expected(false);
         EQUALS(expected.ready, true);
         const bool expectedDrawn = expected.Draw("A", 20) && expected.overlay.backend.WaitForGpu();
         const auto onlyA         = expected.Picture();
         const bool expectedAgain = expected.Draw("AB", 20) && expected.overlay.backend.WaitForGpu();
         const auto both          = expected.Picture();
 
-        Text text(true);
+        DX12TexturesTests::Text text(true);
         EQUALS(text.ready, true);
         const bool first = text.Draw("A", 20) && text.overlay.backend.WaitForGpu();
         text.overlay.HoldUntil(1);
@@ -197,7 +195,7 @@ MODULE(dx12_textures, {
     IT("draws an atlas that grew twice while no frame was rendered", {
         // Wide glyphs only: the first ones drawn are what fits the 64x64 target.
         const std::string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        const auto grow           = [&letters](Text &text) {
+        const auto grow           = [&letters](DX12TexturesTests::Text &text) {
             std::vector<int> atlases;
             bool drawn = text.Draw("A", 20);
             // A loading screen, or a GPU too far behind: the game goes on building frames, nothing draws them.
@@ -208,10 +206,10 @@ MODULE(dx12_textures, {
             drawn = text.Draw("AB", 30) && drawn;
             return drawn && text.overlay.backend.WaitForGpu() ? atlases.size() : 0;
         };
-        Text expected(false);
+        DX12TexturesTests::Text expected(false);
         EQUALS(expected.ready, true);
         const auto expectedAtlases = grow(expected);
-        Text text(true);
+        DX12TexturesTests::Text text(true);
         EQUALS(text.ready, true);
         const auto atlases = grow(text);
 
@@ -222,11 +220,11 @@ MODULE(dx12_textures, {
     });
 
     IT("draws nothing until a texture it needs can be created", {
-        Text expected(false);
+        DX12TexturesTests::Text expected(false);
         EQUALS(expected.ready, true);
         const bool expectedDrawn = expected.Draw("A", 20) && expected.overlay.backend.WaitForGpu();
 
-        Text text(true);
+        DX12TexturesTests::Text text(true);
         EQUALS(text.ready, true);
         auto &backend = text.overlay.backend;
         std::vector<int> taken;
@@ -249,7 +247,7 @@ MODULE(dx12_textures, {
 
     IT("keeps an outgrown atlas until the lists that read it have run, and returns every SRV slot", {
         const std::string pangram = "The quick brown fox jumps over the lazy dog 0123456789";
-        Text text(true);
+        DX12TexturesTests::Text text(true);
         EQUALS(text.ready, true);
         const auto freeSlots = text.overlay.backend.GetFreeSRVSlotCount();
         bool drawn           = true;
@@ -276,7 +274,7 @@ MODULE(dx12_textures, {
 
     IT("draws the same glyphs as imgui_impl_dx12 when uploads share the ring with frames still on the GPU", {
         const std::string pangram = "The quick brown fox jumps over the lazy dog 0123456789";
-        const auto run            = [&pangram](Text &text, bool behind) {
+        const auto run            = [&pangram](DX12TexturesTests::Text &text, bool behind) {
             bool drawn = true;
             for (UINT64 frame = 1; frame <= 40; ++frame) {
                 if (behind) {
@@ -290,10 +288,10 @@ MODULE(dx12_textures, {
             }
             return drawn && (behind ? text.overlay.ReleaseAndDrain() : text.overlay.backend.WaitForGpu());
         };
-        Text expected(false);
+        DX12TexturesTests::Text expected(false);
         EQUALS(expected.ready, true);
         const bool expectedDrawn = run(expected, false);
-        Text text(true);
+        DX12TexturesTests::Text text(true);
         EQUALS(text.ready, true);
         const bool drawn = run(text, true);
 

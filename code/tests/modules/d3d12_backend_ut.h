@@ -233,7 +233,7 @@ namespace D3D12BackendTests {
     // The backend on a queue the test can hold up, like a GPU that has fallen behind.
     struct Overlay {
         Device warp;
-        ComPtr<ID3D12Fence> gate;
+        Microsoft::WRL::ComPtr<ID3D12Fence> gate;
         std::unique_ptr<FakeSwapChain> chain;
         Framework::Graphics::D3D12Backend backend;
         // Frames Begin handed out while a list it promises has finished still ran.
@@ -325,7 +325,7 @@ MODULE(d3d12_backend, {
     // Each test below lets the queue run and drains it before any check can fail.
 
     IT("draws every present of 4x frame generation while the GPU is three game frames behind", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
 
         constexpr UINT64 kPresents = 60;
@@ -350,7 +350,7 @@ MODULE(d3d12_backend, {
     });
 
     IT("skips frames without waiting while the GPU is stuck, and draws again after it", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
         const int contexts = overlay.backend.NumFramesInFlight();
 
@@ -377,21 +377,21 @@ MODULE(d3d12_backend, {
     });
 
     IT("holds the command queue from Init to Shutdown, as the game may free its own first", {
-        Overlay freedFirst;
+        D3D12BackendTests::Overlay freedFirst;
         EQUALS(freedFirst.Create(), true);
         const bool held    = freedFirst.warp.queue.Reset() > 0;
         const bool drained = held && freedFirst.backend.WaitForGpu();
         EQUALS(held, true);
         EQUALS(drained, true);
 
-        Overlay freedLast;
+        D3D12BackendTests::Overlay freedLast;
         EQUALS(freedLast.Create(), true);
         freedLast.backend.Shutdown();
         EQUALS(freedLast.warp.queue.Reset(), 0ul);
     });
 
     IT("draws on a replacement swapchain with more buffers than the first", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
         const bool acquired = overlay.Frame(5);
         const bool drained  = overlay.backend.WaitForGpu();
@@ -400,7 +400,7 @@ MODULE(d3d12_backend, {
     });
 
     IT("draws again after a command list that failed to close", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
 
         overlay.backend.Begin();
@@ -428,10 +428,10 @@ MODULE(d3d12_backend, {
         desc.MipLevels        = 1;
         desc.SampleDesc.Count = 1;
         desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        ComPtr<ID3D12Resource> written;
+        Microsoft::WRL::ComPtr<ID3D12Resource> written;
         overlay.warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&written));
         overlay.backend.Begin();
-        ComPtr<ID3D12GraphicsCommandList2> list;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list;
         overlay.backend.GetGraphicsCommandList()->QueryInterface(IID_PPV_ARGS(&list));
         const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write {written->GetGPUVirtualAddress(), 42};
         list->WriteBufferImmediate(1, &write, nullptr);
@@ -449,9 +449,9 @@ MODULE(d3d12_backend, {
     });
 
     IT("stops drawing once the device is removed", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
-        ComPtr<ID3D12Device5> device;
+        Microsoft::WRL::ComPtr<ID3D12Device5> device;
         EQUALS(SUCCEEDED(overlay.warp.device.As(&device)), true);
 
         const bool before = overlay.Frame(0);
