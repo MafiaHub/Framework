@@ -28,10 +28,10 @@
 # tree, so bumping the pin here and reconfiguring incrementally would silently
 # keep the old release. This file is the single source of truth, and there is no
 # reason to let -D override the wire format of the protocol.
-set(MAFIANET_PIN_VERSION "1.0.0") # ECS-first replication on Flecs, built-in RPC, encrypted IPv6 transport; ReplicaManager3/RPC4 removed (major: protocol 8, new API/ABI)
+set(MAFIANET_PIN_VERSION "1.0.1") # Admission gate, SnapshotApplied, network id lookups, ViewerFilter, SetOwner by guid, ThreadPoolExecutor (ECS wire 3 -> 4: not wire-compatible with 1.0.0)
 
-set(MAFIANET_PIN_SHA256_linux-x86_64 "82b59438b14aabf229ff4f1ddd2210fe07d648411c9ba9ea656c69db0ccbd900")
-set(MAFIANET_PIN_SHA256_macos-arm64 "a27db8aecfb50f8021efe1ceb2ed08c60bd85c5be77b2dbd86b88b47e90d3304")
-set(MAFIANET_PIN_SHA256_macos-x86_64 "fcf942fa4d8725554f55016af1f9779de72683b64d8ee9caec7a14056b9a0cb6")
-set(MAFIANET_PIN_SHA256_windows-x64 "28873b219bb61c529cab3354e1cbc3de9174dbff454fd27ebd6b17d59ddf12de")
-set(MAFIANET_PIN_SHA256_windows-x86 "52b02d09668e7f37f7247d9e04c5574ad64d32592e3a4a28a477be29c63ac2b5")
+set(MAFIANET_PIN_SHA256_linux-x86_64 "c5337714d7799e7f80e43f843964e35e45230e542bea01ccc374f9466c08eb0e")
+set(MAFIANET_PIN_SHA256_macos-arm64 "ecd8867314fdf37c7d1d94c300006bbacfb88b89dbd3b4142528b14b1f61c527")
+set(MAFIANET_PIN_SHA256_macos-x86_64 "1d1937d26e391a844262814cbce339c4b729adf2ca4adc08aec2f7b42523b985")
+set(MAFIANET_PIN_SHA256_windows-x64 "e1c0cbeb3e1872a3775cbac63d585fd3151159df09186e214de047b6b38ec39f")
+set(MAFIANET_PIN_SHA256_windows-x86 "34827becdca7010127443312acfc50a8a9d2eb7524e40f4cf9edd99f5cbc5aa7")
