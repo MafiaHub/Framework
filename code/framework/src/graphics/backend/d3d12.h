@@ -25,6 +25,11 @@ namespace Framework::Graphics {
         // handed to web views via AllocateSRVSlot.
         static constexpr UINT kExtraSrvSlots = 64;
 
+        // Overlay lists that can be on the GPU at once. Not the back buffer count: our lists queue behind
+        // the game's work, and frame generation presents up to 6 times per game frame. Enough for a GPU
+        // 3 game frames behind (18), plus one more game frame.
+        static constexpr UINT kFramesInFlight = 24;
+
       private:
         // Valid only on the render thread, inside Present: the game can free its swapchain
         // (exit, mode change) and keep ticking before a Present hands us the replacement.
@@ -34,12 +39,17 @@ namespace Framework::Graphics {
         ID3D12DescriptorHeap *_rtvHeap          = nullptr;
         ID3D12DescriptorHeap *_srvHeap          = nullptr;
         ID3D12GraphicsCommandList *_commandList = nullptr;
-        ID3D12CommandQueue *_commandQueue       = nullptr;
+        // Held: the game, or a frame generation provider, can free it before the last WaitForGpu().
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> _commandQueue;
 
         // Signalled on the game's queue after each overlay list, so resources a
         // frame reads can be held until that frame has run.
         ID3D12Fence *_frameFence = nullptr;
-        UINT64 _frameFenceValue  = 0;
+        std::atomic<UINT64> _frameFenceValue {0}; // the GUI reads it on the game thread
+        bool _signalOwed      = false;
+        bool _removedLogged   = false;
+        UINT _skippedFrames   = 0; // since the last log of them
+        UINT64 _skipsLoggedAt = 0;
 
         UINT _srvDescriptorSize = 0;
         UINT _srvHeapSize       = 0;
@@ -49,10 +59,12 @@ namespace Framework::Graphics {
 
         struct FrameContext {
             ID3D12CommandAllocator *_commandAllocator = nullptr;
-            D3D12_CPU_DESCRIPTOR_HANDLE _mainRenderTargetDescriptor;
         };
 
+        // A ring advanced by each submitted list, so a context's last list is the one kFramesInFlight back.
         std::vector<FrameContext> _frameContext;
+        // One is enough: a list records an RTV's contents when it is bound, so Begin() may rewrite it for the next frame.
+        D3D12_CPU_DESCRIPTOR_HANDLE _renderTargetDescriptor {};
         D3D12_RESOURCE_BARRIER _barrier {};
 
         // acquired fresh in Begin(), released in End(); never held across frames
@@ -72,18 +84,21 @@ namespace Framework::Graphics {
         std::atomic<DXGI_COLOR_SPACE_TYPE> _outputColorSpace {DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709};
 
         void RefreshBackBufferDesc();
+        const FrameContext &CurrentFrameContext() const {
+            return _frameContext[_frameFenceValue % kFramesInFlight];
+        }
 
       public:
         bool Init(const Framework::Graphics::RendererConfiguration &opts) override;
         void Shutdown() override;
         void Update() override;
+        // Never waits. GetCurrentBackBuffer() is set after it only when every overlay list submitted
+        // NumFramesInFlight() or more frames ago has finished on the GPU; otherwise the frame is skipped.
         void Begin();
         void End();
         int NumFramesInFlight() const;
 
-        // Render thread only. Repoint after the game recreates its swapchain (fullscreen /
-        // mode toggles). Assumes the same buffer count as Init — Begin() guards against
-        // a larger one rather than rebuilding the frame state.
+        // Render thread only. Repoint after the game recreates its swapchain (fullscreen / mode toggles).
         IDXGISwapChain3 *GetSwapChain() const {
             return _swapChain;
         }
@@ -130,7 +145,7 @@ namespace Framework::Graphics {
         }
 
         ID3D12CommandQueue *GetCommandQueue() const {
-            return _commandQueue;
+            return _commandQueue.Get();
         }
 
         ID3D12Fence *GetFrameFence() const {
@@ -146,7 +161,8 @@ namespace Framework::Graphics {
             return _commandList;
         }
 
-        // The back buffer index the last Begin() read.
+        // The back buffer index the last Begin() read. Says nothing about which frames the GPU has
+        // finished: track a per-frame resource with GetPendingFrameFenceValue().
         UINT GetCurrentFrameIndex() const {
             return _currentFrameIndex;
         }
@@ -173,7 +189,7 @@ namespace Framework::Graphics {
         }
 
         D3D12_CPU_DESCRIPTOR_HANDLE GetCurrentRenderTarget() const {
-            return _frameContext[GetCurrentFrameIndex()]._mainRenderTargetDescriptor;
+            return _renderTargetDescriptor;
         }
 
         // Drain the GPU queue before freeing resources in-flight lists may use.

@@ -71,6 +71,7 @@ namespace Framework::GUI::CEF {
         std::mutex _popupMutex;
         bool _popupVisible = false;
         CefRect _popupRect;
+        uint32_t _popupGeneration = 0;
 
         // Software path, CEF UI thread only: the popup's own pixels, and the page
         // pixels it covers in _pixelData so they can be put back when it moves or
@@ -124,6 +125,9 @@ namespace Framework::GUI::CEF {
 
         // Where the popup is drawn, in view coordinates; false while none is open.
         bool GetPopupRect(CefRect &rect);
+
+        // Counts popups opening and closing, to tell one from another that opened in its place.
+        uint32_t GetPopupGeneration();
 
         [[nodiscard]] std::lock_guard<std::mutex> LockTexture() {
             return std::lock_guard<std::mutex>(_textureMutex);

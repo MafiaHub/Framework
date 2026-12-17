@@ -403,6 +403,7 @@ namespace Framework::GUI::CEF {
         {
             std::lock_guard<std::mutex> popupLock(_popupMutex);
             _popupVisible = show;
+            ++_popupGeneration;
             if (!show) {
                 _popupRect = CefRect();
             }
@@ -465,6 +466,11 @@ namespace Framework::GUI::CEF {
         if (accelerated && browser) {
             browser->GetHost()->Invalidate(PET_VIEW);
         }
+    }
+
+    uint32_t RenderHandler::GetPopupGeneration() {
+        std::lock_guard<std::mutex> popupLock(_popupMutex);
+        return _popupGeneration;
     }
 
     bool RenderHandler::GetPopupRect(CefRect &rect) {

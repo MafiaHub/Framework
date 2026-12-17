@@ -15,6 +15,7 @@
 #include <utils/error.h>
 #include <utils/result.h>
 
+#include "dx12_textures.h"
 #include "font_family.h"
 #include "graphics/backend/d3d12_ui_compositor.h"
 #include "graphics/types.h"
@@ -115,6 +116,7 @@ namespace Framework::External::ImGUI {
 
         int _dx12RtvFormat = 0;
         Graphics::D3D12UICompositor _dx12Compositor;
+        DX12Textures _dx12Textures;
         std::atomic<float> _hdrUIBrightnessScale {1.0f};
         void InitDX12Backend();
         void SyncDX12RtvFormat();

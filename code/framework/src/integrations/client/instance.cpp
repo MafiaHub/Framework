@@ -468,9 +468,9 @@ namespace Framework::Integrations::Client {
             _webManager->Shutdown();
         }
 
-        // Also before the renderer: ImGui frees its font atlas through wrapper.cpp's
-        // SRV callbacks, which read the heap and device off D3D12Backend. Shutdown()
-        // nulls both, so freeing the atlas after it faults.
+        // Also before the renderer: ImGui's font atlas hands its SRV slots back to
+        // D3D12Backend, and draining the GPU for it needs the queue and device that
+        // Shutdown() releases.
         if (_imguiApp && _imguiApp->IsInitialized()) {
             Client::Scripting::Builtins::Fonts::SetTarget({}, {});
             _imguiApp->Shutdown();

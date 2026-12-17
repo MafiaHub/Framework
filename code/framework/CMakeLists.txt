@@ -152,6 +152,8 @@ list(APPEND FRAMEWORK_CLIENT_SRC
     src/gui/backend/view_d3d9.cpp
     src/gui/backend/view_d3d11.cpp
     src/gui/backend/view_d3d12.cpp
+    src/gui/backend/shared_copy_d3d12.cpp
+    src/gui/backend/view_texture_d3d12.cpp
     src/gui/cef/app.cpp
     src/gui/cef/renderer_app.cpp
     src/gui/cef/client.cpp
@@ -177,6 +179,7 @@ if(WIN32)
         src/graphics/backend/d3d12.cpp
         src/graphics/backend/d3d12_ui_compositor.cpp
         src/graphics/backend/d3d12_image.cpp
+        src/external/imgui/dx12_textures.cpp
         src/utils/hooking/hook_function.cpp
         src/utils/hooking/hooking_patterns.cpp
         src/utils/hooking/pattern_table.cpp

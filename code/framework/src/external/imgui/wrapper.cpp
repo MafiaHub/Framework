@@ -32,32 +32,6 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace Framework::External::ImGUI {
-    namespace {
-#ifdef FW_IMGUI_DX12
-        // Give ImGui 1.92's dynamic font atlas (RendererHasTextures) the backend's SRV slot
-        // pool; the legacy single-descriptor init clears the flag and asserts on atlas rebuild.
-        void ImGuiAllocSRV(ImGui_ImplDX12_InitInfo *info, D3D12_CPU_DESCRIPTOR_HANDLE *outCpu, D3D12_GPU_DESCRIPTOR_HANDLE *outGpu) {
-            auto *backend  = static_cast<Graphics::D3D12Backend *>(info->UserData);
-            const int slot = backend->AllocateSRVSlot();
-            IM_ASSERT(slot >= 0 && "D3D12 SRV descriptor heap exhausted");
-            if (slot < 0) {
-                *outCpu = {};
-                *outGpu = {};
-                return;
-            }
-            *outCpu = backend->GetSRVSlotCPUHandle(slot);
-            *outGpu = backend->GetSRVSlotGPUHandle(slot);
-        }
-
-        void ImGuiFreeSRV(ImGui_ImplDX12_InitInfo *info, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE) {
-            auto *backend       = static_cast<Graphics::D3D12Backend *>(info->UserData);
-            const auto base     = backend->GetSRVHeap()->GetCPUDescriptorHandleForHeapStart();
-            const UINT descSize = backend->GetDevice()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            backend->FreeSRVSlot(static_cast<int>((cpu.ptr - base.ptr) / descSize)); // slot = handle offset from heap start
-        }
-#endif
-    } // namespace
-
     Utils::Result<void, Framework::Error> Wrapper::Init(Config &config) {
         if (isContextInitialized) {
             return {};
@@ -163,6 +137,7 @@ namespace Framework::External::ImGUI {
                 return;
             }
             _dx12Compositor.Reset();
+            _dx12Textures.Reset(*_config.renderer->GetD3D12Backend());
             ImGui_ImplDX12_Shutdown();
         } break;
 #endif
@@ -243,9 +218,9 @@ namespace Framework::External::ImGUI {
         initInfo.NumFramesInFlight    = renderBackend->NumFramesInFlight();
         initInfo.RTVFormat            = rtvFormat;
         initInfo.SrvDescriptorHeap    = renderBackend->GetSRVHeap();
-        initInfo.UserData             = renderBackend;
-        initInfo.SrvDescriptorAllocFn = ImGuiAllocSRV;
-        initInfo.SrvDescriptorFreeFn  = ImGuiFreeSRV;
+        // Asked for by Init, never called: DX12Textures owns the textures and their SRV slots.
+        initInfo.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo *, D3D12_CPU_DESCRIPTOR_HANDLE *, D3D12_GPU_DESCRIPTOR_HANDLE *) {};
+        initInfo.SrvDescriptorFreeFn  = [](ImGui_ImplDX12_InitInfo *, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_GPU_DESCRIPTOR_HANDLE) {};
         ImGui_ImplDX12_Init(&initInfo);
     }
 
@@ -258,6 +233,7 @@ namespace Framework::External::ImGUI {
         if (!renderBackend->WaitForGpu()) {
             return;
         }
+        _dx12Textures.Reset(*renderBackend);
         ImGui_ImplDX12_Shutdown();
         InitDX12Backend();
     }
@@ -330,6 +306,10 @@ namespace Framework::External::ImGUI {
                 // SyncDX12RtvFormat may defer a rebuild if its GPU drain fails.
                 return Framework::Error("DX12 UI render-target format change is pending");
             }
+            if (!_dx12Textures.Update(*renderBackend)) {
+                return Framework::Error("Could not create the DX12 UI textures");
+            }
+            drawData->Textures    = nullptr; // done above, so imgui_impl_dx12 has none to upload
             const bool composited = output != Graphics::D3D12UICompositor::Output::Sdr;
             if (composited) {
                 const auto width = static_cast<UINT>(description.Width);
