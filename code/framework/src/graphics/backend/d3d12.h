@@ -59,11 +59,12 @@ namespace Framework::Graphics {
 
         struct FrameContext {
             ID3D12CommandAllocator *_commandAllocator = nullptr;
-            D3D12_CPU_DESCRIPTOR_HANDLE _mainRenderTargetDescriptor;
         };
 
         // A ring advanced by each submitted list, so a context's last list is the one kFramesInFlight back.
         std::vector<FrameContext> _frameContext;
+        // One is enough: a list records an RTV's contents when it is bound, so Begin() may rewrite it for the next frame.
+        D3D12_CPU_DESCRIPTOR_HANDLE _renderTargetDescriptor {};
         D3D12_RESOURCE_BARRIER _barrier {};
 
         // acquired fresh in Begin(), released in End(); never held across frames
@@ -188,7 +189,7 @@ namespace Framework::Graphics {
         }
 
         D3D12_CPU_DESCRIPTOR_HANDLE GetCurrentRenderTarget() const {
-            return CurrentFrameContext()._mainRenderTargetDescriptor;
+            return _renderTargetDescriptor;
         }
 
         // Drain the GPU queue before freeing resources in-flight lists may use.

@@ -69,7 +69,7 @@ namespace Framework::Graphics {
         {
             D3D12_DESCRIPTOR_HEAP_DESC desc {};
             desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-            desc.NumDescriptors = kFramesInFlight;
+            desc.NumDescriptors = 1;
             desc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
             desc.NodeMask       = 1;
 
@@ -77,14 +77,8 @@ namespace Framework::Graphics {
                 return false;
             }
 
-            const auto rtvDescriptorSize          = pD3DDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-            D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = _rtvHeap->GetCPUDescriptorHandleForHeapStart();
-
-            // reserve one RTV slot per frame; the back buffer is bound fresh in Begin()
-            for (UINT i = 0; i < kFramesInFlight; i++) {
-                _frameContext[i]._mainRenderTargetDescriptor = rtvHandle;
-                rtvHandle.ptr += rtvDescriptorSize;
-            }
+            // the back buffer is bound fresh in Begin()
+            _renderTargetDescriptor = _rtvHeap->GetCPUDescriptorHandleForHeapStart();
         }
 
         {
@@ -207,7 +201,7 @@ namespace Framework::Graphics {
             Framework::Logging::GetLogger(FRAMEWORK_INNER_GRAPHICS)->error("D3D12Backend::Begin, GetBuffer failed; skipping frame");
             return;
         }
-        _device->CreateRenderTargetView(_currentBackBuffer, nullptr, currentFrameContext._mainRenderTargetDescriptor);
+        _device->CreateRenderTargetView(_currentBackBuffer, nullptr, _renderTargetDescriptor);
 
         _barrier.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         _barrier.Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
@@ -229,7 +223,7 @@ namespace Framework::Graphics {
             _commandList = list;
         }
         _commandList->ResourceBarrier(1, &_barrier);
-        _commandList->OMSetRenderTargets(1, &currentFrameContext._mainRenderTargetDescriptor, FALSE, nullptr);
+        _commandList->OMSetRenderTargets(1, &_renderTargetDescriptor, FALSE, nullptr);
         _commandList->SetDescriptorHeaps(1, &_srvHeap);
     }
 
