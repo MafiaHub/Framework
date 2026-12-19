@@ -67,6 +67,13 @@ target_include_directories(FrameworkValueTransferBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkValueTransferBench Framework FrameworkServer libnode)
 target_compile_definitions(FrameworkValueTransferBench PRIVATE NODE_WANT_INTERNALS=1)
 
+# Not a test: what the scripting layer's hot paths cost, from starting a runtime to wrapping an entity
+# (see the file). Build it in RelWithDebInfo or Release.
+add_executable(FrameworkScriptingBench bench/scripting_bench.cpp)
+target_include_directories(FrameworkScriptingBench PRIVATE ../framework/src)
+target_link_libraries(FrameworkScriptingBench Framework FrameworkServer libnode)
+target_compile_definitions(FrameworkScriptingBench PRIVATE NODE_WANT_INTERNALS=1)
+
 # Not a test: what a log call costs its caller while the outputs keep up, fall behind and stall (see the
 # file). Build it in RelWithDebInfo or Release.
 add_executable(FrameworkLoggingBench bench/logging_bench.cpp)

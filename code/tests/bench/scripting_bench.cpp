@@ -1,0 +1,271 @@
+/*
+ * MafiaHub OSS license
+ * Copyright (c) 2021-2026, MafiaHub. All rights reserved.
+ *
+ * This file comes from MafiaHub, hosted at https://github.com/MafiaHub/Framework.
+ * See LICENSE file in the source repository for information regarding licensing.
+ */
+
+// What the scripting layer's hot paths cost: starting a resource's runtime, an event and an export
+// call within a resource and across two, and the vector and entity bindings a gamemode calls every
+// tick.
+//
+// Two resources run from disk, each in its own runtime, set up as a server sets them up. The loops
+// are script, written against the public API; only what a mod would bind itself (a native returning
+// or taking a vector, one wrapping an entity) is bound here, on `Bench`. Build it in RelWithDebInfo
+// or Release; a Debug number says little.
+
+#include "logging/logger.h"
+#include "scripting/builtins/builtins.h"
+#include "scripting/builtins/entity.h"
+#include "scripting/builtins/exports.h"
+#include "scripting/builtins/imports.h"
+#include "scripting/node_engine.h"
+#include "scripting/resource/resource_manager.h"
+
+#include <v8pp/function.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <string>
+
+namespace {
+    using Clock = std::chrono::steady_clock;
+
+    constexpr int kWarmupRounds   = 10;
+    constexpr int kTimedRounds    = 15;
+    constexpr int kRuntimePairs   = 20;
+    constexpr int kCrossingLoop   = 100000;
+    constexpr int kBindingLoop    = 1000000;
+    constexpr const char *kCaller = "bench-caller";
+    constexpr const char *kCallee = "bench-callee";
+
+    // `expected` is what the row's function returns after `n` iterations; `counter`, when set, names a
+    // function whose result the round must have advanced by `n`. A row that got faster by no longer
+    // doing its work fails instead of printing.
+    struct Row {
+        const char *name;
+        const char *function;
+        int iterations;
+        double (*expected)(double n);
+        const char *counter = nullptr;
+    };
+
+    const Row kRows[] = {
+        {"event, handler in same resource", "emitSame", kCrossingLoop, [](double n) { return n; }, "handledSame"},
+        {"event, handler in other resource", "emitOther", kCrossingLoop, [](double n) { return n; }, "handledOther"},
+        {"export call, 2 numbers", "exportNumbers", kCrossingLoop, [](double n) { return n * (n - 1) / 2 + 2 * n; }},
+        {"export call, small record", "exportRecord", kCrossingLoop, [](double n) { return 100 * n; }},
+        {"new Vector3(1,2,3)", "construct", kBindingLoop, [](double) { return 6.0; }},
+        {"a.add(b)", "add", kBindingLoop, [](double n) { return 1 + 0.5 * n; }},
+        {"v.x read", "readX", kBindingLoop, [](double n) { return 0.5 * n; }},
+        {"native returning Vector3", "nativeReturning", kBindingLoop, [](double) { return 2.0; }},
+        {"native taking Vector3", "nativeTaking", kBindingLoop, [](double n) { return 0.25 * n; }},
+        {"same entity wrapped again", "wrapEntity", kBindingLoop, [](double) { return 1.0; }},
+    };
+
+    const char *kCalleeScript = R"(
+        let handled = 0;
+        Events.on('benchOther', () => { ++handled; });
+        Exports.register('handled', () => handled);
+        Exports.register('sum', (a, b) => a + b);
+        Exports.register('health', (record) => record.health);
+    )";
+
+    const char *kCallerScript = R"(
+        const callee = Imports.get('bench-callee');
+        let handled = 0;
+        Events.on('benchSame', () => { ++handled; });
+        const a = new Vector3(1, 2, 3);
+        const b = new Vector3(0.5, 0.25, 0.125);
+        const record = { id: 7, name: 'player7', health: 100 };
+        globalThis.__bench = {
+            handledSame() { return handled; },
+            handledOther() { return callee.handled(); },
+            emitSame(n) { for (let i = 0; i < n; ++i) Events.emit('benchSame', i); return n; },
+            emitOther(n) { for (let i = 0; i < n; ++i) Events.emit('benchOther', i); return n; },
+            exportNumbers(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.sum(i, 2); return sum; },
+            exportRecord(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.health(record); return sum; },
+            construct(n) { let last; for (let i = 0; i < n; ++i) last = new Vector3(1, 2, 3); return last.x + last.y + last.z; },
+            add(n) { a.set(1, 2, 3); for (let i = 0; i < n; ++i) a.add(b); return a.x; },
+            readX(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += b.x; return sum; },
+            nativeReturning(n) { let last; for (let i = 0; i < n; ++i) last = Bench.position(); return last.y; },
+            nativeTaking(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += Bench.height(b); return sum; },
+            wrapEntity(n) { let last; for (let i = 0; i < n; ++i) last = Bench.entity(); return last.id; },
+        };
+    )";
+
+    Framework::Scripting::Builtins::Vector3 Position() {
+        return Framework::Scripting::Builtins::Vector3(1.0f, 2.0f, 3.0f);
+    }
+
+    float Height(const Framework::Scripting::Builtins::Vector3 &position) {
+        return position.getY();
+    }
+
+    v8::Local<v8::Value> WrapEntity(v8::Isolate *isolate) {
+        return Framework::Scripting::Builtins::Entity::GetClass(isolate).import_external(isolate, new Framework::Scripting::Builtins::Entity(1));
+    }
+
+    void WriteResource(const std::filesystem::path &root, const std::string &name, const std::string &mafiahub, const char *script) {
+        std::filesystem::create_directories(root / name);
+        std::ofstream(root / name / "package.json") << "{\"name\":\"" << name << "\",\"version\":\"1.0.0\",\"mafiahub\":{\"server\":\"main.js\"," << mafiahub << "}}";
+        std::ofstream(root / name / "main.js") << script;
+    }
+
+    // The bindings a server gives every runtime, as far as the rows reach them, and `Bench`.
+    void InstallBindings(Framework::Scripting::Engine *engine, Framework::Scripting::ResourceManager &manager) {
+        v8::Isolate *isolate = engine->GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = engine->GetContext();
+        v8::Context::Scope contextScope(context);
+        v8::Local<v8::Object> global = context->Global();
+
+        Framework::Scripting::Builtins::RegisterValueTypes(isolate, global);
+        manager.GetEvents().Register(isolate, context, global, &manager);
+        Framework::Scripting::Builtins::Imports::Register(isolate, context, global, &manager);
+        Framework::Scripting::Builtins::Exports::Register(isolate, context, global, &manager);
+        Framework::Scripting::Builtins::Entity::GetClass(isolate);
+
+        v8::Local<v8::Object> bench = v8::Object::New(isolate);
+        bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "position"), v8pp::wrap_function(isolate, "position", &Position)).Check();
+        bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "height"), v8pp::wrap_function(isolate, "height", &Height)).Check();
+        bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "entity"), v8pp::wrap_function(isolate, "entity", &WrapEntity)).Check();
+        global->Set(context, v8::String::NewFromUtf8Literal(isolate, "Bench"), bench).Check();
+    }
+
+    void Print(const char *name, double value, const char *unit) {
+        std::printf("%-44s %10.2f %s\n", name, value, unit);
+        std::fflush(stdout);
+    }
+
+    // A round is kRuntimePairs pairs; the best round's mean.
+    void MeasureRuntime(Framework::Scripting::NodeEngine &engine) {
+        double best = std::numeric_limits<double>::max();
+        for (int round = 0; round < kWarmupRounds + kTimedRounds; ++round) {
+            const auto start = Clock::now();
+            for (int i = 0; i < kRuntimePairs; ++i) {
+                if (!engine.CreateResourceRuntime("bench-spare")) {
+                    std::fprintf(stderr, "runtime create failed: %s\n", engine.GetLastError().c_str());
+                    std::exit(1);
+                }
+                engine.DestroyResourceRuntime("bench-spare");
+            }
+            const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            if (round >= kWarmupRounds) {
+                best = std::min(best, elapsed);
+            }
+        }
+        Print("runtime create+destroy", best / kRuntimePairs, "ms");
+    }
+
+    // Calls one of the caller's `__bench` functions; the caller's scopes are open.
+    double CallBench(v8::Isolate *isolate, v8::Local<v8::Context> context, const Row &row, const char *function, int argument, double *elapsedNs = nullptr) {
+        v8::TryCatch tryCatch(isolate);
+        v8::Local<v8::Object> bench  = context->Global()->Get(context, v8::String::NewFromUtf8Literal(isolate, "__bench")).ToLocalChecked().As<v8::Object>();
+        v8::Local<v8::Function> call = bench->Get(context, v8::String::NewFromUtf8(isolate, function).ToLocalChecked()).ToLocalChecked().As<v8::Function>();
+        v8::Local<v8::Value> value   = v8::Integer::New(isolate, argument);
+
+        const auto start                  = Clock::now();
+        v8::MaybeLocal<v8::Value> outcome = call->Call(context, bench, 1, &value);
+        const auto end                    = Clock::now();
+        v8::Local<v8::Value> result;
+        if (!outcome.ToLocal(&result)) {
+            v8::String::Utf8Value message(isolate, tryCatch.Exception());
+            std::fprintf(stderr, "%s: %s threw: %s\n", row.name, function, *message ? *message : "?");
+            std::exit(1);
+        }
+        if (elapsedNs != nullptr) {
+            *elapsedNs = std::chrono::duration<double, std::nano>(end - start).count();
+        }
+        return result->NumberValue(context).FromMaybe(std::numeric_limits<double>::quiet_NaN());
+    }
+
+    // One round of a row: the caller's loop, entered the way the engine enters a resource. Nanoseconds.
+    double RunRound(Framework::Scripting::NodeEngine &engine, const Row &row) {
+        v8::Isolate *isolate = engine.GetResourceRuntime(kCaller)->GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = engine.GetContext();
+        v8::Context::Scope contextScope(context);
+
+        // The counter is read around the timed call, not inside it.
+        const double before = row.counter != nullptr ? CallBench(isolate, context, row, row.counter, 0) : 0;
+        double elapsed      = 0;
+        const double result = CallBench(isolate, context, row, row.function, row.iterations, &elapsed);
+        const double after  = row.counter != nullptr ? CallBench(isolate, context, row, row.counter, 0) : row.iterations;
+
+        const double expected = row.expected(row.iterations);
+        if (result != expected) {
+            std::fprintf(stderr, "%s: returned %.17g, expected %.17g\n", row.name, result, expected);
+            std::exit(1);
+        }
+        if (after - before != row.iterations) {
+            std::fprintf(stderr, "%s: %.17g handlers ran, expected %d\n", row.name, after - before, row.iterations);
+            std::exit(1);
+        }
+        return elapsed;
+    }
+
+    void Measure(Framework::Scripting::NodeEngine &engine, const Row &row) {
+        double best = std::numeric_limits<double>::max();
+        for (int round = 0; round < kWarmupRounds + kTimedRounds; ++round) {
+            const double elapsed = RunRound(engine, row);
+            if (round >= kWarmupRounds) {
+                best = std::min(best, elapsed);
+            }
+            // Outside the timing, as between two server ticks: what the round left queued runs here.
+            engine.Tick();
+        }
+        Print(row.name, best / row.iterations, "ns");
+    }
+} // namespace
+
+int main(int, char **argv) {
+    Framework::Logging::GetInstance()->PauseLogging(true);
+
+    // Next to the executable, so inside the build tree.
+    const std::filesystem::path resources = std::filesystem::absolute(argv[0]).parent_path() / "scripting_bench_resources";
+    std::filesystem::remove_all(resources);
+    WriteResource(resources, kCallee, "\"exports\":[\"handled\",\"sum\",\"health\"]", kCalleeScript);
+    WriteResource(resources, kCaller, "\"resourceDependencies\":[{\"name\":\"bench-callee\"}]", kCallerScript);
+
+    Framework::Scripting::NodeEngine engine;
+    if (engine.Init() != Framework::Scripting::ScriptingError::SCRIPTING_NONE) {
+        std::fprintf(stderr, "engine init failed: %s\n", engine.GetLastError().c_str());
+        return 1;
+    }
+    Framework::Scripting::Builtins::RegisterTransferTypes();
+    {
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = resources.generic_string();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        InstallBindings(&engine, manager);
+        engine.SetRuntimeSetupCallback([&manager](Framework::Scripting::Engine *target) {
+            InstallBindings(target, manager);
+        });
+
+        manager.DiscoverResources();
+        if (!manager.StartResource(kCaller)) {
+            std::fprintf(stderr, "the bench resources did not start\n");
+            return 1;
+        }
+
+        MeasureRuntime(engine);
+        for (const Row &row : kRows) {
+            Measure(engine, row);
+        }
+        manager.StopAll();
+    }
+    engine.Shutdown();
+    std::filesystem::remove_all(resources);
+    return 0;
+}
