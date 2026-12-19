@@ -167,6 +167,12 @@ namespace Framework::Networking::Replication {
         void SetInterestStreamOutMargin(float fraction) {
             _streamOutMargin = fraction;
         }
+        // The ground plane interest, rates and delegation measure distance on: X/Z of a Y-up world (the
+        // default), or X/Y of a Z-up one (Unreal). Read by the tick's systems: set it before Start, or
+        // from the tick thread (it takes effect at the next pass).
+        void SetInterestGroundPlaneXY(bool groundXY) {
+            _groundPlaneXY = groundXY;
+        }
 
         // --- State bags ---
         // Subscribe to bag changes on this peer: the server on write, a client on apply.
@@ -193,6 +199,7 @@ namespace Framework::Networking::Replication {
         MafiaNet::PeerGuid GuidOfClient(flecs::entity_t client) const;
         void MirrorOwner(flecs::entity entity, MafiaNet::PeerGuid owner);
         void SyncViewerFilter(flecs::entity entity, const Streaming &streaming);
+        MafiaNet::SpatialPoint PointOf(const glm::vec3 &position) const;
 
         MafiaNet::RakPeerInterface *_peer = nullptr;
         bool _isServer                    = false;
@@ -207,6 +214,7 @@ namespace Framework::Networking::Replication {
         MafiaNet::ecs::ServerConfig _serverConfig;
         MafiaNet::ecs::ClientConfig _clientConfig;
         float _streamOutMargin = 0.2f;
+        bool _groundPlaneXY    = false;
 
         // Interest categories, one per entity type that has a budget or its own range rule.
         std::unordered_map<uint32_t, uint16_t> _categories;

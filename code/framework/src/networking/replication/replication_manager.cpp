@@ -20,15 +20,15 @@ namespace Framework::Networking::Replication {
             return a.x == b.x && a.y == b.y;
         }
 
-        // Interest runs on the ground plane: X and Z of a Y-up world.
-        MafiaNet::SpatialPoint PointOf(const glm::vec3 &position) {
-            return MafiaNet::SpatialPoint {position.x, position.z};
-        }
-
         bool SameScope(const MafiaNet::ecs::InterestScope &a, const MafiaNet::ecs::InterestScope &b) {
             return a.dimension == b.dimension && a.category == b.category && a.range == b.range && a.priority == b.priority;
         }
     } // namespace
+
+    // Interest runs on the ground plane: X and Z of a Y-up world, X and Y of a Z-up one.
+    MafiaNet::SpatialPoint ReplicationManager::PointOf(const glm::vec3 &position) const {
+        return _groundPlaneXY ? MafiaNet::SpatialPoint {position.x, position.y} : MafiaNet::SpatialPoint {position.x, position.z};
+    }
 
     bool IsLocallyOwned(flecs::entity entity) {
         if (entity.world().has<MafiaNet::ecs::Client>()) {
