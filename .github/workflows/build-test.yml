@@ -143,6 +143,20 @@ jobs:
         run: |
           cmake -G "${{ matrix.cmake_generator }}" -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ${{ matrix.extra_cmake_args }}
 
+      # TEMPORARY, dropped before merge: repeats the packet-thread tests to catch the storm test's hang.
+      - name: Repeat the packet-thread tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cmake --build build --target FrameworkTests
+          cd build/code/tests
+          fails=0
+          for i in $(seq 1 30); do
+            FW_TEST_FILTER=server_packet_thread ../../bin/FrameworkTests.exe > storm.txt 2>&1 || fails=$((fails + 1))
+            echo "run $i: $(grep -E 'connect/disconnect cycles|storm client|storm server|\[FAIL\]' storm.txt | tr '\n' ' ')"
+          done
+          echo "packet-thread runs failed: $fails of 30"
+
       - name: Run the tests
         run: |
           cmake --build build --target RunFrameworkTests
