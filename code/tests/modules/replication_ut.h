@@ -430,4 +430,61 @@ MODULE(replication, {
         EQUALS(alive, true);
         net.replication->SetOnClientDisconnect({});
     });
+
+    IT("has no world before Init, and one after", {
+        Framework::Networking::Replication::ReplicationManager unused;
+        EQUALS(unused.HasWorld(), false);
+
+        Framework::Networking::NetworkClient peer("127.0.0.1");
+        Framework::Networking::Replication::ReplicationManager *client = peer.GetReplicationManager();
+        EQUALS(client->HasWorld(), false);
+        client->Init(peer.GetPeer(), false);
+        EQUALS(client->HasWorld(), true);
+    });
+
+    // A viewer at the origin with the default range of 100, an entity 500 up the Y axis and one 500
+    // up the Z axis: the one off the ground plane is in range, the other is not.
+    IT("measures interest on X/Z by default, and on X/Y when the ground plane is set to it", {
+        for (const bool groundXY : {false, true}) {
+            ConnectionAdmissionRig rig;
+            Framework::Networking::Replication::EntityRegistry::Get().Register<ReplicationTest::Walker>();
+            EQUALS(rig.StartServer(false), true);
+            Framework::Networking::Replication::ReplicationManager *replication = rig.server->GetReplicationManager();
+            replication->ConfigureGrid(100.0f, -10000.0f, 10000.0f);
+            replication->SetInterestGroundPlaneXY(groundXY);
+            replication->Start();
+            EQUALS(rig.Connect(""), true);
+            const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(rig.client->GetPeer()->GetMyGUID());
+            EQUALS(rig.PumpUntil([&] {
+                return replication->HasConnection(guid);
+            }),
+                true);
+
+            Framework::Networking::Replication::World &world = replication->GetWorld();
+            const auto place                                 = [&](const glm::vec3 &position) {
+                auto walker = world.Create<ReplicationTest::Walker>();
+                walker.Modify<Framework::Networking::Replication::Transform>([&](Framework::Networking::Replication::Transform &transform) {
+                    transform.position = position;
+                });
+                return walker.Id();
+            };
+            const Framework::Networking::Replication::EntityId avatar = place(glm::vec3(0.0f));
+            replication->SetViewer(guid, avatar);
+            const Framework::Networking::Replication::EntityId upY        = place(glm::vec3(10.0f, 500.0f, 10.0f));
+            const Framework::Networking::Replication::EntityId upZ        = place(glm::vec3(10.0f, 10.0f, 500.0f));
+            const Framework::Networking::Replication::EntityId inRange    = groundXY ? upZ : upY;
+            const Framework::Networking::Replication::EntityId outOfRange = groundXY ? upY : upZ;
+
+            const auto onClient = [&](Framework::Networking::Replication::EntityId id) {
+                return static_cast<bool>(Framework::Networking::Replication::ClientEntities(*rig.client->GetReplicationManager()).Find(id));
+            };
+            EQUALS(rig.PumpUntil([&] {
+                return onClient(inRange);
+            }),
+                true);
+            rig.PumpFor(300);
+            EQUALS(onClient(inRange), true);
+            EQUALS(onClient(outOfRange), false);
+        }
+    });
 });
