@@ -307,8 +307,9 @@ namespace Framework::Networking {
         // Reason rides the disconnect notification, so no separate message races the close.
         MafiaNet::BitStream reasonData;
         payload.Serialize(&reasonData, true);
+        // What is kept for the connection stays until its disconnection is handled (HandlePacket),
+        // as for a player who leaves: whoever is told it left can still read who it was.
         _peer->CloseConnection(guid, true, 0, MafiaNet::Priority::Low, &reasonData);
-        ClearClientState(guid);
     }
 
     void NetworkServer::ClearClientState(MafiaNet::RakNetGUID guid) {

@@ -370,16 +370,21 @@ across the lookup and the `Create` (see "The rules" in
 `StreamingArchetype::SetupServer` take the handle (`SetupServer(player,
 data.guid)`).
 
-In `OnPlayerDisconnect` the avatar still resolves:
-`replication->GetViewerId(guid)` gives its id, and the Framework destroys
-it after the override returns.
+`OnPlayerDisconnect` is called once for every player `OnPlayerConnect` was
+called for, ready or not, however the connection ended (the player left,
+was kicked, or was lost). It runs where the disconnection packet is
+handled, before anything kept for the connection is dropped: the avatar
+still resolves (`replication->GetViewerId(guid)` gives its id, and the
+Framework destroys it after the override returns), and so does the
+player's identity (`NetworkServer::GetPeerIdentity`, a script's
+`player.accountId`). A mod that needs scripts to see the player before it
+goes waits for them there (`RunOnScriptThread`).
 
-`OnPlayerDisconnect` is called only for a player that reached ready
-(`OnPlayerReady` was called for it). A connection that drops between
-`OnPlayerConnect` and ready gets no call; the Framework still destroys its
-avatar. The directory above would keep that player's entry for ever, so
-either keep what belongs to a player on the avatar entity, which goes with
-it, or drop the entries whose entity is gone, from the tick:
+Players still connected when the server shuts down get no call: save what
+must survive a restart from `PreShutdown`.
+
+A table kept beside the world can also drop the entries whose entity is
+gone, from the tick:
 
 ```cpp
 void MyServer::PostUpdate() {
