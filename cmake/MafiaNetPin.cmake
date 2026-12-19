@@ -28,10 +28,10 @@
 # tree, so bumping the pin here and reconfiguring incrementally would silently
 # keep the old release. This file is the single source of truth, and there is no
 # reason to let -D override the wire format of the protocol.
-set(MAFIANET_PIN_VERSION "1.0.1") # Admission gate, SnapshotApplied, network id lookups, ViewerFilter, SetOwner by guid, ThreadPoolExecutor (ECS wire 3 -> 4: not wire-compatible with 1.0.0)
+set(MAFIANET_PIN_VERSION "1.0.2") # Presentation decodes once and leaves entities at rest alone; crowd passes stop allocating per (client, entity). Wire-compatible with 1.0.1
 
-set(MAFIANET_PIN_SHA256_linux-x86_64 "c5337714d7799e7f80e43f843964e35e45230e542bea01ccc374f9466c08eb0e")
-set(MAFIANET_PIN_SHA256_macos-arm64 "ecd8867314fdf37c7d1d94c300006bbacfb88b89dbd3b4142528b14b1f61c527")
-set(MAFIANET_PIN_SHA256_macos-x86_64 "1d1937d26e391a844262814cbce339c4b729adf2ca4adc08aec2f7b42523b985")
-set(MAFIANET_PIN_SHA256_windows-x64 "e1c0cbeb3e1872a3775cbac63d585fd3151159df09186e214de047b6b38ec39f")
-set(MAFIANET_PIN_SHA256_windows-x86 "34827becdca7010127443312acfc50a8a9d2eb7524e40f4cf9edd99f5cbc5aa7")
+set(MAFIANET_PIN_SHA256_linux-x86_64 "f5ef2df9874bccbdb113c5d86311a930685ec71693fb2d94f380cbc82f365f0e")
+set(MAFIANET_PIN_SHA256_macos-arm64 "2071542837b0804ad329935148aa6b8646f4b45bd816f4e62dce66de0f9990b2")
+set(MAFIANET_PIN_SHA256_macos-x86_64 "a92a40771181ccde1ac0c045392b2ee87bee2af755a305014ba9abecb4bbede0")
+set(MAFIANET_PIN_SHA256_windows-x64 "a1ac3528616971b717d038a79bbf4e4dc5936bc43678fbbce3aff05f774746e6")
+set(MAFIANET_PIN_SHA256_windows-x86 "eab341de907d4d3c20163f0df8b6dbc876244e9b964394851f4af8a29af7a657")
