@@ -187,10 +187,10 @@ namespace Framework::Networking::Replication {
     }
 
     flecs::entity World::Find(EntityId id) const {
-        if (id == 0 || id > std::numeric_limits<uint32_t>::max()) {
+        if (id == 0) {
             return flecs::entity();
         }
-        const flecs::entity_t found = MafiaNet::ecs::FindByNetworkId(_flecs, MafiaNet::ecs::NetworkId {static_cast<uint32_t>(id)});
+        const flecs::entity_t found = MafiaNet::ecs::FindByNetworkId(_flecs, MafiaNet::ecs::NetworkId {id});
         if (found == 0 || !ecs_is_alive(_flecs.c_ptr(), found)) {
             return flecs::entity();
         }
@@ -218,7 +218,7 @@ namespace Framework::Networking::Replication {
         // The id replication just reserved, on the entity at once rather than at the next pass, so
         // that IdOf still finds it while the entity is destroyed.
         if (const EntityId id = IdOf(entity)) {
-            entity.set<MafiaNet::ecs::NetworkId>({static_cast<uint32_t>(id)});
+            entity.set<MafiaNet::ecs::NetworkId>({id});
         }
 
         if (_onEntityCreated) {

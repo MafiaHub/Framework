@@ -33,8 +33,10 @@ namespace Framework::Networking::Replication {
     // The id of a replicated entity: its MafiaNet network id (ecs::GetNetworkId), which both peers
     // name an entity by (RPC payloads, state changes, attachments). 0 is none. The server knows it
     // while replication runs, from the moment the entity is ecs::Replicated (World::Create); a client
-    // for the entities it was sent. A freed id is reused once MafiaNet's quarantine is over, so a
-    // stale id may come to name another entity: hold ids only as long as their entity lives.
+    // for the entities it was sent. It is an index and a generation (ecs::NetworkId): an id is never
+    // given twice, so one kept past its entity (a script's number, a key in a table, a client's late
+    // request) names nothing, not the entity that has its index by then. It is exact in a double (53
+    // bits), which is how scripts hold it, and small only for an index never used before.
     using EntityId = uint64_t;
 
     // The id of a replicated entity on this peer, 0 when it has none (see EntityId).

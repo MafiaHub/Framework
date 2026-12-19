@@ -33,7 +33,7 @@ namespace Framework::Scripting::Builtins {
     // replicated id (Networking::Replication::EntityId, MafiaNet's network id) and resolves the live
     // flecs entity on demand through the replication world, so a stale JS handle to a destroyed entity
     // resolves to nothing instead of dangling. On the server it also keeps which entity the id named
-    // (its incarnation), so it stays stale once MafiaNet reuses the id for another entity. What
+    // (its incarnation), on top of the id naming one entity for good (see EntityId). What
     // Resolve gives holds the world for the scope that keeps it: take it, use the entity, let go
     // before calling into script. Exposes the common Transform (position/rotation); writing it is
     // followed by ReplicationManager::ForceState, so the server's value is authoritative even over an

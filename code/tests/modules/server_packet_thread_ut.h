@@ -983,6 +983,54 @@ MODULE(server_packet_thread, {
 
     // The other half of the report: a player was given the id of one who had left, and with it whatever a
     // script still kept under that id.
+    IT("does not give a player the id of one who left", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_id_reuse");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client first;
+        const bool in = Join(server, first);
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        const uint64_t gone = server.Replication()->GetViewerId(first.Guid());
+        (void)first.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return !server.Replication()->GetWorld().Exists(gone);
+        }),
+            true);
+        // Well past MafiaNet's quarantine of a freed index (256 passes), with players coming and going:
+        // one of them gets the index of the player who left, and still another id.
+        bool reused = false, sameIndex = false, found = false;
+        for (int round = 0; round < 3 && !reused && !sameIndex; ++round) {
+            const int from = server.ticks;
+            Pump(server, {}, [&] {
+                return server.ticks - from >= 400;
+            });
+            ServerPacketThreadTest::Client next;
+            const bool joined = Join(server, next);
+            EQUALS(joined, true);
+            if (!joined) {
+                break;
+            }
+            const uint64_t id = server.Replication()->GetViewerId(next.Guid());
+            reused            = id == gone;
+            sameIndex         = static_cast<uint32_t>(id) == static_cast<uint32_t>(gone);
+            found             = found || server.Replication()->GetWorld().Exists(gone);
+            (void)next.net.Disconnect();
+            Pump(server, {}, [&] {
+                return !server.Replication()->GetWorld().Exists(id);
+            });
+        }
+        EQUALS(reused, false);
+        EQUALS(sameIndex, true);
+        EQUALS(found, false);
+        server.Stop();
+    });
+
     // A player who leaves and comes straight back is on its way in again while the packet thread, kept by a
     // slow handler, has yet to hear that it left.
     IT("lets a player back in whose earlier disconnection is handled after it reconnected", {
