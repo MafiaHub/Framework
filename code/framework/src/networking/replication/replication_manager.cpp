@@ -108,6 +108,11 @@ namespace Framework::Networking::Replication {
 
     void ReplicationManager::Stop() {
         if (!_started) {
+            // An admission made before Start is dropped all the same; before Init there is none.
+            if (_world) {
+                Detail::WorldHold hold(_world.get(), true);
+                _awaitingAdmission.clear();
+            }
             return;
         }
         Detail::WorldHold hold(_world.get(), true);

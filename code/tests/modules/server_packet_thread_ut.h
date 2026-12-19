@@ -1432,7 +1432,11 @@ MODULE(server_packet_thread, {
                 fprintf(stderr, "server_packet_thread: storm client %d stuck in round %d waiting for stage %d for %.0f ms: waiting %d connected %d joined %d ready %d readySignalled %d disconnected %d (%s), state %d, download %d, peer connections %u\n", i, each.round, (each.round + i) % 3,
                     waitedMs, each.waiting, each.client.connected, each.client.joined, each.client.ready, each.client.readySignalled, each.client.disconnected, each.client.disconnectReason.c_str(), static_cast<int>(each.client.net.GetConnectionState()),
                     each.client.net.IsInitialReplicationDownloadComplete(), each.client.net.GetPeer() ? static_cast<unsigned>(each.client.net.GetPeer()->NumberOfConnections()) : 0u);
-                // MafiaNet's view of it on both ends: the client's session, and the server's connection entity.
+                // MafiaNet's view of it on both ends: the client's session, and the server's connection entity. A
+                // client whose Connect failed before it set replication up has no world to read.
+                if (!each.client.net.GetReplicationManager()->HasWorld()) {
+                    continue;
+                }
                 flecs::world &clientFlecs                 = each.client.net.GetReplicationManager()->Flecs();
                 const MafiaNet::ecs::ClientStatus *status = clientFlecs.try_get<MafiaNet::ecs::ClientStatus>();
                 const MafiaNet::PeerGuid guid             = each.client.Guid();
