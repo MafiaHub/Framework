@@ -430,4 +430,15 @@ MODULE(replication, {
         EQUALS(alive, true);
         net.replication->SetOnClientDisconnect({});
     });
+
+    IT("has no world before Init, and one after", {
+        Framework::Networking::Replication::ReplicationManager unused;
+        EQUALS(unused.HasWorld(), false);
+
+        Framework::Networking::NetworkClient peer("127.0.0.1");
+        Framework::Networking::Replication::ReplicationManager *client = peer.GetReplicationManager();
+        EQUALS(client->HasWorld(), false);
+        client->Init(peer.GetPeer(), false);
+        EQUALS(client->HasWorld(), true);
+    });
 });

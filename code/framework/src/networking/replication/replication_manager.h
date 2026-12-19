@@ -92,6 +92,10 @@ namespace Framework::Networking::Replication {
         MafiaNet::PeerGuid GetMyGUID() const;
 
         // --- The world ---
+        // Whether Init has made the world yet: GetWorld and Flecs dereference it.
+        bool HasWorld() const {
+            return _world != nullptr;
+        }
         World &GetWorld() {
             return *_world;
         }
