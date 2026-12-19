@@ -1424,7 +1424,7 @@ MODULE(server_packet_thread, {
         // Where a storm that did not finish stopped: each client still on its way, and the server's side of it.
         if (cycles.load() != kClients * kRounds) {
             for (int i = 0; i < kClients; ++i) {
-                const Storming &each = *storm[i];
+                Storming &each = *storm[i];
                 if (each.round >= kRounds) {
                     continue;
                 }
@@ -1432,6 +1432,19 @@ MODULE(server_packet_thread, {
                 fprintf(stderr, "server_packet_thread: storm client %d stuck in round %d waiting for stage %d for %.0f ms: waiting %d connected %d joined %d ready %d readySignalled %d disconnected %d (%s), state %d, download %d, peer connections %u\n", i, each.round, (each.round + i) % 3,
                     waitedMs, each.waiting, each.client.connected, each.client.joined, each.client.ready, each.client.readySignalled, each.client.disconnected, each.client.disconnectReason.c_str(), static_cast<int>(each.client.net.GetConnectionState()),
                     each.client.net.IsInitialReplicationDownloadComplete(), each.client.net.GetPeer() ? static_cast<unsigned>(each.client.net.GetPeer()->NumberOfConnections()) : 0u);
+                // MafiaNet's view of it on both ends: the client's session, and the server's connection entity.
+                flecs::world &clientFlecs                 = each.client.net.GetReplicationManager()->Flecs();
+                const MafiaNet::ecs::ClientStatus *status = clientFlecs.try_get<MafiaNet::ecs::ClientStatus>();
+                const MafiaNet::PeerGuid guid             = each.client.Guid();
+                int onServer = 0, authorized = 0, admitted = 0;
+                server.Replication()->GetWorld().WithFlecs([&](flecs::world &) {
+                    const flecs::entity connection = server.Replication()->FindClient(guid);
+                    onServer                       = connection ? 1 : 0;
+                    authorized                     = connection && connection.has<MafiaNet::ecs::AuthorizedClient>() ? 1 : 0;
+                    admitted                       = connection && connection.has<MafiaNet::ecs::Admitted>() ? 1 : 0;
+                });
+                fprintf(stderr, "server_packet_thread: storm client %d in MafiaNet: client status %d, snapshot applied %d; on the server %d, authorized %d, admitted %d\n", i, status ? static_cast<int>(status->state) : -1, clientFlecs.has<MafiaNet::ecs::SnapshotApplied>() ? 1 : 0,
+                    onServer, authorized, admitted);
             }
             fprintf(stderr, "server_packet_thread: storm server has %u connections, %u joined, %zu viewers; %d joined and %d left after being ready\n", server.Net()->GetPlayerCount(), server.Net()->GetJoinedPlayerCount(), server.Replication()->GetViewerIds().size(),
                 server.connects.load(), server.disconnects.load());
