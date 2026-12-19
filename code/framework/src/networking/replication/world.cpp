@@ -248,6 +248,11 @@ namespace Framework::Networking::Replication {
         return Find(id).id() != 0;
     }
 
+    flecs::entity_t World::Incarnation(EntityId id) {
+        Detail::WorldHold hold(this, false);
+        return Find(id).id();
+    }
+
     uint32_t World::TypeIdOf(EntityId id) {
         Detail::WorldHold hold(this, false);
         const flecs::entity entity = Find(id);

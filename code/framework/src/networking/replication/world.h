@@ -297,6 +297,10 @@ namespace Framework::Networking::Replication {
         bool Destroy(EntityId id);
 
         bool Exists(EntityId id);
+        // The flecs id, generation included, of the entity an id names now, or 0 when it names none.
+        // It tells that entity from a later one given the same id once it is gone: MafiaNet reuses
+        // network ids, while flecs recycles an entity id only with a new generation.
+        flecs::entity_t Incarnation(EntityId id);
         // The registered type id of the entity an id names, 0 when it names none.
         uint32_t TypeIdOf(EntityId id);
         template <EntityKind T>
