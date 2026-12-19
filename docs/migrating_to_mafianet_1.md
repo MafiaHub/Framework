@@ -72,17 +72,23 @@ archetype.SetupServer(*replication, handle, guid);
 
 ## Entity ids
 
-`EntityId` is MafiaNet's network id. It is still a `uint64_t` alias, but the
-value fits in 32 bits.
+`EntityId` is MafiaNet's network id: a `uint64_t` made of a 32-bit index
+and a 21-bit generation (`MafiaNet::ecs::NetworkId`). It fits a double
+exactly, which is how scripts hold it. Never narrow it to 32 bits.
 
 - The server knows an entity's id only while replication runs. The server
   `Instance` starts replication before any resource runs.
-- A destroyed entity's id is reused once MafiaNet's quarantine is over. Keep
-  an id only as long as its entity lives. A server script handle
-  (`Scripting::Builtins::Entity` and what derives from it) keeps the flecs
-  entity too (`World::Incarnation`), so it stays stale after the reuse: a
-  derived handle reaches its entity through `Resolve()` or `ResolveAs<T>()`,
-  not `World::Write(_id)`.
+- An id is never given twice. MafiaNet gives a destroyed entity's index to
+  a new entity once its quarantine is over, with the next generation, so
+  the new entity has another id. An id kept past its entity (a number in a
+  script's `Map`, a key in a service's table, a client's late request)
+  resolves to nothing. The id is the index alone, a small number, only for
+  an index never used before: on a server that has run for a while most
+  ids are large numbers.
+- A server script handle (`Scripting::Builtins::Entity` and what derives
+  from it) keeps the flecs entity too (`World::Incarnation`), as a second
+  check: a derived handle reaches its entity through `Resolve()` or
+  `ResolveAs<T>()`.
 - `IdOf(entity)` reads it; `World::Find(id)` resolves it.
 
 ## Admission

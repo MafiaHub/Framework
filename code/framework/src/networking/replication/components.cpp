@@ -92,7 +92,7 @@ namespace Framework::Networking::Replication {
             return 0;
         }
         flecs::world world = entity.world();
-        if (const uint32_t id = MafiaNet::ecs::GetNetworkId(world, entity.id()).value) {
+        if (const EntityId id = MafiaNet::ecs::GetNetworkId(world, entity.id()).value) {
             return id;
         }
         // Server: replication forgets the id of a dying entity in its own OnRemove observer, which may

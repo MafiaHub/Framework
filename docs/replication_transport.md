@@ -42,8 +42,10 @@ ReplicaManager3, RPC4, the transform batch and the interest grid are gone.
   (`ecs::GetNetworkId`, resolved with `ecs::FindByNetworkId`; `IdOf(entity)`).
   The server has it while replication runs, from the moment the entity is
   `ecs::Replicated` (`World::Create`), so the server `Instance` starts
-  replication before any resource runs. A destroyed entity's id is reused once
-  MafiaNet's quarantine is over. RPC payloads and state changes name entities
+  replication before any resource runs. It is an index and a generation: a
+  destroyed entity's index is given again once MafiaNet's quarantine is over,
+  with the next generation, so an id is never given twice and one kept past
+  its entity resolves to nothing. RPC payloads and state changes name entities
   by it;
 - avatars: `SetViewer` makes an entity a connection's avatar, the entity
   interest is centred on;
