@@ -21,6 +21,25 @@ namespace {
     bool NearlyEqualRange(float a, float b) {
         return std::fabs(a - b) < 0.01f;
     }
+
+    // Who hears `speaker` in a relay table; nobody when the table has no entry for them.
+    std::vector<uint64_t> HeardBy(const Framework::Voice::VoiceRouter::RelayTable &table, uint64_t speaker) {
+        const auto it = table.find(speaker);
+        return it == table.end() ? std::vector<uint64_t> {} : it->second;
+    }
+
+    bool Hears(const Framework::Voice::VoiceRouter::RelayTable &table, uint64_t listener, uint64_t speaker) {
+        return RouterContains(HeardBy(table, speaker), listener);
+    }
+
+    // How many speakers reach `listener` in a relay table.
+    size_t TalkersReaching(const Framework::Voice::VoiceRouter::RelayTable &table, uint64_t listener) {
+        size_t count = 0;
+        for (const auto &[speaker, listeners] : table) {
+            count += RouterContains(listeners, listener) ? 1 : 0;
+        }
+        return count;
+    }
 } // namespace
 
 MODULE(voice_router, {
@@ -404,5 +423,223 @@ MODULE(voice_router, {
         EQUALS(router.SetPlayerAvatar(1, glm::vec3(3, 0, 0), 7), false);
         EQUALS(router.SetPlayerAvatar(1, glm::vec3(3, 0, 0), 8), true);
         EQUALS(router.GetPlayerVirtualWorld(1), static_cast<MafiaNet::VirtualWorldId>(8));
+    });
+
+    IT("sends a listener only its nearest talkers when more are in range than the cap", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(2);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        for (uint64_t talker = 1; talker <= 4; talker++) {
+            router.SetPlayerPosition(talker, glm::vec3(static_cast<float>(talker), 0, 0));
+        }
+        const std::vector<Framework::Voice::VoiceRouter::Speaker> speakers {{4, true}, {3, true}, {2, true}, {1, true}};
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+
+        EQUALS(Hears(table, 100, 1), true);
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 3), false);
+        EQUALS(Hears(table, 100, 4), false);
+        // The cap is per listener: talker 1 is still among talker 4's two nearest.
+        EQUALS(Hears(table, 4, 1), false);
+        EQUALS(Hears(table, 4, 3), true);
+        EQUALS(Hears(table, 4, 2), true);
+    });
+
+    IT("caps every listener in a crowd, and only by distance among those in range", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(Framework::Voice::kMaxRelayedTalkers);
+        std::vector<Framework::Voice::VoiceRouter::Speaker> speakers;
+        // 400 players on a 20 x 20 grid two metres apart: everyone has dozens in range.
+        for (uint64_t i = 0; i < 400; i++) {
+            router.SetPlayerPosition(i + 1, glm::vec3(static_cast<float>(i % 20) * 2.0f, 0, static_cast<float>(i / 20) * 2.0f));
+            speakers.push_back({i + 1, true});
+        }
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+
+        for (uint64_t listener = 1; listener <= 400; listener++) {
+            EQUALS(TalkersReaching(table, listener), static_cast<size_t>(Framework::Voice::kMaxRelayedTalkers));
+        }
+        // Whoever stands right next to a listener is among those it hears.
+        EQUALS(Hears(table, 1, 2), true);
+        EQUALS(Hears(table, 1, 21), true);
+    });
+
+    IT("lets every talker in range through to a listener with room for them", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(8);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(2, 0, 0));
+        router.SetPlayerPosition(3, glm::vec3(500, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}, {2, true}, {3, true}}, table);
+
+        EQUALS(Hears(table, 100, 1), true);
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 3), false);
+        EQUALS(table.contains(3), false);
+    });
+
+    IT("leaves only the range to decide with a cap of zero", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(0);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        std::vector<Framework::Voice::VoiceRouter::Speaker> speakers;
+        for (uint64_t talker = 1; talker <= 20; talker++) {
+            router.SetPlayerPosition(talker, glm::vec3(static_cast<float>(talker) * 0.5f, 0, 0));
+            speakers.push_back({talker, true});
+        }
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+
+        EQUALS(TalkersReaching(table, 100), static_cast<size_t>(20));
+    });
+
+    IT("caps by default at kMaxRelayedTalkers, which leaves the client a decoder free", {
+        Framework::Voice::VoiceRouter router;
+        EQUALS(router.GetMaxTalkersPerListener(), Framework::Voice::kMaxRelayedTalkers);
+        EQUALS(Framework::Voice::kMaxRelayedTalkers >= Framework::Voice::kMaxAudibleTalkers, true);
+        EQUALS(Framework::Voice::kMaxRelayedTalkers < Framework::Voice::kMaxDecodedTalkers, true);
+    });
+
+    IT("keeps a talker a listener already hears against a newcomer only a little nearer", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(4, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(10, 0, 0));
+        const std::vector<Framework::Voice::VoiceRouter::Speaker> speakers {{1, true}, {2, true}};
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(Hears(table, 100, 1), true);
+
+        // Ten per cent nearer is not enough to take the slot mid-sentence...
+        router.SetPlayerPosition(2, glm::vec3(3.6f, 0, 0));
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(Hears(table, 100, 1), true);
+        EQUALS(Hears(table, 100, 2), false);
+
+        // ...half the distance is.
+        router.SetPlayerPosition(2, glm::vec3(2, 0, 0));
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(Hears(table, 100, 1), false);
+        EQUALS(Hears(table, 100, 2), true);
+    });
+
+    IT("gives a talking speaker a slot ahead of a silent one, however near", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(10, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, false}, {2, true}}, table);
+
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 1), false);
+    });
+
+    IT("routes a silent speaker to the slots talkers leave free, so their first words are heard", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(2);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(5, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(3, glm::vec3(2, 0, 0));
+        router.SetPlayerPosition(4, glm::vec3(3, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}, {2, false}, {3, false}, {4, false}}, table);
+
+        EQUALS(Hears(table, 100, 1), true);
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 3), false);
+        EQUALS(Hears(table, 100, 4), false);
+    });
+
+    IT("ranks talkers by each listener's own distance", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(200, glm::vec3(10, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(9, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}, {2, true}}, table);
+
+        EQUALS(Hears(table, 100, 1), true);
+        EQUALS(Hears(table, 100, 2), false);
+        EQUALS(Hears(table, 200, 2), true);
+        EQUALS(Hears(table, 200, 1), false);
+    });
+
+    IT("spends no slot on a talker the listener could not hear anyway", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(2, 0, 0));
+        router.SetPlayerPosition(3, glm::vec3(3, 0, 0));
+        router.SetPlayerPosition(4, glm::vec3(4, 0, 0));
+        router.SetPlayerPosition(5, glm::vec3(5, 0, 0));
+        router.SetLocalMute(100, 1, true);
+        router.SetPlayerMuted(2, true);
+        router.SetPlayerVoiceDisabled(3, true);
+        router.SetPlayerVirtualWorld(4, 9);
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}, {2, true}, {3, true}, {4, true}, {5, true}}, table);
+
+        EQUALS(Hears(table, 100, 5), true);
+        EQUALS(TalkersReaching(table, 100), static_cast<size_t>(1));
+    });
+
+    IT("matches ComputeRecipients exactly while no listener is over the cap", {
+        Framework::Voice::VoiceRouter router;
+        router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
+        router.SetPlayerPosition(3, glm::vec3(40, 0, 0));
+        router.SetPlayerPosition(4, glm::vec3(5, 0, 0));
+        router.SetPlayerDeaf(4, true);
+        router.SetPlayerTier(3, Framework::Voice::VoiceTier::Shout);
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}, {2, false}, {3, true}}, table);
+
+        for (const uint64_t speaker : {1ull, 2ull, 3ull}) {
+            std::vector<uint64_t> expected;
+            router.ComputeRecipients(speaker, expected);
+            std::vector<uint64_t> actual = HeardBy(table, speaker);
+            std::ranges::sort(expected);
+            std::ranges::sort(actual);
+            EQUALS(actual == expected, true);
+        }
+    });
+
+    IT("gives a reused GUID no claim on the slots a removed player held", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(4, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(3.6f, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}}, table);
+        EQUALS(Hears(table, 100, 1), true);
+
+        router.RemovePlayer(1);
+        router.SetPlayerPosition(1, glm::vec3(4, 0, 0));
+        router.ComputeRelayTable({{1, true}, {2, true}}, table);
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 1), false);
     });
 });

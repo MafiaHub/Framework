@@ -79,6 +79,7 @@ namespace Framework::Voice {
         _arrivalsTaken.clear();
         _speakers.clear();
         _relayTableDirty     = false;
+        _talkerStarted       = false;
         _relayTableBuiltAtMs = 0;
         _talking.clear();
         _talkingChanges.clear();
@@ -143,24 +144,32 @@ namespace Framework::Voice {
     void VoiceServer::PublishRelayTable() {
         // Rebuilt whole on one clock, so many speakers cost one rebuild per interval rather than
         // one per tick as their individual intervals expire.
-        const int64_t nowMs = Utils::Time::GetTime();
-        if (!_relayTableDirty && (nowMs - _relayTableBuiltAtMs) < static_cast<int64_t>(kRecipientRefreshMs)) {
+        const int64_t nowMs   = Utils::Time::GetTime();
+        const int64_t sinceMs = nowMs - _relayTableBuiltAtMs;
+        // A talker starting is not a rule change, so it waits out a shorter interval rather than
+        // none: every start would otherwise cost a rebuild in a crowd. It lets a nearer newcomer
+        // take a full listener's slot without waiting for the refresh.
+        const bool due = _relayTableDirty || sinceMs >= static_cast<int64_t>(kRecipientRefreshMs) || (_talkerStarted && sinceMs >= static_cast<int64_t>(kRecipientTalkStartRefreshMs));
+        if (!due) {
             return;
         }
         _relayTableDirty     = false;
+        _talkerStarted       = false;
         _relayTableBuiltAtMs = nowMs;
 
-        auto table = std::make_shared<std::unordered_map<uint64_t, std::vector<MafiaNet::RakNetGUID>>>();
-        table->reserve(_speakers.size());
+        _speakerScratch.clear();
+        _speakerScratch.reserve(_speakers.size());
         for (const uint64_t speaker : _speakers) {
-            _router.ComputeRecipients(speaker, _scratch);
-            if (_scratch.empty()) {
-                continue;
-            }
+            _speakerScratch.push_back({speaker, _talking.contains(speaker)});
+        }
+        _router.ComputeRelayTable(_speakerScratch, _tableScratch);
 
+        auto table = std::make_shared<std::unordered_map<uint64_t, std::vector<MafiaNet::RakNetGUID>>>();
+        table->reserve(_tableScratch.size());
+        for (const auto &[speaker, listeners] : _tableScratch) {
             std::vector<MafiaNet::RakNetGUID> &guids = (*table)[speaker];
-            guids.reserve(_scratch.size());
-            for (const uint64_t guid : _scratch) {
+            guids.reserve(listeners.size());
+            for (const uint64_t guid : listeners) {
                 guids.push_back(MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(guid)));
             }
         }
@@ -208,6 +217,7 @@ namespace Framework::Voice {
         it->second                = nowMs;
         if (inserted) {
             _talkingChanges.push_back({talker, true});
+            _talkerStarted = true;
         }
     }
 
@@ -266,6 +276,17 @@ namespace Framework::Voice {
             Networking::RPC::VoiceSettings payload = BuildSettings();
             _server->BroadcastRPC(payload);
         }
+    }
+
+    void VoiceServer::SetMaxTalkersPerListener(uint32_t count) {
+        const std::lock_guard lock(_mutex);
+        _router.SetMaxTalkersPerListener(count);
+        InvalidateRecipients();
+    }
+
+    uint32_t VoiceServer::GetMaxTalkersPerListener() const {
+        const std::lock_guard lock(_mutex);
+        return _router.GetMaxTalkersPerListener();
     }
 
     void VoiceServer::SetTierRange(VoiceTier tier, float meters) {

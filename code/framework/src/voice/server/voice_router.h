@@ -120,8 +120,40 @@ namespace Framework::Voice {
 
         // Fills `out` with the GUIDs that should receive `talker`'s frames. Clears `out`
         // first. Every eligible listener in range and in a visible virtual world is returned --
-        // there is no server-side cap on fan-out, and the order is unspecified.
+        // the per-listener cap is ComputeRelayTable's, and the order is unspecified.
         void ComputeRecipients(uint64_t talker, std::vector<uint64_t> &out) const;
+
+        // At most this many speakers reach one listener; 0 leaves only the range. Defaults to
+        // kMaxRelayedTalkers.
+        void SetMaxTalkersPerListener(uint32_t count) {
+            _maxTalkersPerListener = count;
+        }
+
+        uint32_t GetMaxTalkersPerListener() const {
+            return _maxTalkersPerListener;
+        }
+
+        struct Speaker {
+            uint64_t guid = 0;
+            bool talking  = false;
+        };
+
+        // Speaker -> the listeners that receive their frames.
+        using RelayTable = std::unordered_map<uint64_t, std::vector<uint64_t>>;
+
+        // Every speaker's recipients at once, as ComputeRecipients finds them, but with each
+        // listener given only its nearest GetMaxTalkersPerListener() speakers:
+        // - talking speakers rank ahead of silent ones, which take only the slots left over, so
+        //   a speaker who starts talking where there is room is heard from their first frame;
+        // - a speaker the listener was given by the last call counts as kIncumbentAdvantage
+        //   nearer than they are, so two talkers at the edge of the cap do not trade the slot
+        //   back and forth mid-sentence.
+        // Clears `out`; a speaker nobody receives has no entry.
+        void ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out);
+
+        // How much nearer a listener's incumbent speaker counts, as a factor on distance: a
+        // newcomer takes the slot only from under three quarters of the incumbent's distance.
+        static constexpr float kIncumbentAdvantage = 0.75f;
 
       private:
         struct PlayerState {
@@ -139,10 +171,36 @@ namespace Framework::Voice {
 
         const PlayerState *Find(uint64_t guid) const;
 
+        // Whether a speaker can be routed at all: placed, and neither muted nor opted out.
+        static bool CanSpeak(const PlayerState &state);
+
+        // Whether a placed, listening player hears `talker` from `talkerState`, whose radius
+        // squared is `rangeSq`; their distance squared goes to `distSq`.
+        static bool Hears(const PlayerState &listener, uint64_t talker, const PlayerState &talkerState, float rangeSq, float &distSq);
+
+        // One speaker a listener could be given, in a ComputeRelayTable pass.
+        struct Candidate {
+            uint64_t speaker = 0;
+            float rank       = 0.0f; // distance squared, scaled down for an incumbent
+            bool talking     = false;
+        };
+
+        // A player who receives anyone, in a ComputeRelayTable pass.
+        struct Listener {
+            uint64_t guid            = 0;
+            const PlayerState *state = nullptr;
+            std::vector<Candidate> candidates;
+        };
+
         // The effective radius of one player's state, shared by the public lookups and the scan.
         float ResolveRange(const PlayerState &state) const;
 
         std::unordered_map<uint64_t, PlayerState> _players;
+        uint32_t _maxTalkersPerListener = kMaxRelayedTalkers;
+        // Listener -> the speakers the last ComputeRelayTable gave them, for kIncumbentAdvantage.
+        std::unordered_map<uint64_t, std::unordered_set<uint64_t>> _heardLastPass;
+        // Reused between passes, so a rebuild does not allocate one vector per listener.
+        std::vector<Listener> _listeners;
         float _defaultRange         = kDefaultProximityRange;
         VoiceTierRanges _tierRanges = kDefaultTierRanges;
         uint32_t _avatarPass        = 0;

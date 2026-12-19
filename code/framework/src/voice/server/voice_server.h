@@ -77,8 +77,9 @@ namespace Framework::Voice {
         void SyncAvatars(Networking::Replication::ReplicationManager &replication);
 
         // What the relay forwards `talker`'s frames to right now: the table Update last published.
-        // Rebuilt every kRecipientRefreshMs, and on the next Update after anything that decides
-        // audibility other than distance changes.
+        // Rebuilt every kRecipientRefreshMs, on the next Update after anything that decides
+        // audibility other than distance changes, and kRecipientTalkStartRefreshMs after the last
+        // rebuild once someone starts talking. Each listener gets at most GetMaxTalkersPerListener().
         std::vector<MafiaNet::RakNetGUID> GetRelayRecipients(uint64_t talker) const;
 
         // The relay, on RakPeer's network thread, for every ID_RAKVOICE_RELAY_DATA packet.
@@ -104,6 +105,12 @@ namespace Framework::Voice {
         // One talker's override of the radius above, likewise mirrored. <= 0 returns them to
         // the server-wide range.
         void SetPlayerRange(uint64_t guid, float meters);
+
+        // How many speakers the relay sends one listener at most, the nearest; 0 leaves only the
+        // range. Server-side only: clients need not know. Defaults to kMaxRelayedTalkers; keep it
+        // below the clients' kMaxDecodedTalkers, or a client refuses the speakers past its decoders.
+        void SetMaxTalkersPerListener(uint32_t count);
+        uint32_t GetMaxTalkersPerListener() const;
 
         // The radius a voice tier carries, likewise mirrored. <= 0 makes the tier carry the
         // server-wide range.
@@ -170,7 +177,10 @@ namespace Framework::Voice {
         bool _attached                     = false;
         MafiaNet::RakVoice _voice;
         VoiceRouter _router;
-        std::vector<uint64_t> _scratch;
+        std::vector<VoiceRouter::Speaker> _speakerScratch;
+        VoiceRouter::RelayTable _tableScratch;
+        // Someone started talking since the table was built; see PublishRelayTable.
+        bool _talkerStarted = false;
         // Every player heard this session: the relay can only forward for a talker in the table,
         // so it covers everyone who has spoken, not just who is talking now. A talker's very
         // first frame lands before they are in it and is dropped.

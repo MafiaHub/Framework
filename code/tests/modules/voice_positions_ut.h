@@ -465,4 +465,35 @@ MODULE(voice_positions, {
         EQUALS(bobTalking, false);
         EQUALS(relayed, false);
     });
+
+    IT("gives a full listener a nearer talker soon after they start again, not a refresh later", {
+        // Placed straight on the router: no avatar pass runs here to unplace them.
+        const MafiaNet::PeerGuid listener   = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(901));
+        const MafiaNet::PeerGuid farTalker  = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(902));
+        const MafiaNet::PeerGuid nearTalker = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(903));
+        Framework::Voice::VoiceServer voice;
+        voice.SetMaxTalkersPerListener(1);
+        voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+            router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(0, 0, 0));
+            router.SetPlayerPosition(static_cast<uint64_t>(farTalker), glm::vec3(4, 0, 0));
+            router.SetPlayerPosition(static_cast<uint64_t>(nearTalker), glm::vec3(1, 0, 0));
+        });
+
+        // The near talker has spoken before and gone quiet; the far one takes the slot.
+        relay(voice, nearTalker, nearTalker);
+        voice.Update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kTalkingTimeoutMs + 20));
+        voice.Update();
+        relay(voice, farTalker, farTalker);
+        voice.Update();
+        const bool farTakesTheSlot = relayedTo(voice, farTalker, listener) && !relayedTo(voice, nearTalker, listener);
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kRecipientTalkStartRefreshMs + 10));
+        relay(voice, nearTalker, nearTalker);
+        voice.Update();
+        const bool nearTakesItBack = relayedTo(voice, nearTalker, listener) && !relayedTo(voice, farTalker, listener);
+
+        EQUALS(farTakesTheSlot, true);
+        EQUALS(nearTakesItBack, true);
+    });
 });
