@@ -10,6 +10,8 @@
 
 #include "entity.h"
 
+#include <networking/replication/nametag_state.h>
+
 #include <v8.h>
 #include <v8pp/class.hpp>
 #include <v8pp/convert.hpp>
@@ -23,11 +25,6 @@
 namespace Framework::Networking::RPC {
     struct ClientIdentity;
 } // namespace Framework::Networking::RPC
-
-namespace Framework::Networking::Replication {
-    enum class NametagComponent : uint8_t;
-    struct NametagState;
-} // namespace Framework::Networking::Replication
 
 namespace Framework::Scripting::Builtins {
     // A connection's player entity. Connection-level ops (kick, ...) live here, not on Entity, so
@@ -90,20 +87,16 @@ namespace Framework::Scripting::Builtins {
         // A copy: the connection it describes may close while the caller reads it.
         std::optional<Networking::RPC::ClientIdentity> ResolveIdentity() const;
 
-        // The entity's nametag with the entity held, for the scope that keeps it.
-        struct HeldNametag {
-            Held entity;
-            Networking::Replication::NametagState *state = nullptr;
+        // The connection the player stands for: the avatar's player (Avatar), else the entity's
+        // owner. False when the handle is stale.
+        bool ResolveConnection(MafiaNet::PeerGuid &guid) const;
 
-            explicit operator bool() const {
-                return state != nullptr;
-            }
-            Networking::Replication::NametagState *operator->() const {
-                return state;
-            }
-        };
-        HeldNametag ResolveNametag() const;
-        HeldNametag WritableNametag() const;
+        // A copy of the entity's nametag, nullopt when the handle is stale or it carries none.
+        std::optional<Networking::Replication::NametagState> ReadNametag() const;
+        // Server-only: edits the nametag in place and marks it changed so it replicates. Nothing
+        // when the entity carries none.
+        template <typename Fn>
+        void EditNametag(Fn &&fn);
         void SetNametagComponent(Networking::Replication::NametagComponent component, bool enabled);
         bool HasNametagComponent(Networking::Replication::NametagComponent component) const;
 

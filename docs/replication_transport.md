@@ -1,89 +1,91 @@
 # Replication transport
 
-Framework 29 batches unreliable transforms and trims the work a busy peer does
-per received packet. Client and server must run the same Framework protocol
-major. MafiaNet 0.20.0 carries the parts that are not Framework-specific:
-ReplicaManager3 no longer sends a message for a channel group with nothing
-selected in it and TwoWayAuthentication has a configurable handshake timeout.
+Replication runs on MafiaNet 1.0's ECS replication (`mafianet/ecs.h`). The
+replicated state is a flecs world that the `ReplicationManager` owns, and
+MafiaNet sends what changes in it. Client and server must run the same
+Framework protocol major. The Framework no longer has a transport of its own:
+ReplicaManager3, RPC4, the transform batch and the interest grid are gone.
 
-## Transform batches
+## What MafiaNet does
 
-`ReplicationConnection::SendSerialize` first withholds the transform channel
-by the viewer's distance band (server). With batching enabled, the pose that
-remains is queued into the connection's `TransformBatch`; the other channels,
-and any pose the batch cannot carry, go through the standard RM3 serialize
-message. The manager flushes every connection's batch at the end of the same
-replication pass, so batching adds no delay. Every pose in a pass carries that
-pass's timestamp; a timestamp, world or delivery-parameter change starts a new
-batch.
+- **Change detection.** A component with `ecs::Replicate` is sent when flecs
+  sees it change: `set`, or `ensure` followed by `modified`. A write that
+  skips change detection is not sent.
+- **Spawns and despawns.** A server entity is spawned on a client when it
+  enters that client's interest and despawned when it leaves it or is
+  destroyed. Only the server creates and destroys replicated entities.
+- **Writers.** Each component is written by the server (`ecs::Writer::Server`)
+  or by the entity's owner (`ecs::Writer::Owner`). The server drops an owner
+  component written by any other client. `ecs::CorrectOwner`
+  (`ReplicationManager::ForceState`) pushes the server's values to the owner.
+- **Audience.** `ecs::Audience::All` reaches every client that sees the
+  entity, `ecs::Audience::Owner` only its owner. State bags use this for
+  `PublicState` and `OwnerState`.
+- **Interest.** Entities have an `ecs::Spatial` point and connections an
+  `ecs::InterestObserver` with enter and leave radii and a dimension. The
+  manager fills both from `Transform` (on the X/Z ground plane) and `Streaming` every pass, so a game
+  only sets those two components.
+- **Interpolation.** A component with `ecs::Interpolate` gets an
+  `Interpolated<T>` on clients that do not control the entity. `Transform`
+  has one: draw `Interpolated<Transform>` for remote entities.
+- **Delegated simulation.** `ecs::Delegated` (`SetDelegation`) lets the
+  server elect a nearby client to simulate an entity; the elected client
+  becomes its owner.
 
-Call `ReplicationManager::SetTransformBatchingEnabled(true)` before connecting.
-Every receiver reads batches; senders opt in per game.
+## What the Framework adds
 
-The batch is unreliable and byte-aligned:
+`ReplicationManager` keeps the Framework's model on top of MafiaNet:
 
-```
-ID_TIMESTAMP | Time | ID_USER_PACKET_ENUM | WorldId | uint16 entryCount
-entryCount * (unsigned LEB128 NetworkID | uint16 poseBits | pose | zero pad)
-```
+- entity types: `EntityRegistry`, with a type id that is the CRC32 of
+  `kTypeName`, sent once in `EntityType`;
+- ids both peers share: `EntityId`, MafiaNet's network id
+  (`ecs::GetNetworkId`, resolved with `ecs::FindByNetworkId`; `IdOf(entity)`).
+  The server has it while replication runs, from the moment the entity is
+  `ecs::Replicated` (`World::Create`), so the server `Instance` starts
+  replication before any resource runs. A destroyed entity's id is reused once
+  MafiaNet's quarantine is over. RPC payloads and state changes name entities
+  by it;
+- avatars: `SetViewer` makes an entity a connection's avatar, the entity
+  interest is centred on;
+- `Streaming` (range, dimension, always visible, visible, dependency) mapped
+  onto MafiaNet's interest components, plus `SetViewerFilter`, `SetVisibleTo`,
+  per-type budgets (`SetInterestBudget`) and `SetInterestUsesEntityRange`. The
+  viewer filter and `Streaming::visible` become MafiaNet's `ecs::ViewerFilter`,
+  which replication evaluates for every client, later ones included;
+- ownership by guid (`SetOwner`, MafiaNet's `ecs::SetOwner`), also for a
+  connection replication has not seen yet;
+- admission: the server `Instance` turns on `ServerConfig::requireAdmission`
+  and adds `ecs::Admitted` when a player joins (`ClientJoin`), so a connection
+  that has not joined is sent nothing; a client learns that its initial
+  snapshot is in from `ecs::SnapshotApplied`;
+- state bags, carried as components;
+- the `World` handles that let other server threads reach the world safely
+  (`docs/server_threading.md`).
 
-`ID_USER_PACKET_ENUM` followed by a timestamp is reserved for the Framework:
-a game's raw message identifiers start after it. A packet that is not a
-timestamped batch is passed on untouched. Network IDs use canonical LEB128
-(1-10 bytes), so the small IDs the server hands out cost one or two bytes.
-Pose payloads are unchanged, including each entity's state epoch.
+## One pass per tick
 
-A batch is at most 1,100 bytes and at most the negotiated MTU minus 128 bytes
-of transport headroom, so it is never fragmented. A pose too large for that,
-reliable, or untimestamped is refused by the batch and sent as a normal RM3
-message. The MTU lookup scans every peer slot, so each connection reads it once
-per pass.
+`ReplicationManager::Update` runs one pass of the flecs world on the tick
+thread: MafiaNet's receive phase, the game's systems, the simulate phase and
+the send phase. It holds the world for writing throughout. Replication shares
+the peer with the Framework's packet loop (`ecs::ServerConfig::sharedPeer`),
+which keeps polling it; `NetworkPeer::Update` leaves `ID_ECS_REPLICATION` to
+the replication module.
 
-The receiver validates the whole packet before applying any entry. Unknown
-connections and worlds, and malformed batches, are dropped. An entry for an
-entity that does not exist yet (construction in flight) or any more
-(destruction overtook the batch) is skipped without affecting the others. Each
-entry goes through `Replica3::Deserialize`, so the owner, epoch and
-per-entity timestamp checks of a normal serialize message apply unchanged.
+## Build check
 
-## One replication pass per drain
+The client's build token is the first field of its session request
+(`RPC::ClientIdentity::buildToken`), which MafiaNet sends inside the
+encrypted handshake. `NetworkServer` reads it before anything else and
+refuses a mismatch with `RakPeerInterface::RejectSession`, giving the fixed
+reason `NetworkPeer::kWrongVersionRefusal`; the client reports that refusal
+as `DisconnectionReason::WRONG_VERSION`. A refused peer never has a
+connection, so nothing replicates to it and no verdict or timeout is needed.
 
-MafiaNet updates every plugin on each `Receive()`, so draining N packets used
-to run N ReplicaManager3 world passes. `NetworkPeer::Update` brackets its drain
-with `BeginNetworkUpdate` / `EndNetworkUpdate`, and the manager runs its pass on
-the first `Update()` inside the bracket only. That pass runs before the drain's
-packets are handled; what they change is serialized by the next pass. Outside
-the bracket every `Update()` runs a pass, as in ReplicaManager3.
-
-`NetworkPeer` gives the build-verification handshake 30 seconds
-(`kBuildVerificationTimeoutMs`) so a peer stalled by a load or a join burst is
-not dropped as unverified. Both ends need the longer timeout: the
-nonce the server hands out expires on the server.
-
-## Staggered interest queries
-
-With a nonzero interest rebuild interval, each viewer recomputes its interest
-set once per interval at a stable, GUID-derived phase, even when the grid has
-not changed, so the work spreads over the interval instead of landing on the
-tick after a rebuild. Some changes skip the phase:
-
-- every viewer, at once: an entity destroyed (a cached set must never hand out
-  a deleted entity) or a rebuild caused by creation or destruction;
-- one viewer, at once: its first query, a new viewer entity, a virtual-world
-  change, or gaining or losing ownership of an entity (owned entities bypass
-  range and budget, so only the two owners' sets change).
-
-The default zero interval keeps generation-based refreshes. KCDC uses 100 ms:
-ordinary discovery can take up to one grid interval plus one viewer interval.
-Staggering spreads work across ticks shorter than the interval; it cannot split
-a single long tick, and the grid itself is still rebuilt in one pass.
+The Framework defines no raw message ids of its own. A project's raw message
+ids start at `kFirstProjectMessageId` (`ID_USER_PACKET_ENUM`).
 
 ## Tests
 
-`transform_batch_ut.h` covers the batch format end to end without sockets:
-exact pose bits, budget splits, per-connection isolation, refusal of poses the
-format cannot carry, malformed and truncated packets, pass-through of
-non-batch packets, ownership, epoch and timestamp gates, and one pass per
-drain. `network_work_ut.h` covers refresh phases and which changes skip them.
-MafiaNet's own unit tests cover the empty-group, handshake-timeout and
-sampling-interval behaviour.
+`builds\build.bat RunFrameworkTests 64` runs the replication tests (authority,
+rate bands, threads, state bags) without sockets. MafiaNet's own tests cover
+change detection, interest and interpolation.

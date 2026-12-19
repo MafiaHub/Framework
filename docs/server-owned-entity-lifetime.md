@@ -1,31 +1,24 @@
 # Server-owned entity lifetime
 
-`DelegationManager` hands an entity to the client best placed to simulate
-it by making that client the entity's owner. Ownership also lets the owner
-destroy the entity, which is right for an entity the client created and
-wrong for one the server keeps -- a stack of items on the ground, say: its
-simulator must be able to move it, never make it disappear.
+Delegated simulation (`ReplicationManager::SetDelegation`) hands an entity to
+the client best placed to simulate it by making that client the entity's
+owner. Ownership lets the owner write the entity's owner components
+(`ecs::Writer::Owner`, `Transform` among them). It never lets the owner
+destroy the entity: with MafiaNet's ECS replication only the server creates
+and destroys replicated entities. A stack of items on the ground can be moved
+by its simulator, never made to disappear.
 
-Override `NetworkEntity::CanOwnerDestroy()` to return false for such an
-entity:
-
-```cpp
-bool CanOwnerDestroy() const override {
-    return false;
-}
-```
-
-The server then refuses a destruction from the owner, as it already refuses
-one from any other client. It adds a restriction, never a permission.
-Clients still apply the server's destructions, and the server removes the
-entity as usual with `World::Destroy(id)`.
+There is nothing to opt into. The `CanOwnerDestroy()` override of the old
+`NetworkEntity` is gone with the class. A client that wants an entity gone
+asks the server, with an RPC, and the server removes it with
+`World::Destroy(id)`. Clients apply the server's despawns as usual.
 
 Everything else a delegated entity needs is the delegation feature's: the
-simulator writes the fields it owns, and every server write is followed by
-`ForceState()` (see `delegation.h`).
+simulator writes the owner components, the server keeps what it decides in
+server components (`ecs::Writer::Server`), and a server write to an owner
+component is followed by `ReplicationManager::ForceState(id)`.
 
 ## Verification
 
 `builds\build.bat RunFrameworkTests 64`: the replication authority tests
-cover an owner's destruction refused under the policy and the server's
-destruction still applied on a client.
+cover owner writes and the server's destruction applied on a client.

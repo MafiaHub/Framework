@@ -79,16 +79,15 @@ namespace Framework::Networking::RPC {
         }
     };
 
-    // Server -> client once the build challenge passes and the admission gate (playerConnecting)
-    // lets the connection in: it is the admission, and opens the asset phase. readyEventId is the
-    // per-connection ReadyEvent id both peers use as the spawn barrier; tickRate is the serialize
-    // interval (s) the client applies once that barrier completes.
+    // Server -> client once the admission gate (playerConnecting) let the connection in (the build
+    // token was checked on the session request): it opens the asset phase. tickRate is the serialize
+    // interval (s) the client applies once the spawn barrier (ClientSpawnReady/ServerSpawnReady)
+    // completes.
     struct ServerResources {
         static constexpr auto kIdentifier       = FW_RPC_IDENTIFIER("Framework::ServerResources");
         static constexpr uint16_t kMaxResources = 1000; // bound untrusted input
 
-        int32_t readyEventId = 0;
-        float tickRate       = 0.0f;
+        float tickRate = 0.0f;
 
         // Hex AES-256 key for the resource packages. See
         // docs/research/client_resource_protection.md for what this does and does not protect.
@@ -105,7 +104,6 @@ namespace Framework::Networking::RPC {
         std::vector<ResourceInfo> resources;
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
-            bs->Serialize(write, readyEventId);
             bs->Serialize(write, tickRate);
             bs->Serialize(write, packageKey);
             bs->Serialize(write, downloadToken);

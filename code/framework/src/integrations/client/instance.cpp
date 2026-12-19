@@ -17,9 +17,11 @@
 #include "networking/rpc/chat_message.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
+#include "networking/rpc/client_spawn_ready.h"
 #include "networking/rpc/resource_refresh.h"
 #include "networking/rpc/rpc.h"
 #include "networking/rpc/server_resources.h"
+#include "networking/rpc/server_spawn_ready.h"
 #include "networking/rpc/voice_settings.h"
 
 #include "integrations/client/scripting/builtins/fonts.h"
@@ -590,8 +592,14 @@ namespace Framework::Integrations::Client {
             // them. Done here so a mod only has to supply the listener transform.
             if (auto *replication = _networkingEngine->GetNetworkClient()->GetReplicationManager()) {
                 _voiceClient.BeginSpeakerUpdate();
-                Framework::Networking::Replication::ClientEntities(*replication).ForEachAvatar([this](MafiaNet::PeerGuid guid, Framework::Networking::Replication::NetworkEntity *avatar) {
-                    _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), avatar->position);
+                Framework::Networking::Replication::ClientEntities(*replication).ForEachAvatar([this](MafiaNet::PeerGuid guid, flecs::entity avatar) {
+                    // What is drawn of a remote avatar is its interpolated pose.
+                    if (const auto *shown = avatar.try_get<Framework::Networking::Replication::Interpolated<Framework::Networking::Replication::Transform>>()) {
+                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), shown->value.position);
+                    }
+                    else if (const auto *transform = avatar.try_get<Framework::Networking::Replication::Transform>()) {
+                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), transform->position);
+                    }
                 });
                 _voiceClient.EndSpeakerUpdate();
             }
@@ -650,7 +658,8 @@ namespace Framework::Integrations::Client {
     void Instance::InitNetworkingMessages() {
         const auto net = _networkingEngine->GetNetworkClient();
         net->SetIdentifierSalt(_opts.rpcIdentifierSalt);
-        // Build gate: NetworkClient challenges automatically on connect; a mismatch drops us.
+        // Build gate: the token rides the session request (ClientIdentity::buildToken); the server
+        // refuses a mismatch, which NetworkClient reports as WRONG_VERSION.
         if (_opts.verifyBuildToken) {
             net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(_opts.gameName, _opts.gameVersion, Utils::Version::rel, _opts.modVersion, _opts.rpcIdentifierSalt));
         }
@@ -660,7 +669,7 @@ namespace Framework::Integrations::Client {
         }
 
         net->SetOnPlayerConnectedCallback([this, net](MafiaNet::Packet *packet) {
-            Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Connection accepted by server, verifying build");
+            Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Connection accepted by server, waiting for the resource list");
 
             // ID_CONNECTION_REQUEST_ACCEPTED is withheld by MafiaNet until the session handshake
             // completes, so the server's payload is already in hand here -- earlier than the
@@ -699,12 +708,11 @@ namespace Framework::Integrations::Client {
         });
 
         // Server's resource list. Store it (survives a scripting module reset) and start the asset
-        // phase; the ready-event id and tick rate are held until the spawn barrier completes.
+        // phase; the tick rate is held until the spawn barrier completes.
         net->RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &payload, MafiaNet::Packet *) {
             ++_assetProcessingGeneration;
             _deferredInitialAssetProcessingGeneration = 0;
             _resumingDeferredInitialAssetProcessing   = false;
-            _readyEventId                             = payload.readyEventId;
             _serverTickRate                           = payload.tickRate;
             _downloadToken                            = payload.downloadToken;
             _downloadUrl                              = payload.downloadUrl;
@@ -812,20 +820,18 @@ namespace Framework::Integrations::Client {
         });
 
         // Spawn barrier complete: activate replication and report the connection final.
-        net->SetOnConnectionReadyCallback([this, net](int eventId) {
-            // Only the event the server assigned in ServerResources finalizes this connection, and
-            // only once — a stray or repeated completion must not re-run the mod's spawn logic.
-            if (eventId != _readyEventId || _connectionFinalized) {
-                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Ignoring ready event {} (expected {}, finalized: {})", eventId, _readyEventId, _connectionFinalized);
+        net->RegisterRPC<Framework::Networking::RPC::ServerSpawnReady>([this, net](const Framework::Networking::RPC::ServerSpawnReady &, MafiaNet::Packet *) {
+            // Only an answer to our ClientSpawnReady finalizes this connection, and only once — a
+            // stray or repeated one must not re-run the mod's spawn logic.
+            if (!_spawnReadySent || _connectionFinalized) {
+                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Ignoring a spawn-ready answer (sent: {}, finalized: {})", _spawnReadySent, _connectionFinalized);
                 return;
             }
             _connectionFinalized = true;
             _spawnBarrierArmed   = false;
-            Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Connection ready (event {}), finalizing", eventId);
-            // tickInterval is in seconds; SetAutoSerializeInterval wants milliseconds.
+            Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Connection ready, finalizing");
             if (auto *replication = net->GetReplicationManager()) {
                 CoreModules::SetReplication(replication);
-                replication->SetAutoSerializeInterval(static_cast<MafiaNet::Time>(Framework::Utils::Time::SecondsToMs(_serverTickRate)));
                 // Scripting starts before this, with no replication to subscribe to: the subscription is made here.
                 Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
                 _stateBagEvents = Integrations::Shared::Scripting::InstallStateBagEvents([this](v8::Isolate *isolate, uint64_t networkId) {
@@ -839,7 +845,7 @@ namespace Framework::Integrations::Client {
             OnConnectionFinalized(_serverTickRate);
         });
 
-        // Version mismatches don't reach here — they fail the build challenge (WRONG_VERSION).
+        // A version mismatch arrives here as WRONG_VERSION: the server refused the session request.
         net->SetOnPlayerDisconnectedCallback([this](MafiaNet::Packet *packet, Framework::Networking::DisconnectionReason reasonId, const std::string &customReason) {
             std::string reason = "Unknown.";
             switch (reasonId) {
@@ -848,7 +854,6 @@ namespace Framework::Integrations::Client {
             case Framework::Networking::DisconnectionReason::KICKED_CUSTOM: reason = "You have been kicked. Reason: " + customReason; break;
             case Framework::Networking::DisconnectionReason::KICKED_INVALID_PACKET: reason = "You have been kicked (invalid packet)."; break;
             case Framework::Networking::DisconnectionReason::WRONG_VERSION: reason = "You have been kicked (wrong client version)."; break;
-            case Framework::Networking::DisconnectionReason::BUILD_VERIFICATION_TIMEOUT: reason = "Could not verify your build with the server in time. Check your connection and try again."; break;
             case Framework::Networking::DisconnectionReason::INVALID_PASSWORD: reason = "The server refused the password."; break;
             case Framework::Networking::DisconnectionReason::NO_FREE_SLOT: reason = "The server is full."; break;
             case Framework::Networking::DisconnectionReason::GRACEFUL_SHUTDOWN: reason = "The server closed the connection."; break;
@@ -878,14 +883,15 @@ namespace Framework::Integrations::Client {
             _assetPaksDownloaded = false;
             _assetConsentBytes   = 0;
             _connectionFinalized = false;
+            _spawnReadySent      = false;
             _spawnBarrierArmed   = false;
             _projectSpawnReady   = false;
             _admitted            = false;
             _admissionStatus.clear();
             SetConnectionPhase(ConnectionPhase::Disconnected);
 
-            // Entity teardown is native: ReplicaManager3 deletes server-created replicas when the
-            // connection drops (QueryActionOnPopConnection_Client).
+            // Entity teardown is native: NetworkClient stops replication on a disconnect, which
+            // destroys the remote entities.
             Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
             CoreModules::SetReplication(nullptr);
 
@@ -972,6 +978,7 @@ namespace Framework::Integrations::Client {
         identity.discordName = _presence ? _presence->GetUsername() : "";
         identity.hardwareId  = Framework::Utils::GetHardwareId();
         identity.ticket      = _currentState.ticket;
+        identity.buildToken  = _networkingEngine->GetNetworkClient()->GetBuildToken();
 
         // Signed last, over every field above: what the server lets in is the account that signed.
         // No key, no connection -- the server would refuse an unsigned request anyway.
@@ -1708,8 +1715,6 @@ namespace Framework::Integrations::Client {
             Framework::Networking::RPC::ClientJoin join;
             net->SendRPC(join, serverGuid);
 
-            net->GetReadyEvent()->SetEvent(_readyEventId, false);
-            net->GetReadyEvent()->AddToWaitList(_readyEventId, serverGuid);
             _spawnBarrierArmed = true;
             _projectSpawnReady = !RequiresExplicitConnectionSpawnReady();
             TrySignalConnectionSpawnReady();
@@ -1759,8 +1764,10 @@ namespace Framework::Integrations::Client {
         }
 
         _spawnBarrierArmed = false;
-        net->GetReadyEvent()->SetEvent(_readyEventId, true);
-        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Initial replication download and project spawn are ready (event {})", _readyEventId);
+        _spawnReadySent    = true;
+        Framework::Networking::RPC::ClientSpawnReady ready;
+        net->SendRPC(ready, net->GetPeer()->GetGUIDFromIndex(0));
+        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Initial replication download and project spawn are ready");
     }
 
     void Instance::RegisterResourceSchemeHandler() {

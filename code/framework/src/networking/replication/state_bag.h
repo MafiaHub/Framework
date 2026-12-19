@@ -8,18 +8,20 @@
 
 #pragma once
 
+#include "components.h"
+
 #include <mafianet/bit_stream.h>
+
+#include <flecs.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
+#include <functional>
+#include <map>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace Framework::Networking::Replication {
-    class NetworkEntity;
-
     // One value in a state bag. Scalars stay native so C++ reads them without parsing; the scripting
     // layer serializes anything structured to JSON and stores it as Json, so the wire format never
     // needs to know a game's shapes.
@@ -39,10 +41,9 @@ namespace Framework::Networking::Replication {
 
         bool operator==(const StateValue &) const = default;
 
-        void Serialize(MafiaNet::BitStream *bs, bool write);
-
-        // The write half of Serialize, for a value that is shared and must not be touched.
-        void Write(MafiaNet::BitStream *bs) const;
+        void Write(MafiaNet::BitStream &bs) const;
+        // False on a malformed stream.
+        bool Read(MafiaNet::BitStream &bs);
 
         // Only the text varies; the tag and scalars are fixed width.
         size_t ByteSize() const {
@@ -52,22 +53,20 @@ namespace Framework::Networking::Replication {
 
     // Who a key reaches.
     enum class StateScope : uint8_t {
-        Broadcast = 0, // every connection the entity is constructed for (the default)
-        Owner,         // only the entity's owning connection
+        Broadcast = 0, // every client that sees the entity (the default)
+        Owner,         // only the entity's owning client
         Server,        // never leaves the server; script-side storage at zero wire cost
     };
 
-    // Which changes a subscription wants. A zero networkId matches any entity, an empty key any key;
-    // both set is the narrow case a listener watching one field of one entity should be paying for.
+    // Which changes a subscription wants. A zero entity matches any entity, an empty key any key.
     struct StateChangeFilter {
-        uint64_t networkId = 0;
+        EntityId entity = 0;
         std::string key;
     };
 
     struct StateChange {
-        // The entity whose bag changed. A server handler asks the world for it; a client finds it
-        // through ClientEntities.
-        uint64_t networkId = 0;
+        // The entity whose bag changed (its EntityId, the network id both peers share).
+        EntityId entity = 0;
         std::string key;
         StateValue value;
         StateValue previous;
@@ -77,12 +76,20 @@ namespace Framework::Networking::Replication {
         bool removed     = false;
     };
 
-    // An entity's arbitrary key/value state, replicated to the connections that can see the entity.
-    //
-    // This does not ride SerializeFields. That path runs through VariableDeltaSerializer, which
-    // identifies variables by their position in a fixed per-tick sequence, so keys that come and go
-    // shift every later variable's slot and silently corrupt the delta. Bags travel as their own RPC
-    // (rpc/state_bag_sync.h), flushed once per tick by ReplicationManager.
+    // The replicated projections of a bag: the server rebuilds them from StateBag on every write,
+    // and MafiaNet replicates them as components (PublicState to every client that sees the entity,
+    // OwnerState with ecs::Audience::Owner), so a key inherits interest, visibility and ownership
+    // with nothing of its own. Read StateBag instead; these are the wire.
+    struct PublicState {
+        std::map<std::string, StateValue> values;
+    };
+    struct OwnerState {
+        std::map<std::string, StateValue> values;
+    };
+
+    // An entity's arbitrary key/value state. A component on every replicated entity: on the server
+    // the authoritative bag with scopes; on a client what it was sent of it (every key reads as
+    // Broadcast there).
     class StateBag final {
       public:
         struct Entry {
@@ -91,8 +98,8 @@ namespace Framework::Networking::Replication {
         };
 
         // Every write crosses the network to every viewer of the entity, so an unbounded bag is a
-        // denial of service one careless resource away: a few hundred keys of a megabyte each is all
-        // it takes. Raising a limit later is safe; lowering one breaks live gamemodes.
+        // denial of service one careless resource away. Raising a limit later is safe; lowering one
+        // breaks live gamemodes.
         static constexpr size_t kMaxKeyLength  = 64;
         static constexpr size_t kMaxValueBytes = 4096;
         static constexpr size_t kMaxKeys       = 128;
@@ -103,20 +110,17 @@ namespace Framework::Networking::Replication {
             KeyTooLong,
             ValueTooLarge,
             TooManyKeys,
+            NotServer, // Written on a client, which only receives bags.
         };
 
         static const char *WriteResultToString(WriteResult result);
-
-        // Bound once by NetworkEntity's constructor; a bag never exists detached from its entity.
-        void Bind(NetworkEntity *owner) {
-            _owner = owner;
-        }
 
         const StateValue *Get(const std::string &key) const;
         bool Has(const std::string &key) const {
             return Get(key) != nullptr;
         }
         StateScope ScopeOf(const std::string &key) const;
+        // Sorted: scripts enumerate this.
         std::vector<std::string> Keys() const;
         size_t Size() const {
             return _entries.size();
@@ -125,64 +129,24 @@ namespace Framework::Networking::Replication {
             return _entries.empty();
         }
 
-        // Marks the key dirty for the next flush and raises the change notification immediately, so a
-        // script observes its own write in the tick it made it.
-        WriteResult Set(const std::string &key, const StateValue &value, StateScope scope = StateScope::Broadcast);
-        bool Remove(const std::string &key);
-
-        // --- Replication plumbing ---
-
-        // What a dirty key has to tell the wire: who it reaches now, and who it reached before.
-        //
-        // Both, because a key's audience can shrink. A key that was Broadcast and is now Owner or
-        // Server has already been delivered to connections that must no longer hold it, and they only
-        // drop it if they are sent a removal. `previous` is what says who those are; it is empty when
-        // the key did not exist before this tick's first write.
-        //
-        // Recorded here rather than read back at flush time because a removed key has no entry left
-        // to read a scope from.
-        struct DirtyEntry {
-            StateScope scope = StateScope::Broadcast;
-            std::optional<StateScope> previous;
-        };
-
-        const std::unordered_map<std::string, DirtyEntry> &Dirty() const {
-            return _dirty;
-        }
-        bool HasDirty() const {
-            return !_dirty.empty();
-        }
-        void ClearDirty() {
-            _dirty.clear();
-        }
-
-        // Construction seed, written per destination: Broadcast always, Owner only to the owner,
-        // Server never.
-        void SerializeSeed(MafiaNet::BitStream *bs, bool toOwner) const;
-
-        // Replaces the bag with what a seed carried. Returns the keys it set, for the caller to
-        // notify once the entity is fully constructed.
-        std::vector<std::string> DeserializeSeed(MafiaNet::BitStream *bs);
-
-        // Applies one inbound change from the server. The server is the only writer, so the limits it
-        // already enforced are not re-checked here.
-        void Apply(const std::string &key, const StateValue &value, bool removed);
-
-        // For the re-seed an ownership change needs: the incoming owner has never been sent these.
-        std::vector<std::string> OwnerKeys() const;
-
-        // Keys the *current* owner may still be holding, which is not the same set. A key removed or
-        // narrowed to Server earlier in this tick is gone from OwnerKeys, but the peer was sent it
-        // and has not been told to drop it -- and by the time the flush runs, the owner it would
-        // compare against has already changed. Ownership changes revoke this set instead.
-        std::vector<std::string> OwnerRevokeKeys() const;
+        // Server: writes a key of `entity`'s bag, updates the replicated projections and raises the
+        // change notification at once, so a script observes its own write in the tick it made it.
+        // The caller holds the entity for writing (World::Write).
+        static WriteResult Set(flecs::entity entity, const std::string &key, const StateValue &value, StateScope scope = StateScope::Broadcast);
+        static bool Remove(flecs::entity entity, const std::string &key);
 
       private:
-        void MarkDirty(const std::string &key, StateScope scope, std::optional<StateScope> previous);
-        void Notify(const std::string &key, const StateValue &value, const StateValue &previous, bool hadPrevious, bool removed);
-
-        std::unordered_map<std::string, Entry> _entries;
-        std::unordered_map<std::string, DirtyEntry> _dirty;
-        NetworkEntity *_owner = nullptr;
+        friend struct StateBagAccess;
+        std::map<std::string, Entry> _entries;
     };
+
+    // World singleton: where bag changes are reported (ReplicationManager sets it). The server
+    // reports on write, a client on apply.
+    struct StateChangeSink {
+        std::function<void(const StateChange &)> notify;
+    };
+
+    // Registers the bag's components, codecs and (on clients) the observers that turn received
+    // projections into StateBag changes. Called by FrameworkProtocol.
+    void RegisterStateBag(flecs::world &world);
 } // namespace Framework::Networking::Replication

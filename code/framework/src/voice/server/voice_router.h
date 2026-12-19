@@ -24,7 +24,7 @@ namespace Framework::Voice {
     // can be tested without standing up a server. VoiceServer owns one of these and feeds it.
     //
     // Proximity is evaluated with a linear scan rather than through the replication interest
-    // grid: InterestGrid::QueryRadius is private and keyed on NetworkEntity rather than
+    // grid: MafiaNet's interest grid is keyed on replicated entities rather than
     // player GUIDs, and at realistic player counts the scan is cheaper than that coupling.
     class VoiceRouter final {
       public:

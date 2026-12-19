@@ -11,10 +11,8 @@
 #include "voice/client/push_to_talk_gate.h"
 
 MODULE(voice_ptt_gate, {
-    using namespace Framework::Voice;
-
     IT("keeps the gate open while the key is held", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(100);
         gate.SetHeld(true, 1000);
         EQUALS(gate.IsOpen(1000), true);
@@ -23,7 +21,7 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("holds the gate open for the release delay, then closes", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(100);
         gate.SetHeld(true, 1000);
         gate.SetHeld(false, 1000);
@@ -35,7 +33,7 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("cancels a pending release when the key is pressed again", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(100);
         gate.SetHeld(true, 1000);
         gate.SetHeld(false, 1000);
@@ -48,7 +46,7 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("arms the tail on the release edge only", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(100);
         gate.SetHeld(true, 1000);
         gate.SetHeld(false, 1000);
@@ -59,7 +57,7 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("closes immediately on a cut, tail or not", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(100);
         gate.SetHeld(true, 1000);
         gate.SetHeld(false, 1000);
@@ -73,7 +71,7 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("does not re-arm a tail from a cut key state", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(100);
         gate.SetHeld(true, 1000);
         gate.Cut();
@@ -84,7 +82,7 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("stops on release when the delay is zero", {
-        PushToTalkGate gate;
+        Framework::Voice::PushToTalkGate gate;
         gate.SetReleaseDelay(0);
         gate.SetHeld(true, 1000);
         gate.SetHeld(false, 1000);
@@ -92,19 +90,19 @@ MODULE(voice_ptt_gate, {
     });
 
     IT("clamps the delay to the configured ceiling", {
-        PushToTalkGate gate;
-        gate.SetReleaseDelay(kMaxPushToTalkReleaseMs + 5000);
-        EQUALS(gate.GetReleaseDelay(), kMaxPushToTalkReleaseMs);
+        Framework::Voice::PushToTalkGate gate;
+        gate.SetReleaseDelay(Framework::Voice::kMaxPushToTalkReleaseMs + 5000);
+        EQUALS(gate.GetReleaseDelay(), Framework::Voice::kMaxPushToTalkReleaseMs);
 
         gate.SetHeld(true, 0);
         gate.SetHeld(false, 0);
-        EQUALS(gate.IsOpen(static_cast<int64_t>(kMaxPushToTalkReleaseMs) - 1), true);
-        EQUALS(gate.IsOpen(static_cast<int64_t>(kMaxPushToTalkReleaseMs)), false);
+        EQUALS(gate.IsOpen(static_cast<int64_t>(Framework::Voice::kMaxPushToTalkReleaseMs) - 1), true);
+        EQUALS(gate.IsOpen(static_cast<int64_t>(Framework::Voice::kMaxPushToTalkReleaseMs)), false);
     });
 
     IT("defaults to the framework's release delay", {
-        PushToTalkGate gate;
-        EQUALS(gate.GetReleaseDelay(), kDefaultPushToTalkReleaseMs);
+        Framework::Voice::PushToTalkGate gate;
+        EQUALS(gate.GetReleaseDelay(), Framework::Voice::kDefaultPushToTalkReleaseMs);
         EQUALS(gate.IsHeld(), false);
         EQUALS(gate.IsOpen(0), false);
     });

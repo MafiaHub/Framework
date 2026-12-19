@@ -68,11 +68,9 @@ namespace NodeRuntimeTest {
 } // namespace NodeRuntimeTest
 
 MODULE(node_runtime, {
-    using namespace Framework::Scripting;
-
     IT("gives every runtime its own globals", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         std::string error;
         auto first  = engine.CreateRuntime(error);
@@ -91,8 +89,8 @@ MODULE(node_runtime, {
     });
 
     IT("leaves process state to the engine's own environment", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         std::string error;
         auto runtime = engine.CreateRuntime(error);
@@ -105,8 +103,8 @@ MODULE(node_runtime, {
     });
 
     IT("lets one runtime call into another on the same thread", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         std::string error;
         auto caller = engine.CreateRuntime(error);
@@ -134,8 +132,8 @@ MODULE(node_runtime, {
     });
 
     IT("runs on its next tick the nextTick callbacks a call from outside Node queues", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         std::string error;
         auto runtime = engine.CreateRuntime(error);
@@ -174,8 +172,8 @@ MODULE(node_runtime, {
     });
 
     IT("stops a running worker thread when its runtime is destroyed", {
-        NodeEngine engine({});
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
         const auto heartbeat = std::filesystem::temp_directory_path() / "fw_node_runtime_worker_heartbeat.txt";
         std::filesystem::remove(heartbeat);

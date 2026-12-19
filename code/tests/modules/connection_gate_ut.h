@@ -140,17 +140,14 @@ class ConnectionGateTestRig {
 
 MODULE(connection_gate, {
     using Rig = ConnectionGateTestRig;
-    using Framework::Integrations::Server::AdmissionDecision;
-    using Framework::Integrations::Server::ConnectionGate;
-    using Framework::Integrations::Server::Scripting::ServerScriptingModule;
 
     Rig::WriteResource();
 
-    ServerScriptingModule module;
+    Framework::Integrations::Server::Scripting::ServerScriptingModule module;
     module.SetResourcesPath(Rig::ResourcesPath());
     const bool moduleReady = module.Init() == Framework::Scripting::ScriptingError::SCRIPTING_NONE;
 
-    ConnectionGate gate;
+    Framework::Integrations::Server::ConnectionGate gate;
     gate.Init(&module, nullptr, std::chrono::milliseconds(200));
     Framework::CoreModules::SetConnectionGate(&gate);
 
@@ -209,7 +206,7 @@ MODULE(connection_gate, {
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].admitted, false);
-            EQUALS(decisions[0].reason.size(), ConnectionGate::kMaxReasonLength);
+            EQUALS(decisions[0].reason.size(), Framework::Integrations::Server::ConnectionGate::kMaxReasonLength);
         });
 
         IT("fails closed when a handler throws", {

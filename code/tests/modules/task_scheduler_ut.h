@@ -18,10 +18,8 @@
 #include <vector>
 
 MODULE(task_scheduler, {
-    using Framework::Utils::TaskScheduler;
-
     IT("runs background work off the owner thread and its completion on it", {
-        TaskScheduler scheduler(2);
+        Framework::Utils::TaskScheduler scheduler(2);
         const auto owner = std::this_thread::get_id();
         std::atomic<bool> workedElsewhere {false};
         bool completedOnOwner = false;
@@ -38,7 +36,7 @@ MODULE(task_scheduler, {
     });
 
     IT("holds what is posted to the owner until the owner drains", {
-        TaskScheduler scheduler(1);
+        Framework::Utils::TaskScheduler scheduler(1);
         std::atomic<int> ran {0};
         std::thread poster([&] {
             scheduler.PostToOwner([&] {
@@ -54,7 +52,7 @@ MODULE(task_scheduler, {
     });
 
     IT("leaves a task posted during a drain for the next one", {
-        TaskScheduler scheduler(0);
+        Framework::Utils::TaskScheduler scheduler(0);
         int order = 0;
         int inner = 0;
         scheduler.PostToOwner([&] {
@@ -70,7 +68,7 @@ MODULE(task_scheduler, {
     });
 
     IT("runs every task posted from many threads exactly once", {
-        TaskScheduler scheduler(4);
+        Framework::Utils::TaskScheduler scheduler(4);
         constexpr int kThreads = 8;
         constexpr int kEach    = 500;
         std::vector<std::atomic<int>> hits(kThreads * kEach);
@@ -99,7 +97,7 @@ MODULE(task_scheduler, {
     });
 
     IT("spreads background work over its workers", {
-        TaskScheduler scheduler(4);
+        Framework::Utils::TaskScheduler scheduler(4);
         EQUALS(scheduler.BackgroundWorkers(), 4u);
         std::atomic<int> running {0};
         std::atomic<int> peak {0};
@@ -118,7 +116,7 @@ MODULE(task_scheduler, {
     });
 
     IT("hands the result of the work to its completion", {
-        TaskScheduler scheduler(1);
+        Framework::Utils::TaskScheduler scheduler(1);
         std::string received;
         scheduler.Compute(
             [] {
@@ -132,7 +130,7 @@ MODULE(task_scheduler, {
     });
 
     IT("runs the work inline when it has no workers", {
-        TaskScheduler scheduler(0);
+        Framework::Utils::TaskScheduler scheduler(0);
         const auto owner = std::this_thread::get_id();
         bool inlineWork  = false;
         bool completed   = false;
@@ -151,7 +149,7 @@ MODULE(task_scheduler, {
     });
 
     IT("keeps working after a task throws, and skips that task's completion", {
-        TaskScheduler scheduler(1);
+        Framework::Utils::TaskScheduler scheduler(1);
         bool completedFailed = false;
         std::atomic<bool> ranAfter {false};
         scheduler.RunInBackground(
@@ -173,7 +171,7 @@ MODULE(task_scheduler, {
     });
 
     IT("knows which thread owns it", {
-        TaskScheduler scheduler(1);
+        Framework::Utils::TaskScheduler scheduler(1);
         EQUALS(scheduler.IsOwnerThread(), true);
         std::atomic<bool> elsewhere {true};
         scheduler.RunInBackground([&] {
@@ -186,7 +184,7 @@ MODULE(task_scheduler, {
     IT("finishes queued background work before it is destroyed", {
         std::atomic<int> done {0};
         {
-            TaskScheduler scheduler(1);
+            Framework::Utils::TaskScheduler scheduler(1);
             for (int i = 0; i < 20; ++i) {
                 scheduler.RunInBackground([&] {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -198,7 +196,7 @@ MODULE(task_scheduler, {
     });
 
     IT("lets a task on the owner wait for background work without waiting for itself", {
-        TaskScheduler scheduler(1);
+        Framework::Utils::TaskScheduler scheduler(1);
         std::atomic<bool> worked {false};
         bool flushedInside   = false;
         size_t drainedInside = 99;

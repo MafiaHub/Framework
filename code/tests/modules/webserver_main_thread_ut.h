@@ -60,13 +60,10 @@ namespace WebserverMainThreadTest {
 } // namespace WebserverMainThreadTest
 
 MODULE(webserver_main_thread, {
-    using namespace WebserverMainThreadTest;
-    using Framework::Utils::TaskScheduler;
-
     IT("runs a tick-thread route on the thread that drains, and a plain route on a web worker", {
-        TaskScheduler scheduler(0);
+        Framework::Utils::TaskScheduler scheduler(0);
         Framework::HTTP::Webserver server;
-        const int32_t port = Listen(server);
+        const int32_t port = WebserverMainThreadTest::Listen(server);
         NEQUALS(port, 0);
         server.SetTickThreadScheduler(&scheduler);
 
@@ -82,21 +79,21 @@ MODULE(webserver_main_thread, {
             res.set_content("from a worker", "text/plain");
         });
 
-        const Answer world = GetWhileDraining(port, "/world", scheduler);
+        const WebserverMainThreadTest::Answer world = WebserverMainThreadTest::GetWhileDraining(port, "/world", scheduler);
         EQUALS(world.status, 200);
         EQUALS(world.body == "from the tick", true);
         EQUALS(tickRouteOnOwner.load(), true);
 
-        const Answer plain = GetWhileDraining(port, "/plain", scheduler);
+        const WebserverMainThreadTest::Answer plain = WebserverMainThreadTest::GetWhileDraining(port, "/plain", scheduler);
         EQUALS(plain.status, 200);
         EQUALS(plainRouteOnOwner.load(), false);
         server.Shutdown();
     });
 
     IT("answers 503 when the tick thread does not come round in time, and never runs the handler late", {
-        TaskScheduler scheduler(0);
+        Framework::Utils::TaskScheduler scheduler(0);
         Framework::HTTP::Webserver server;
-        const int32_t port = Listen(server);
+        const int32_t port = WebserverMainThreadTest::Listen(server);
         NEQUALS(port, 0);
         server.SetTickThreadScheduler(&scheduler, std::chrono::milliseconds(100));
         std::atomic<int> ran {0};
@@ -118,7 +115,7 @@ MODULE(webserver_main_thread, {
 
     IT("answers 503 from a tick-thread route when no scheduler was given", {
         Framework::HTTP::Webserver server;
-        const int32_t port = Listen(server);
+        const int32_t port = WebserverMainThreadTest::Listen(server);
         NEQUALS(port, 0);
         std::atomic<int> ran {0};
         server.RegisterTickThreadRequest("/world", [&](const httplib::Request &, httplib::Response &) {
@@ -133,9 +130,9 @@ MODULE(webserver_main_thread, {
     });
 
     IT("answers 500 when a tick-thread handler throws, and keeps serving", {
-        TaskScheduler scheduler(0);
+        Framework::Utils::TaskScheduler scheduler(0);
         Framework::HTTP::Webserver server;
-        const int32_t port = Listen(server);
+        const int32_t port = WebserverMainThreadTest::Listen(server);
         NEQUALS(port, 0);
         server.SetTickThreadScheduler(&scheduler);
         server.RegisterTickThreadRequest("/broken", [](const httplib::Request &, httplib::Response &) {
@@ -144,8 +141,8 @@ MODULE(webserver_main_thread, {
         server.RegisterTickThreadRequest("/fine", [](const httplib::Request &, httplib::Response &res) {
             res.set_content("ok", "text/plain");
         });
-        EQUALS(GetWhileDraining(port, "/broken", scheduler).status, 500);
-        EQUALS(GetWhileDraining(port, "/fine", scheduler).status, 200);
+        EQUALS(WebserverMainThreadTest::GetWhileDraining(port, "/broken", scheduler).status, 500);
+        EQUALS(WebserverMainThreadTest::GetWhileDraining(port, "/fine", scheduler).status, 200);
         server.Shutdown();
     });
 });

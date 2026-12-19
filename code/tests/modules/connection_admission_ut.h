@@ -28,8 +28,8 @@
 // The admission handshake end to end over loopback, through the framework's own NetworkServer and
 // NetworkClient: the identity a client sends in its connection request, the server's request callback,
 // and each way a request ends -- refused with a reason, kept waiting with status then accepted, left by
-// the client, accepted by default. No build token is involved: all of it happens before the connection
-// exists, which is the point.
+// the client, accepted by default. The build token rides the same request and is checked first: all of
+// it happens before the connection exists, which is the point.
 class ConnectionAdmissionRig {
   public:
     struct Observed {
@@ -68,8 +68,8 @@ class ConnectionAdmissionRig {
             return false;
         }
 
-        // Once admitted, the client challenges the server's build as every instance does; both carry
-        // the same token so an accepted connection stays up long enough to be observed.
+        // The client's token rides its session request; both carry the same one so the server hands
+        // the request on instead of refusing it as another build.
         server->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
         client->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
 
@@ -101,11 +101,20 @@ class ConnectionAdmissionRig {
         return static_cast<bool>(client->Connect("127.0.0.1", port, "", sessionPayload));
     }
 
-    static std::string IdentityPayload(const char *name, const char *ticket) {
+    static std::string IdentityPayload(const char *name, const char *ticket, const char *buildToken = Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken) {
         Framework::Networking::RPC::ClientIdentity identity;
-        identity.name   = name;
-        identity.ticket = ticket;
+        identity.buildToken = buildToken;
+        identity.name       = name;
+        identity.ticket     = ticket;
         return identity.Encode();
+    }
+
+    // The right build token, then bytes that are not the rest of an identity.
+    static std::string TokenThen(const std::string &tail) {
+        MafiaNet::BitStream bs;
+        bs.Write(std::string(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken));
+        bs.Write(tail.data(), static_cast<unsigned int>(tail.size()));
+        return std::string(reinterpret_cast<const char *>(bs.GetData()), bs.GetNumberOfBytesUsed());
     }
 
     // Pumps both peers the way the instances do until the condition holds or the time runs out.
@@ -137,13 +146,14 @@ class ConnectionAdmissionRig {
 
 MODULE(connection_admission, {
     using Rig = ConnectionAdmissionRig;
-    using Framework::Networking::DisconnectionReason;
 
     IT("binds the client to the address it was given, and not every interface", {
         Rig rig;
         EQUALS(rig.StartServer(false), true);
         EQUALS(rig.Connect(""), true);
-        STREQUALS(rig.client->GetPeer()->GetMyBoundAddress().ToString(false), "127.0.0.1");
+        char bound[64] {};
+        rig.client->GetPeer()->GetMyBoundAddress().ToString(false, bound, sizeof(bound));
+        STREQUALS(bound, "127.0.0.1");
     });
 
     IT("refuses a pending pool that is off or does not fit beside the player slots", {
@@ -176,10 +186,32 @@ MODULE(connection_admission, {
     IT("reports a request that carried no identity as unidentified", {
         Rig rig;
         EQUALS(rig.StartServer(true), true);
-        EQUALS(rig.Connect("{\"build\":\"someone else\"}"), true);
+        EQUALS(rig.Connect(Rig::TokenThen("not an identity")), true);
 
         EQUALS(rig.PumpUntil([&] { return !rig.seen.requests.empty(); }), true);
         EQUALS(rig.seen.requests[0].has_value(), false);
+    });
+
+    IT("refuses a request of another build as a version mismatch, before the request callback", {
+        Rig rig;
+        EQUALS(rig.StartServer(true), true);
+        EQUALS(rig.Connect(Rig::IdentityPayload("Stale", "", "m2o|0.9|1|1|other")), true);
+
+        EQUALS(rig.PumpUntil([&] { return rig.seen.clientDisconnected; }), true);
+        EQUALS(rig.seen.reason == Framework::Networking::DisconnectionReason::WRONG_VERSION, true);
+        EQUALS(rig.seen.requests.empty(), true);
+        EQUALS(rig.seen.clientConnected, false);
+        EQUALS(rig.server->GetPlayerCount(), 0u);
+    });
+
+    IT("refuses a request with no build token at all as a version mismatch", {
+        Rig rig;
+        EQUALS(rig.StartServer(true), true);
+        EQUALS(rig.Connect("{\"build\":\"someone else\"}"), true);
+
+        EQUALS(rig.PumpUntil([&] { return rig.seen.clientDisconnected; }), true);
+        EQUALS(rig.seen.reason == Framework::Networking::DisconnectionReason::WRONG_VERSION, true);
+        EQUALS(rig.seen.requests.empty(), true);
     });
 
     IT("refuses with the reason the client then reads, and nobody ever connects", {
@@ -191,7 +223,7 @@ MODULE(connection_admission, {
         rig.server->RejectSession(rig.seen.requestGuids[0], "You are not on this server's whitelist.");
 
         EQUALS(rig.PumpUntil([&] { return rig.seen.clientDisconnected; }), true);
-        EQUALS(rig.seen.reason == DisconnectionReason::CONNECTION_REFUSED, true);
+        EQUALS(rig.seen.reason == Framework::Networking::DisconnectionReason::CONNECTION_REFUSED, true);
         STREQUALS(rig.seen.customReason.c_str(), "You are not on this server's whitelist.");
         EQUALS(rig.seen.clientConnected, false);
         EQUALS(rig.server->GetPlayerCount(), 0u);
@@ -251,8 +283,8 @@ MODULE(connection_admission, {
         auto second = std::make_unique<Framework::Networking::NetworkClient>("127.0.0.1");
         second->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
         bool refused = false;
-        DisconnectionReason reason = DisconnectionReason::UNKNOWN;
-        second->SetOnPlayerDisconnectedCallback([&](MafiaNet::Packet *, DisconnectionReason why, const std::string &) {
+        Framework::Networking::DisconnectionReason reason = Framework::Networking::DisconnectionReason::UNKNOWN;
+        second->SetOnPlayerDisconnectedCallback([&](MafiaNet::Packet *, Framework::Networking::DisconnectionReason why, const std::string &) {
             refused = true;
             reason  = why;
         });
@@ -262,7 +294,7 @@ MODULE(connection_admission, {
             return refused;
         }),
             true);
-        EQUALS(reason == DisconnectionReason::NO_FREE_SLOT, true);
+        EQUALS(reason == Framework::Networking::DisconnectionReason::NO_FREE_SLOT, true);
         EQUALS(rig.seen.requests.size(), 1u);
         second.reset();
     });

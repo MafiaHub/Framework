@@ -8,42 +8,177 @@
 
 #include "state_bag.h"
 
-#include "network_entity.h"
+#include "world.h"
 
-#include <algorithm>
+#include <tuple>
 #include <utility>
 
 namespace Framework::Networking::Replication {
-    void StateValue::Write(MafiaNet::BitStream *bs) const {
-        bs->Write(static_cast<uint8_t>(type));
+
+    void StateValue::Write(MafiaNet::BitStream &bs) const {
+        bs.Write(static_cast<uint8_t>(type));
         switch (type) {
-        case Type::Boolean: bs->Write(boolean); break;
-        case Type::Number: bs->Write(number); break;
+        case Type::Boolean: bs.Write(boolean); break;
+        case Type::Number: bs.Write(number); break;
         case Type::String:
-        case Type::Json: bs->Write(text); break;
+        case Type::Json: bs.WriteString(text); break;
         case Type::Null: break;
         }
     }
 
-    void StateValue::Serialize(MafiaNet::BitStream *bs, bool write) {
-        if (write) {
-            Write(bs);
-            return;
-        }
-
+    bool StateValue::Read(MafiaNet::BitStream &bs) {
         uint8_t tag = 0;
-        bs->Serialize(false, tag);
+        if (!bs.Read(tag)) {
+            return false;
+        }
         // An unknown tag degrades to Null instead of aliasing some other case.
         type = tag <= std::to_underlying(Type::Json) ? static_cast<Type>(tag) : Type::Null;
-
         switch (type) {
-        case Type::Boolean: bs->Serialize(false, boolean); break;
-        case Type::Number: bs->Serialize(false, number); break;
+        case Type::Boolean: return bs.Read(boolean);
+        case Type::Number: return bs.Read(number);
         case Type::String:
-        case Type::Json: bs->Serialize(false, text); break;
+        case Type::Json: return bs.ReadString(text, StateBag::kMaxValueBytes);
         case Type::Null: break;
         }
+        return true;
     }
+
+    struct StateBagAccess {
+        static std::map<std::string, StateBag::Entry> &Entries(StateBag &bag) {
+            return bag._entries;
+        }
+        static const std::map<std::string, StateBag::Entry> &Entries(const StateBag &bag) {
+            return bag._entries;
+        }
+    };
+
+    namespace {
+        void WriteValues(const std::map<std::string, StateValue> &values, MafiaNet::BitStream &out) {
+            out.WriteCompressed(static_cast<uint16_t>(values.size()));
+            for (const auto &[key, value] : values) {
+                out.WriteString(key);
+                value.Write(out);
+            }
+        }
+
+        bool ReadValues(std::map<std::string, StateValue> &values, MafiaNet::BitStream &in) {
+            uint16_t count = 0;
+            if (!in.ReadCompressed(count) || count > StateBag::kMaxKeys) {
+                return false;
+            }
+            for (uint16_t i = 0; i < count; ++i) {
+                std::string key;
+                StateValue value;
+                if (!in.ReadString(key, StateBag::kMaxKeyLength) || key.empty() || !value.Read(in)) {
+                    return false;
+                }
+                values.emplace(std::move(key), std::move(value));
+            }
+            return true;
+        }
+
+        template <typename T>
+        MafiaNet::ecs::Codec ValuesCodec(const char *id) {
+            return MafiaNet::ecs::Codec::Of<T>(
+                [](const T &bag, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
+                    WriteValues(bag.values, out);
+                },
+                [](T &bag, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
+                    return ReadValues(bag.values, in);
+                },
+                id);
+        }
+
+        void Notify(flecs::entity entity, const std::string &key, const StateValue &value, const StateValue &previous, bool hadPrevious, bool removed) {
+            const StateChangeSink *sink = entity.world().try_get<StateChangeSink>();
+            if (sink == nullptr || !sink->notify) {
+                return;
+            }
+            StateChange change;
+            change.entity      = IdOf(entity);
+            change.key         = key;
+            change.value       = value;
+            change.previous    = previous;
+            change.hadPrevious = hadPrevious;
+            change.removed     = removed;
+            // Server writes come from game code; a client's come from the observers below, while flecs
+            // holds the tables locked, so the handlers run once the world is let go of.
+            if (entity.world().has<MafiaNet::ecs::Client>()) {
+                World::WhenNoneHeld([notify = sink->notify, change = std::move(change)] {
+                    notify(change);
+                });
+                return;
+            }
+            sink->notify(change);
+        }
+
+        // Server: rebuilds the projections whose audience the change touched. set<> on a projection
+        // is what MafiaNet detects and replicates.
+        void Project(flecs::entity entity, const StateBag &bag, StateScope touched) {
+            if (touched == StateScope::Server) {
+                return;
+            }
+            std::map<std::string, StateValue> values;
+            for (const auto &[key, entry] : StateBagAccess::Entries(bag)) {
+                if (entry.scope == touched) {
+                    values.emplace(key, entry.value);
+                }
+            }
+            if (touched == StateScope::Broadcast) {
+                entity.set<PublicState>({std::move(values)});
+            }
+            else {
+                entity.set<OwnerState>({std::move(values)});
+            }
+        }
+
+        // Client: brings the bag in line with what the two projections now hold, reporting each
+        // difference.
+        void Reconcile(flecs::entity entity) {
+            std::map<std::string, StateValue> received;
+            if (const PublicState *pub = entity.try_get<PublicState>()) {
+                received = pub->values;
+            }
+            if (const OwnerState *own = entity.try_get<OwnerState>()) {
+                for (const auto &[key, value] : own->values) {
+                    received.insert_or_assign(key, value);
+                }
+            }
+
+            StateBag &bag = entity.ensure<StateBag>();
+            auto &entries = StateBagAccess::Entries(bag);
+
+            std::vector<std::pair<std::string, StateValue>> gone;
+            for (auto it = entries.begin(); it != entries.end();) {
+                if (!received.contains(it->first)) {
+                    gone.emplace_back(it->first, it->second.value);
+                    it = entries.erase(it);
+                }
+                else {
+                    ++it;
+                }
+            }
+            std::vector<std::tuple<std::string, StateValue, StateValue, bool>> changed;
+            for (auto &[key, value] : received) {
+                const auto it = entries.find(key);
+                if (it == entries.end()) {
+                    changed.emplace_back(key, value, StateValue {}, false);
+                    entries.emplace(key, StateBag::Entry {value, StateScope::Broadcast});
+                }
+                else if (!(it->second.value == value)) {
+                    changed.emplace_back(key, value, it->second.value, true);
+                    it->second.value = value;
+                }
+            }
+
+            for (const auto &[key, previous] : gone) {
+                Notify(entity, key, StateValue {}, previous, true, true);
+            }
+            for (const auto &[key, value, previous, hadPrevious] : changed) {
+                Notify(entity, key, value, previous, hadPrevious, false);
+            }
+        }
+    } // namespace
 
     const char *StateBag::WriteResultToString(WriteResult result) {
         switch (result) {
@@ -52,6 +187,7 @@ namespace Framework::Networking::Replication {
         case WriteResult::KeyTooLong: return "key is longer than 64 characters";
         case WriteResult::ValueTooLarge: return "value is larger than 4096 bytes";
         case WriteResult::TooManyKeys: return "bag already holds 128 keys";
+        case WriteResult::NotServer: return "state bags are written by the server";
         }
         return "unknown";
     }
@@ -72,39 +208,13 @@ namespace Framework::Networking::Replication {
         for (const auto &[key, entry] : _entries) {
             keys.push_back(key);
         }
-        // Scripts enumerate this, and the backing store's order is arbitrary and unstable.
-        std::sort(keys.begin(), keys.end());
         return keys;
     }
 
-    std::vector<std::string> StateBag::OwnerKeys() const {
-        std::vector<std::string> keys;
-        for (const auto &[key, entry] : _entries) {
-            if (entry.scope == StateScope::Owner) {
-                keys.push_back(key);
-            }
+    StateBag::WriteResult StateBag::Set(flecs::entity entity, const std::string &key, const StateValue &value, StateScope scope) {
+        if (!entity.world().has<MafiaNet::ecs::Server>()) {
+            return WriteResult::NotServer;
         }
-        std::sort(keys.begin(), keys.end());
-        return keys;
-    }
-
-    std::vector<std::string> StateBag::OwnerRevokeKeys() const {
-        std::vector<std::string> keys = OwnerKeys();
-        for (const auto &[key, dirty] : _dirty) {
-            // Only where the key has stopped reaching any client. One narrowed to Broadcast is still
-            // going out to everyone, the old owner included, so it needs no revocation.
-            if (!dirty.previous.has_value() || *dirty.previous != StateScope::Owner || dirty.scope != StateScope::Server) {
-                continue;
-            }
-            if (!std::ranges::contains(keys, key)) {
-                keys.push_back(key);
-            }
-        }
-        std::sort(keys.begin(), keys.end());
-        return keys;
-    }
-
-    StateBag::WriteResult StateBag::Set(const std::string &key, const StateValue &value, StateScope scope) {
         if (key.empty() || key.size() > kMaxKeyLength) {
             return WriteResult::KeyTooLong;
         }
@@ -112,14 +222,15 @@ namespace Framework::Networking::Replication {
             return WriteResult::ValueTooLarge;
         }
 
-        const auto it = _entries.find(key);
-        if (it == _entries.end() && _entries.size() >= kMaxKeys) {
+        StateBag &bag = entity.ensure<StateBag>();
+        const auto it = bag._entries.find(key);
+        if (it == bag._entries.end() && bag._entries.size() >= kMaxKeys) {
             return WriteResult::TooManyKeys;
         }
 
         StateValue previous;
-        const bool hadPrevious = it != _entries.end();
-        std::optional<StateScope> previousScope;
+        const bool hadPrevious   = it != bag._entries.end();
+        StateScope previousScope = scope;
         if (hadPrevious) {
             if (it->second.value == value && it->second.scope == scope) {
                 return WriteResult::Unchanged;
@@ -128,137 +239,91 @@ namespace Framework::Networking::Replication {
             previousScope = it->second.scope;
         }
 
-        _entries[key] = Entry {value, scope};
+        bag._entries.insert_or_assign(key, Entry {value, scope});
+        entity.modified<StateBag>();
 
-        // Server scope is storage, not replication -- but a key that *was* replicated and is now
-        // Server still has to be taken back off the peers holding it, so the write dirties whenever
-        // either side of the transition reaches the wire.
-        const bool reachesWire = scope != StateScope::Server;
-        const bool reachedWire = previousScope.has_value() && *previousScope != StateScope::Server;
-        if (reachesWire || reachedWire) {
-            MarkDirty(key, scope, previousScope);
+        // A key that moved between audiences leaves the one it was in: rebuilding both drops it there.
+        Project(entity, bag, scope);
+        if (previousScope != scope) {
+            Project(entity, bag, previousScope);
         }
-        Notify(key, value, previous, hadPrevious, false);
+        Notify(entity, key, value, previous, hadPrevious, false);
         return WriteResult::Applied;
     }
 
-    bool StateBag::Remove(const std::string &key) {
-        const auto it = _entries.find(key);
-        if (it == _entries.end()) {
+    bool StateBag::Remove(flecs::entity entity, const std::string &key) {
+        if (!entity.world().has<MafiaNet::ecs::Server>()) {
             return false;
         }
-
+        StateBag *bag = entity.try_get_mut<StateBag>();
+        if (bag == nullptr) {
+            return false;
+        }
+        const auto it = bag->_entries.find(key);
+        if (it == bag->_entries.end()) {
+            return false;
+        }
         const StateValue previous = it->second.value;
         const StateScope scope    = it->second.scope;
-        _entries.erase(it);
+        bag->_entries.erase(it);
+        entity.modified<StateBag>();
 
-        // A removal reaches nobody and reached whoever the key was scoped to, which is exactly the
-        // shape the flush already handles: everyone leaving the audience is sent a removal.
-        if (scope != StateScope::Server) {
-            MarkDirty(key, StateScope::Server, scope);
-        }
-        Notify(key, StateValue {}, previous, true, true);
+        Project(entity, *bag, scope);
+        Notify(entity, key, StateValue {}, previous, true, true);
         return true;
     }
 
-    void StateBag::Apply(const std::string &key, const StateValue &value, bool removed) {
-        if (removed) {
-            const auto it = _entries.find(key);
-            if (it == _entries.end()) {
+    void RegisterStateBag(flecs::world &world) {
+        world.component<StateChangeSink>().add(flecs::Singleton);
+        // A projection brings the bag with it in the same move, so the observers below only assign to
+        // a bag that exists rather than adding one while flecs holds the table locked.
+        const flecs::entity bagComponent = world.component<StateBag>();
+        world.component<PublicState>().set(MafiaNet::ecs::Replicate {}).set(ValuesCodec<PublicState>("fw.state.public")).add(flecs::With, bagComponent);
+        world.component<OwnerState>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::Owner}).set(ValuesCodec<OwnerState>("fw.state.owner")).add(flecs::With, bagComponent);
+
+        // Client: what the server sent becomes the bag. The server writes the bag itself.
+        world.observer<const PublicState>("fw::StateBag::PublicReceived").event(flecs::OnSet).each([](flecs::entity entity, const PublicState &) {
+            if (entity.world().has<MafiaNet::ecs::Client>()) {
+                Reconcile(entity);
+            }
+        });
+        world.observer<const OwnerState>("fw::StateBag::OwnerReceived").event(flecs::OnSet).each([](flecs::entity entity, const OwnerState &) {
+            if (entity.world().has<MafiaNet::ecs::Client>()) {
+                Reconcile(entity);
+            }
+        });
+        // Ownership lost: the owner keys go with it. OnRemove runs before the component leaves, so the
+        // reconcile is taken without it.
+        world.observer<const OwnerState>("fw::StateBag::OwnerRevoked").event(flecs::OnRemove).each([](flecs::entity entity, const OwnerState &) {
+            if (!entity.world().has<MafiaNet::ecs::Client>() || !entity.has<StateBag>()) {
                 return;
             }
-            const StateValue previous = it->second.value;
-            _entries.erase(it);
-            Notify(key, StateValue {}, previous, true, true);
-            return;
-        }
-
-        StateValue previous;
-        const auto it          = _entries.find(key);
-        const bool hadPrevious = it != _entries.end();
-        if (hadPrevious) {
-            previous = it->second.value;
-        }
-        // Scope is a server-side routing decision; a receiver keeps whatever it was sent.
-        _entries[key] = Entry {value, StateScope::Broadcast};
-        Notify(key, value, previous, hadPrevious, false);
-    }
-
-    void StateBag::SerializeSeed(MafiaNet::BitStream *bs, bool toOwner) const {
-        uint16_t count = 0;
-        for (const auto &[key, entry] : _entries) {
-            if (entry.scope == StateScope::Broadcast || (toOwner && entry.scope == StateScope::Owner)) {
-                ++count;
+            const OwnerState *own = entity.try_get<OwnerState>();
+            if (own == nullptr) {
+                return;
             }
-        }
-        bs->Write(count);
-
-        for (const auto &[key, entry] : _entries) {
-            if (entry.scope != StateScope::Broadcast && !(toOwner && entry.scope == StateScope::Owner)) {
-                continue;
+            auto &entries = StateBagAccess::Entries(entity.ensure<StateBag>());
+            const PublicState *pub = entity.try_get<PublicState>();
+            for (const auto &[key, value] : own->values) {
+                const auto it = entries.find(key);
+                if (it == entries.end()) {
+                    continue;
+                }
+                if (pub != nullptr) {
+                    const auto shown = pub->values.find(key);
+                    if (shown != pub->values.end()) {
+                        if (!(shown->second == it->second.value)) {
+                            const StateValue previous = it->second.value;
+                            it->second.value          = shown->second;
+                            Notify(entity, key, shown->second, previous, true, false);
+                        }
+                        continue;
+                    }
+                }
+                const StateValue previous = it->second.value;
+                entries.erase(it);
+                Notify(entity, key, StateValue {}, previous, true, true);
             }
-            bs->Write(key);
-            // Serialize takes a mutable reference and the entry is const here.
-            StateValue value = entry.value;
-            value.Serialize(bs, true);
-        }
-    }
-
-    std::vector<std::string> StateBag::DeserializeSeed(MafiaNet::BitStream *bs) {
-        _entries.clear();
-        _dirty.clear();
-
-        uint16_t count = 0;
-        bs->Read(count);
-
-        std::vector<std::string> keys;
-        // The sender never writes more than kMaxKeys, so a larger count is a corrupt or hostile
-        // stream. Bound it rather than allocate on it.
-        const uint16_t bounded = static_cast<uint16_t>(std::min<size_t>(count, kMaxKeys));
-        keys.reserve(bounded);
-        for (uint16_t i = 0; i < bounded; ++i) {
-            std::string key;
-            if (!bs->Read(key)) {
-                break;
-            }
-            StateValue value;
-            value.Serialize(bs, false);
-            if (key.empty() || key.size() > kMaxKeyLength || value.ByteSize() > kMaxValueBytes) {
-                continue;
-            }
-            _entries[key] = Entry {value, StateScope::Broadcast};
-            keys.push_back(key);
-        }
-        return keys;
-    }
-
-    void StateBag::MarkDirty(const std::string &key, StateScope scope, std::optional<StateScope> previous) {
-        const auto existing = _dirty.find(key);
-        if (existing != _dirty.end()) {
-            // Several writes in one tick collapse to one change, and the audience that matters is the
-            // one from before the first of them -- that is who is holding a stale value.
-            existing->second.scope = scope;
-        }
-        else {
-            _dirty.emplace(key, DirtyEntry {scope, previous});
-        }
-
-        if (_owner != nullptr) {
-            _owner->MarkStateDirty();
-        }
-    }
-
-    void StateBag::Notify(const std::string &key, const StateValue &value, const StateValue &previous, bool hadPrevious, bool removed) {
-        if (_owner == nullptr) {
-            return;
-        }
-        StateChange change;
-        change.networkId   = _owner->GetNetworkID();
-        change.key         = key;
-        change.value       = value;
-        change.previous    = previous;
-        change.hadPrevious = hadPrevious;
-        change.removed     = removed;
-        _owner->NotifyStateChanged(change);
+        });
     }
 } // namespace Framework::Networking::Replication

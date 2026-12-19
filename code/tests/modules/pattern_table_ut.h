@@ -104,8 +104,6 @@ namespace FwPatternTableUT {
 // as long as it existed. These tests pin the header layout and the accept/reject decisions so a
 // regression shows up here instead of as unexplained boot time.
 MODULE(pattern_table, {
-    using namespace FwPatternTableUT;
-
     // This test binary stands in for the game image. Its identity is read from the file, the way
     // the generator reads the game's: the mapped header's ImageBase is rewritten by the loader to
     // wherever ASLR put the image, so taking it from memory would let these tests agree with a
@@ -134,13 +132,13 @@ MODULE(pattern_table, {
     const auto tempPath   = (std::filesystem::temp_directory_path() / "fw_pattern_table_ut.bin").string();
     const auto absentPath = (std::filesystem::temp_directory_path() / "fw_pattern_table_ut_absent.bin").string();
 
-    const std::vector<Entry> oneEntry = {{0x1122334455667788ull, 0x1000, 0}};
-    const auto entryBytes             = [&](const std::vector<Entry> &e) {
-        return e.empty() ? Crc32(nullptr, 0) : Crc32(reinterpret_cast<const uint8_t *>(e.data()), e.size() * sizeof(Entry));
+    const std::vector<FwPatternTableUT::Entry> oneEntry = {{0x1122334455667788ull, 0x1000, 0}};
+    const auto entryBytes             = [&](const std::vector<FwPatternTableUT::Entry> &e) {
+        return e.empty() ? FwPatternTableUT::Crc32(nullptr, 0) : FwPatternTableUT::Crc32(reinterpret_cast<const uint8_t *>(e.data()), e.size() * sizeof(FwPatternTableUT::Entry));
     };
 
-    const auto writeTable = [&](uint32_t version, uint64_t imageBase, uint32_t sizeOfImage, const std::vector<Entry> &entries, uint32_t declaredCount, uint32_t fileSize) {
-        Header header {};
+    const auto writeTable = [&](uint32_t version, uint64_t imageBase, uint32_t sizeOfImage, const std::vector<FwPatternTableUT::Entry> &entries, uint32_t declaredCount, uint32_t fileSize) {
+        FwPatternTableUT::Header header {};
         memcpy(header.magic, "FWPATTBL", 8);
         header.version           = version;
         header.entryCount        = declaredCount;
@@ -152,7 +150,7 @@ MODULE(pattern_table, {
         std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char *>(&header), sizeof(header));
         if (!entries.empty()) {
-            out.write(reinterpret_cast<const char *>(entries.data()), entries.size() * sizeof(Entry));
+            out.write(reinterpret_cast<const char *>(entries.data()), entries.size() * sizeof(FwPatternTableUT::Entry));
         }
     };
 
@@ -197,7 +195,7 @@ MODULE(pattern_table, {
     });
 
     IT("still recognises the legacy v1 layout", {
-        HeaderV1 header {};
+        FwPatternTableUT::HeaderV1 header {};
         memcpy(header.magic, "FWPATTBL", 8);
         header.version           = 1;
         header.entryCount        = 1;
@@ -208,7 +206,7 @@ MODULE(pattern_table, {
 
         std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char *>(&header), sizeof(header));
-        out.write(reinterpret_cast<const char *>(oneEntry.data()), oneEntry.size() * sizeof(Entry));
+        out.write(reinterpret_cast<const char *>(oneEntry.data()), oneEntry.size() * sizeof(FwPatternTableUT::Entry));
         out.close();
 
         // v1 can only describe an image based below 4 GB, which is the 32-bit case it exists
@@ -227,11 +225,11 @@ MODULE(pattern_table, {
         uint64_t imageBase;
         uint32_t sizeOfImage;
         uint32_t fileSize;
-        std::vector<Entry> entries;
+        std::vector<FwPatternTableUT::Entry> entries;
         bool corrupt = false;
     };
     const auto writeV3 = [&](const std::vector<BlockSpec> &blocks) {
-        HeaderV3 header {};
+        FwPatternTableUT::HeaderV3 header {};
         memcpy(header.magic, "FWPATTBL", 8);
         header.version    = 3;
         header.imageCount = static_cast<uint32_t>(blocks.size());
@@ -239,17 +237,17 @@ MODULE(pattern_table, {
         std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char *>(&header), sizeof(header));
         for (const auto &spec : blocks) {
-            ImageBlock block {};
+            FwPatternTableUT::ImageBlock block {};
             block.imageBase   = spec.imageBase;
             block.sizeOfImage = spec.sizeOfImage;
             block.fileSize    = spec.fileSize;
             block.entryCount  = static_cast<uint32_t>(spec.entries.size());
             block.entriesCrc  = entryBytes(spec.entries) ^ (spec.corrupt ? 1u : 0u);
             out.write(reinterpret_cast<const char *>(&block), sizeof(block));
-            out.write(reinterpret_cast<const char *>(spec.entries.data()), spec.entries.size() * sizeof(Entry));
+            out.write(reinterpret_cast<const char *>(spec.entries.data()), spec.entries.size() * sizeof(FwPatternTableUT::Entry));
         }
     };
-    const std::vector<Entry> twoEntries = {{0x1111111111111111ull, 0x1000, 0}, {0x2222222222222222ull, 0x1010, 0}};
+    const std::vector<FwPatternTableUT::Entry> twoEntries = {{0x1111111111111111ull, 0x1000, 0}, {0x2222222222222222ull, 0x1010, 0}};
 
     IT("seeds from the v3 block built for the running image, wherever it sits", {
         // the other storefront's build first: same base, its own layout and file size
@@ -269,7 +267,7 @@ MODULE(pattern_table, {
 
     IT("rejects a v3 table cut short inside a block", {
         writeV3({{selfBase, selfSize + 0x1000, selfFileSize, oneEntry}, {selfBase, selfSize, selfFileSize, twoEntries}});
-        std::filesystem::resize_file(tempPath, std::filesystem::file_size(tempPath) - sizeof(Entry));
+        std::filesystem::resize_file(tempPath, std::filesystem::file_size(tempPath) - sizeof(FwPatternTableUT::Entry));
         UEQUALS(hook::load_pattern_table(tempPath), size_t {0});
     });
 
@@ -277,7 +275,7 @@ MODULE(pattern_table, {
         writeValid(selfBase, selfSize);
         {
             std::fstream f(tempPath, std::ios::binary | std::ios::in | std::ios::out);
-            f.seekp(sizeof(Header));
+            f.seekp(sizeof(FwPatternTableUT::Header));
             const uint64_t tampered = 0xDEADBEEFDEADBEEFull;
             f.write(reinterpret_cast<const char *>(&tampered), sizeof(tampered));
         }

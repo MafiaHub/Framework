@@ -20,8 +20,6 @@
 #include <stdexcept>
 
 namespace D3D12UICompositorTests {
-    using Microsoft::WRL::ComPtr;
-
     inline void Check(HRESULT result, const char *operation) {
         if (FAILED(result)) {
             char message[256];
@@ -51,15 +49,15 @@ namespace D3D12UICompositorTests {
     // Five pixels suffice to test the real compiled compositor and blend state,
     // without a window, game, hardware GPU, or FrameworkClient/CEF dependency.
     class RenderFixture final {
-        ComPtr<ID3D12Device> _device;
-        ComPtr<ID3D12CommandQueue> _queue;
-        ComPtr<ID3D12CommandAllocator> _allocator;
-        ComPtr<ID3D12GraphicsCommandList> _commands;
-        ComPtr<ID3D12Fence> _fence;
-        ComPtr<ID3D12Resource> _target, _readback;
-        ComPtr<ID3D12DescriptorHeap> _rtv;
-        ComPtr<ID3D12RootSignature> _root;
-        ComPtr<ID3D12PipelineState> _pipeline;
+        Microsoft::WRL::ComPtr<ID3D12Device> _device;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> _queue;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> _allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> _commands;
+        Microsoft::WRL::ComPtr<ID3D12Fence> _fence;
+        Microsoft::WRL::ComPtr<ID3D12Resource> _target, _readback;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> _rtv;
+        Microsoft::WRL::ComPtr<ID3D12RootSignature> _root;
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline;
         Framework::Graphics::D3D12UICompositor _compositor;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT _footprint {};
         UINT64 _fenceValue = 0;
@@ -67,8 +65,8 @@ namespace D3D12UICompositorTests {
 
       public:
         explicit RenderFixture(Framework::Graphics::D3D12UICompositor::Output output): _format(output == Framework::Graphics::D3D12UICompositor::Output::Hdr10 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT) {
-            ComPtr<IDXGIFactory4> factory;
-            ComPtr<IDXGIAdapter> adapter;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+            Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
             Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
             Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "EnumWarpAdapter (WARP required)");
             Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&_device)), "D3D12CreateDevice (WARP required)");
@@ -127,7 +125,7 @@ namespace D3D12UICompositorTests {
             D3D12_ROOT_SIGNATURE_DESC root {};
             root.NumParameters = 1;
             root.pParameters   = &parameter;
-            ComPtr<ID3DBlob> serialized, vs, ps;
+            Microsoft::WRL::ComPtr<ID3DBlob> serialized, vs, ps;
             Check(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr), "Serialize test root signature");
             Check(_device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&_root)), "Create test root signature");
             Check(D3DCompile(shader, sizeof(shader) - 1, "UI compositor test", nullptr, nullptr, "VS", "vs_5_0", 0, 0, &vs, nullptr), "Compile test VS");
@@ -281,8 +279,7 @@ MODULE(d3d12_ui_compositor, {
     IT("converts sRGB UI to PQ BT.2020 at paper white and blends it with the frame in nits on WARP", {
         bool passed = true;
         try {
-            using namespace D3D12UICompositorTests;
-            RenderFixture fixture(Framework::Graphics::D3D12UICompositor::Output::Hdr10);
+            D3D12UICompositorTests::RenderFixture fixture(Framework::Graphics::D3D12UICompositor::Output::Hdr10);
             const float opaque[]      = {0.2158605f, 0.05126946f, 0.00303527f};
             const float translucent[] = {1.0f, 0.21404114f, 0.05087609f};
             const float white[]       = {1.0f, 1.0f, 1.0f};
@@ -294,14 +291,14 @@ MODULE(d3d12_ui_compositor, {
                 fixture.Render(scale, scene, actual);
                 float expected[5][4] {};
                 float wide[3][3];
-                Rec709ToRec2020(white, wide[0]);
-                Rec709ToRec2020(opaque, wide[1]);
-                Rec709ToRec2020(translucent, wide[2]);
+                D3D12UICompositorTests::Rec709ToRec2020(white, wide[0]);
+                D3D12UICompositorTests::Rec709ToRec2020(opaque, wide[1]);
+                D3D12UICompositorTests::Rec709ToRec2020(translucent, wide[2]);
                 for (int channel = 0; channel < 3; ++channel) {
-                    const float under    = PqToNits(scene[channel]);
-                    expected[0][channel] = NitsToPq(wide[0][channel] * scale * 80);
-                    expected[1][channel] = NitsToPq(wide[1][channel] * scale * 80);
-                    expected[2][channel] = NitsToPq(wide[2][channel] * scale * 80 * alpha + under * (1 - alpha));
+                    const float under    = D3D12UICompositorTests::PqToNits(scene[channel]);
+                    expected[0][channel] = D3D12UICompositorTests::NitsToPq(wide[0][channel] * scale * 80);
+                    expected[1][channel] = D3D12UICompositorTests::NitsToPq(wide[1][channel] * scale * 80);
+                    expected[2][channel] = D3D12UICompositorTests::NitsToPq(wide[2][channel] * scale * 80 * alpha + under * (1 - alpha));
                 }
                 for (int pixel = 0; pixel < 3; ++pixel) {
                     expected[pixel][3] = scene[3];

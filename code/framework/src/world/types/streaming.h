@@ -8,27 +8,23 @@
 
 #pragma once
 
-#include "networking/replication/network_entity.h"
+#include "networking/replication/components.h"
+#include "networking/replication/replication_manager.h"
 #include "networking/replication/world.h"
 
 #include <cstdint>
 
 namespace Framework::World::Archetypes {
-    namespace Replication = Framework::Networking::Replication;
 
-    // Stamps ownership on a streamed entity: on a server through the handle held on it, on a client
-    // by pointer.
+    // Hands a streamed entity to a connection (UNASSIGNED_PEER_GUID gives it back to the server),
+    // through the handle held on it. Ownership is the server's to give; a client reads it from the
+    // replicated Ownership component.
     class StreamingArchetype final {
       public:
         template <typename T>
-        void SetupServer(const Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
+        void SetupServer(Framework::Networking::Replication::ReplicationManager &replication, const Framework::Networking::Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
             if (entity) {
-                entity->ownerGUID = guid;
-            }
-        }
-        void SetupClient(Replication::NetworkEntity *entity, MafiaNet::PeerGuid guid) {
-            if (entity) {
-                entity->ownerGUID = guid;
+                replication.SetOwner(entity.Entity(), guid);
             }
         }
     };

@@ -20,15 +20,14 @@
 #include <string_view>
 
 namespace {
-    namespace fs = std::filesystem;
 
-    fs::path NativeUnicodeDirectory() {
+    std::filesystem::path NativeUnicodeDirectory() {
         // Choose a lossless fixture for the active Windows code page; East Asian
         // code pages cannot necessarily represent the Turkish desktop name.
         for (const auto name : {L"Masa\u00FCst\u00FC", L"\u041F\u0440\u0438\u0432\u0435\u0442", L"\u65E5\u672C", L"\u4E2D\u6587", L"\uD55C\uAE00", L"\u03A9", L"\u05D0", L"\u0627", L"\u0E01"}) {
             try {
-                const fs::path candidate(name);
-                if (fs::path(candidate.string()) == candidate) {
+                const std::filesystem::path candidate(name);
+                if (std::filesystem::path(candidate.string()) == candidate) {
                     return candidate;
                 }
             }
@@ -38,18 +37,18 @@ namespace {
         throw std::runtime_error("No non-ASCII fixture is representable in the native code page.");
     }
 
-    int RunCase(std::wstring_view scenario, const fs::path &sandbox, const fs::path &handler) {
+    int RunCase(std::wstring_view scenario, const std::filesystem::path &sandbox, const std::filesystem::path &handler) {
         Framework::Logging::GetInstance()->PauseLogging(true);
-        const fs::path root = sandbox / (scenario == L"native-unicode" ? NativeUnicodeDirectory() : fs::path(scenario));
-        fs::create_directories(root);
+        const std::filesystem::path root = sandbox / (scenario == L"native-unicode" ? NativeUnicodeDirectory() : std::filesystem::path(scenario));
+        std::filesystem::create_directories(root);
         if (scenario != L"missing-handler") {
-            fs::copy_file(handler, root / "crashpad_handler.exe");
+            std::filesystem::copy_file(handler, root / "crashpad_handler.exe");
         }
         if (scenario == L"blocked-cache") {
             std::ofstream(root / "cache") << "A file blocks the cache directory.";
         }
-        fs::create_directories(root / "logs");
-        const fs::path attachment = root / "logs" / NativeUnicodeDirectory();
+        std::filesystem::create_directories(root / "logs");
+        const std::filesystem::path attachment = root / "logs" / NativeUnicodeDirectory();
         std::ofstream(attachment) << "attachment regression";
 
         Framework::External::Sentry::InitOptions options;
@@ -58,7 +57,7 @@ namespace {
         options.handlerPath = root.string();
         options.attachments.push_back(attachment.string());
         if (scenario == L"relative") {
-            fs::current_path(root);
+            std::filesystem::current_path(root);
             options.handlerPath = ".";
             options.attachments = {"logs/log.txt"};
         }
@@ -78,13 +77,13 @@ namespace {
             std::fprintf(stderr, "Initialization failed: %s\n", result.GetError().message.c_str());
             return 1;
         }
-        const bool initialized = reporter.IsInitialized() && fs::is_directory(root / "cache" / "sentry");
+        const bool initialized = reporter.IsInitialized() && std::filesystem::is_directory(root / "cache" / "sentry");
         const auto attached    = reporter.AddAttachment(attachment.string());
         reporter.Shutdown();
         return initialized && attached && !reporter.IsInitialized() ? 0 : 1;
     }
 
-    bool RunChild(const fs::path &executable, std::wstring_view scenario, const fs::path &sandbox) {
+    bool RunChild(const std::filesystem::path &executable, std::wstring_view scenario, const std::filesystem::path &sandbox) {
         std::wstring command = L"\"" + executable.wstring() + L"\" --case " + std::wstring(scenario) + L" \"" + sandbox.wstring() + L"\"";
         STARTUPINFOW startup {sizeof(startup)};
         PROCESS_INFORMATION process {};
@@ -114,17 +113,17 @@ int wmain(int argc, wchar_t **argv) {
     if (!GetModuleFileNameW(nullptr, executableName, 32768)) {
         return 1;
     }
-    const fs::path executable(executableName);
-    const fs::path handler = executable.parent_path() / "crashpad_handler.exe";
+    const std::filesystem::path executable(executableName);
+    const std::filesystem::path handler = executable.parent_path() / "crashpad_handler.exe";
     try {
         if (argc == 4 && std::wstring_view(argv[1]) == L"--case") {
-            return RunCase(argv[2], fs::path(argv[3]), handler);
+            return RunCase(argv[2], std::filesystem::path(argv[3]), handler);
         }
 
         // Each SDK instance gets its own process, so an access violation fails a case
         // without preventing the remaining cases from running.
-        const fs::path sandbox = fs::current_path() / ("framework_ut_sentry_" + std::to_string(GetCurrentProcessId()));
-        if (!fs::create_directory(sandbox)) {
+        const std::filesystem::path sandbox = std::filesystem::current_path() / ("framework_ut_sentry_" + std::to_string(GetCurrentProcessId()));
+        if (!std::filesystem::create_directory(sandbox)) {
             std::fprintf(stderr, "Test sandbox already exists.\n");
             return 1;
         }
@@ -134,7 +133,7 @@ int wmain(int argc, wchar_t **argv) {
             passed = RunChild(executable, scenario, sandbox) && passed;
         }
         std::error_code cleanupError;
-        fs::remove_all(sandbox, cleanupError);
+        std::filesystem::remove_all(sandbox, cleanupError);
         if (cleanupError) {
             std::fprintf(stderr, "Could not remove test sandbox: %s\n", cleanupError.message().c_str());
             passed = false;

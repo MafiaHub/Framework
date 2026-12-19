@@ -54,7 +54,9 @@ target_link_libraries(FrameworkTests Framework FrameworkServer libnode)
 
 # Not a test: what a server tick's replication costs as players gather (see the file). Build it in
 # RelWithDebInfo or Release.
-add_executable(FrameworkReplicationBench bench/replication_bench.cpp)
+# The client transport is compiled in, as for FrameworkTests, so the bench links without
+# FrameworkClient (which is not built on every platform).
+add_executable(FrameworkReplicationBench bench/replication_bench.cpp ../framework/src/networking/network_client.cpp)
 target_include_directories(FrameworkReplicationBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkReplicationBench Framework FrameworkServer libnode)
 

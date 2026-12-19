@@ -92,8 +92,6 @@ namespace ValueTransferTest {
 } // namespace ValueTransferTest
 
 MODULE(value_transfer, {
-    using namespace Framework::Scripting;
-
     IT("copies primitives, arrays and plain objects", {
         ValueTransferTest::Pair pair;
         STREQUALS(ValueTransferTest::Send(pair, "{ n: 1.5, s: 'text', b: true, z: null, u: undefined, big: 10n ** 20n, list: [1, [2, 'three']] }").c_str(), "");
@@ -186,8 +184,8 @@ MODULE(value_transfer, {
 
     IT("hands functions to the export and import hooks", {
         ValueTransferTest::Pair pair;
-        TransferFunctions functions;
-        functions.exportFunction = [](v8::Isolate *, v8::Local<v8::Function>, v8::Local<v8::Object>, TransferredValue &out) { out.reference = 7; };
+        Framework::Scripting::TransferFunctions functions;
+        functions.exportFunction = [](v8::Isolate *, v8::Local<v8::Function>, v8::Local<v8::Object>, Framework::Scripting::TransferredValue &out) { out.reference = 7; };
         functions.importFunction = [](v8::Isolate *isolate, v8::Local<v8::Context> context, uint64_t reference) -> v8::MaybeLocal<v8::Function> {
             return v8::Function::New(context, [](const v8::FunctionCallbackInfo<v8::Value> &info) { info.GetReturnValue().Set(info.Data()); }, v8::Number::New(isolate, static_cast<double>(reference)));
         };

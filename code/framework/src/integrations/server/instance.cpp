@@ -31,13 +31,14 @@
 
 #include "integrations/shared/rpc/emit_script_event.h"
 #include "networking/replication/entities/text_label_entity.h"
-#include "networking/replication/network_entity.h"
 #include "networking/replication/replication_manager.h"
 #include "networking/rpc/chat_message.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
+#include "networking/rpc/client_spawn_ready.h"
 #include "networking/rpc/resource_refresh.h"
 #include "networking/rpc/server_resources.h"
+#include "networking/rpc/server_spawn_ready.h"
 #include "networking/rpc/voice_settings.h"
 
 #include "networking/connection.h"
@@ -290,17 +291,14 @@ namespace Framework::Integrations::Server {
         // Before any peer can connect, so the very first handshake already carries it.
         PublishSessionConfig();
 
-        // The networked world is the replication manager owned by the peer. Serialize entity updates
-        // at the configured tick rate (tickInterval is in seconds).
+        // The networked world is the replication manager owned by the peer; the tick runs its pass.
         auto *replication = _networkingEngine->GetNetworkServer()->GetReplicationManager();
         CoreModules::SetReplication(replication);
         if (replication) {
-            replication->SetReplicationWorkerPool(_tickWorkers.get());
-            replication->SetAutoSerializeInterval(static_cast<MafiaNet::Time>(Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval)));
             replication->ConfigureGrid(_opts.worldConfig.streamCellSize, _opts.worldConfig.streamWorldMin, _opts.worldConfig.streamWorldMax);
             // A text label streams exactly as far as it draws. Held to its own range, labels are
             // filed apart and never widen what every other viewer queries.
-            replication->SetInterestUsesEntityRange(Framework::Networking::Replication::Entities::TextLabelEntity::kTypeName, true);
+            replication->SetInterestUsesEntityRange(Framework::Networking::Replication::EntityTypeId<Framework::Networking::Replication::Entities::TextLabelEntity>(), true);
             // Replication owns connection teardown: when a peer drops, it notifies the game (avatar
             // still resolvable) just before destroying and broadcasting the destruction of the avatar.
             replication->SetOnClientDisconnect([this, replication](MafiaNet::PeerGuid guid) {
@@ -441,6 +439,19 @@ namespace Framework::Integrations::Server {
         });
 
         PostScriptInit();
+
+        // Every entity type and protocol the mod registered (PostInit, PostScriptInit) is in: freeze the
+        // protocol and start replicating over the started peer. Before any resource runs, so that every
+        // entity has its id (a network id, known once replication runs) from its creation.
+        if (replication) {
+            replication->ConfigureServer([this](MafiaNet::ecs::ServerConfig &config) {
+                // The replication workers rebuild interest in the pass (replication-threads).
+                config.executor = _tickWorkers.get();
+                // Nothing replicates to a connection until its player joined (ClientJoin admits it).
+                config.requireAdmission = true;
+            });
+            replication->Start();
+        }
 
         // Discover resources
         _scriptingModule->GetResourceManager()->DiscoverResources();
@@ -747,8 +758,8 @@ namespace Framework::Integrations::Server {
         const auto net = _networkingEngine->GetNetworkServer();
         net->SetIdentifierSalt(_opts.rpcIdentifierSalt);
         net->SetSlowHandlerWarnMs(_opts.slowPacketHandlerWarnMs);
-        // Build gate: a mismatched token fails the challenge inside NetworkServer; the peer never
-        // reaches the asset phase.
+        // Build gate: NetworkServer refuses a session request whose token does not match before it
+        // reaches OnSessionRequest; the client reads the refusal as WRONG_VERSION.
         if (_opts.verifyBuildToken) {
             net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(_opts.gameName, _opts.gameVersion, Utils::Version::rel, _opts.modVersion, _opts.rpcIdentifierSalt));
         }
@@ -771,13 +782,14 @@ namespace Framework::Integrations::Server {
             });
         });
 
-        // Admitted and build verified -> send the resource list (carries the ReadyEvent id and tick rate).
-        net->SetOnClientAuthenticatedCallback([this, net](MafiaNet::RakNetGUID guid) {
-            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Build verified for player guid {}, sending resource list", guid.g);
+        // Admitted (so its build token matched) and connected -> send the resource list (carries the
+        // tick rate).
+        net->SetOnPlayerConnectCallback([this, net](MafiaNet::Packet *packet) {
+            const auto guid = packet->guid;
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Connection up for player guid {}, sending resource list", guid.g);
 
             Framework::Networking::RPC::ServerResources resources;
-            resources.readyEventId = Framework::Networking::NetworkServer::ReadyEventId(guid);
-            resources.tickRate     = _opts.worldConfig.tickInterval;
+            resources.tickRate = _opts.worldConfig.tickInterval;
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
             resources.downloadToken = _assetFileServer.Grant(guid.g);
             resources.downloadUrl   = _opts.assetDownloadUrl;
@@ -801,23 +813,23 @@ namespace Framework::Integrations::Server {
                 const std::lock_guard guard(_connectionsMutex);
                 _armedSpawnBarrierGuids.erase(guid.g);
                 _readyPlayerGuids.erase(guid.g);
-                _joinedGuids.erase(guid.g);
             }
             // Drop voice state unconditionally: a peer that never reached the ready barrier can
             // still have been registered in the router by a position push.
             _voiceServer.OnPlayerDisconnect(guid.g);
             _assetFileServer.Revoke(guid.g);
+            net->GetReplicationManager()->SetAdmitted(MafiaNet::ToPeerGuid(guid), false);
             _clientEventLimits.erase(guid.g);
 
-            // Player notification and avatar teardown run in ReplicationManager::OnClosedConnection,
-            // which RakNet fires before this packet is delivered; here we just finalise the connection.
+            // Player notification and avatar teardown run in the replication pass that sees the
+            // connection end (ReplicationManager's OnClientDisconnect); here we just finalise it.
             net->GetPeer()->CloseConnection(guid, true);
         });
 
-        net->SetOnConnectionReadyCallback([this, net](int eventId, MafiaNet::RakNetGUID guid) {
-            if (eventId != Framework::Networking::NetworkServer::ReadyEventId(guid)) {
-                return;
-            }
+        // The client's half of the spawn barrier: its initial replication is applied and its project
+        // spawned. Honoured once, for a connection whose avatar was built (ClientJoin armed it).
+        net->RegisterRPC<Framework::Networking::RPC::ClientSpawnReady>([this, net](const Framework::Networking::RPC::ClientSpawnReady &, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
+            const auto guid = sender.Connection();
             {
                 const std::lock_guard guard(_connectionsMutex);
                 if (_armedSpawnBarrierGuids.erase(guid.g) == 0 || !_readyPlayerGuids.insert(guid.g).second) {
@@ -826,41 +838,24 @@ namespace Framework::Integrations::Server {
             }
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Client spawn ready for player guid {}", guid.g);
             GuardOverride("OnPlayerReady", guid.g, [&] {
-                OnPlayerReady(MafiaNet::ToPeerGuid(guid), net->GetReplicationManager()->GetWorld());
+                OnPlayerReady(MafiaNet::ToPeerGuid(guid), world);
             });
-            net->GetReadyEvent()->SetEvent(eventId, true);
+            Framework::Networking::RPC::ServerSpawnReady ready;
+            net->SendRPC(ready, guid);
         });
 
-        // Client is done downloading and its resources run: build the avatar. Gated on the build check
-        // so an unverified peer cannot conjure one; admission needs no check, because a refused or
-        // still-waiting peer has no connection to send this over.
+        // Client is done downloading and its resources run: build the avatar. Neither the build check
+        // nor admission needs checking: a peer of another build, or a refused or still-waiting one,
+        // has no connection to send this over.
         net->RegisterRPC<Framework::Networking::RPC::ClientJoin>([this, net](const Framework::Networking::RPC::ClientJoin &, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
             const auto guid = sender.Connection();
-            if (!net->IsAuthenticated(guid)) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring join from unauthenticated peer {}", guid.g);
-                return;
-            }
-
-            auto *replication   = net->GetReplicationManager();
             const auto peerGuid = MafiaNet::ToPeerGuid(guid);
-            if (replication && (replication->HasConnection(guid) || sender.Avatar() != 0)) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring duplicate join from {}", guid.g);
-                return;
-            }
 
-            // The player slot is taken here, not at admission: a connection that only downloaded held
-            // one of the maxDownloading places. The world may have filled meanwhile.
-            bool full = false;
-            {
-                const std::lock_guard guard(_connectionsMutex);
-                full = _joinedGuids.size() >= static_cast<size_t>(_opts.maxPlayers);
-                if (!full) {
-                    _joinedGuids.insert(guid.g);
-                }
-            }
-            if (full) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
-                net->KickPlayer(guid, Framework::Networking::DisconnectionReason::KICKED_CUSTOM, kServerFullReason);
+            // Replication runs for every connection whose protocol hash matched (admitted only once it
+            // joins), so whether it has a connection says nothing about a join; a place on the player
+            // roster or an avatar does.
+            if (sender.Avatar() != 0 || net->IsPlayer(guid)) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring duplicate join from {}", guid.g);
                 return;
             }
 
@@ -869,14 +864,24 @@ namespace Framework::Integrations::Server {
             const std::optional<Framework::Networking::RPC::ClientIdentity> storedIdentity = net->GetPeerIdentity(guid);
             if (!storedIdentity) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Refusing the join of guid {}: it has no stored identity", guid.g);
-                {
-                    const std::lock_guard guard(_connectionsMutex);
-                    _joinedGuids.erase(guid.g);
-                }
                 net->KickPlayer(guid, Framework::Networking::DisconnectionReason::KICKED_INVALID_PACKET, "");
                 return;
             }
             const Framework::Networking::RPC::ClientIdentity &identity = *storedIdentity;
+
+            // The player slot is taken here, not at admission: a connection that only downloaded held
+            // one of the maxDownloading places. The world may have filled meanwhile. Joins are handled
+            // on the packet thread alone, so nothing joins between the count and the accept.
+            if (net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers)) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
+                net->KickPlayer(guid, Framework::Networking::DisconnectionReason::KICKED_CUSTOM, kServerFullReason);
+                return;
+            }
+            if (!net->AcceptPlayer(guid)) {
+                // The connection is closing, or MafiaNet ran out of player ids.
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring the join of guid {}: it could not be put on the player roster", guid.g);
+                return;
+            }
 
             // The game builds the avatar and registers it as this connection's viewer; hand it the
             // metadata so it spawns with the real nickname/slot.
@@ -896,12 +901,12 @@ namespace Framework::Integrations::Server {
                 OnPlayerConnect(data, world);
             });
 
-            // Gate opens: this connection now starts receiving the replicated world.
-            net->PushReplicationConnection(guid);
+            // Replication to the connection starts now, its interest centred on the avatar the override
+            // registered as its viewer (ReplicationManager::SetViewer).
+            if (!net->GetReplicationManager()->SetAdmitted(peerGuid, true)) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Joined guid {} has no replication connection to admit", guid.g);
+            }
 
-            const int eventId = Framework::Networking::NetworkServer::ReadyEventId(guid);
-            net->GetReadyEvent()->SetEvent(eventId, false);
-            net->GetReadyEvent()->AddToWaitList(eventId, guid);
             {
                 const std::lock_guard guard(_connectionsMutex);
                 _armedSpawnBarrierGuids.insert(guid.g);
@@ -947,18 +952,12 @@ namespace Framework::Integrations::Server {
 
         // A client announcing whether its player left voice chat on. The GUID is the packet's,
         // never a field, so a peer can only ever speak for itself.
-        net->RegisterRPC<Framework::Networking::RPC::VoicePreference>([this, net](const Framework::Networking::RPC::VoicePreference &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
-            if (!net->IsAuthenticated(sender.Connection())) {
-                return;
-            }
+        net->RegisterRPC<Framework::Networking::RPC::VoicePreference>([this](const Framework::Networking::RPC::VoicePreference &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             _voiceServer.OnPlayerPreference(static_cast<uint64_t>(sender.Guid()), payload.enabled);
         });
 
         // A player switching how far their voice carries. Same rule: the packet's GUID only.
-        net->RegisterRPC<Framework::Networking::RPC::VoiceTierRequest>([this, net](const Framework::Networking::RPC::VoiceTierRequest &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
-            if (!net->IsAuthenticated(sender.Connection())) {
-                return;
-            }
+        net->RegisterRPC<Framework::Networking::RPC::VoiceTierRequest>([this](const Framework::Networking::RPC::VoiceTierRequest &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             _voiceServer.OnTierRequest(static_cast<uint64_t>(sender.Guid()), payload.tier);
         });
 
@@ -1063,18 +1062,19 @@ namespace Framework::Integrations::Server {
         // The pool let the request in whatever the player count, so a queue can hold people while the
         // server is full. Letting one in still needs a free slot: a player slot for the world it will
         // join, and a connection for the download in between.
-        bool worldFull = false;
-        {
-            const std::lock_guard guard(_connectionsMutex);
-            worldFull = _joinedGuids.size() >= static_cast<size_t>(_opts.maxPlayers);
-        }
+        const bool worldFull       = net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers);
         const bool connectionsFull = net->GetPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers + _opts.maxDownloading);
         if (worldFull || connectionsFull) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: the server is full", guid.g);
             net->RejectSession(guid, kServerFullReason);
             return;
         }
-        net->AcceptSession(guid);
+        // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
+        // refuses it the same way as above instead.
+        if (net->AcceptSession(guid) == MafiaNet::SessionAcceptResult::Full) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
+            net->RejectSession(guid, kServerFullReason);
+        }
     }
 
     void Instance::ApplyAdmissionDecisions() {
@@ -1908,9 +1908,6 @@ namespace Framework::Integrations::Server {
         _scheduler.reset();
 
         if (_networkingEngine) {
-            if (auto *server = _networkingEngine->GetNetworkServer(); server != nullptr && server->GetReplicationManager() != nullptr) {
-                server->GetReplicationManager()->SetReplicationWorkerPool(nullptr);
-            }
             _networkingEngine->Shutdown();
         }
         CoreModules::SetTickWorkers(nullptr);
@@ -1997,7 +1994,7 @@ namespace Framework::Integrations::Server {
                 _voiceServer.SyncAvatars(*replication);
             }
 
-            // Before the interest rebuild below, so attached labels stream from where their targets
+            // Before the replication pass below, so attached labels stream from where their targets
             // are now.
             if (replication) {
                 FW_PROFILE_SCOPE_N("Server::TextLabels");
@@ -2010,15 +2007,13 @@ namespace Framework::Integrations::Server {
                 _networkingEngine->Update();
             }
             // No packet is handled here: that is the packet thread's. What the tick does for the
-            // network is interest and the pass, reported apart from the little that is left
-            // (delegation, the state-bag flush).
+            // network is the replication pass, reported apart from the little that is left.
             double networkingMs = 0.0;
             lap(networkingMs);
             if (replication) {
-                tick.replicationInterestMs = replication->LastInterestMs();
-                tick.replicationPassMs     = replication->LastPassMs();
+                tick.replicationPassMs = replication->LastPassMs();
             }
-            tick.networkMs = std::max(0.0, networkingMs - tick.replicationInterestMs - tick.replicationPassMs);
+            tick.networkMs = std::max(0.0, networkingMs - tick.replicationPassMs);
 
             if (replication) {
                 FW_PROFILE_SCOPE_N("Server::Voice");

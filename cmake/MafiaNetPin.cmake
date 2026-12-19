@@ -28,10 +28,10 @@
 # tree, so bumping the pin here and reconfiguring incrementally would silently
 # keep the old release. This file is the single source of truth, and there is no
 # reason to let -D override the wire format of the protocol.
-set(MAFIANET_PIN_VERSION "0.26.0") # RakPeer::WaitForPackets, and ReplicaManager3 receives on one thread while the pass runs on another (minor: new pure virtual, wire-compatible)
+set(MAFIANET_PIN_VERSION "1.0.2") # Presentation decodes once and leaves entities at rest alone; crowd passes stop allocating per (client, entity). Wire-compatible with 1.0.1
 
-set(MAFIANET_PIN_SHA256_linux-x86_64 "203859c3eb72bd8cd2960dc674fa7fcee74b1816ba4d0d91895b12b39bbe31d6")
-set(MAFIANET_PIN_SHA256_macos-arm64 "6e253d1ff805a064b881e45880cbf0cc7e68099a2293597ad1caadf3dc6e2fd2")
-set(MAFIANET_PIN_SHA256_macos-x86_64 "1a0a6a13c8e10c388cb954d7271b4f6c246afdd3bccc7bf4b4ac0b874629cf6b")
-set(MAFIANET_PIN_SHA256_windows-x64 "d3bc96d7a3a3999e4119653fb0ba508de9d60ad3ae02bbc1c498be8b52e45bba")
-set(MAFIANET_PIN_SHA256_windows-x86 "b17f21ce54c6dd65ead25bce627081bd43a19e2afdb45e45ef6f50adb79d883e")
+set(MAFIANET_PIN_SHA256_linux-x86_64 "f5ef2df9874bccbdb113c5d86311a930685ec71693fb2d94f380cbc82f365f0e")
+set(MAFIANET_PIN_SHA256_macos-arm64 "2071542837b0804ad329935148aa6b8646f4b45bd816f4e62dce66de0f9990b2")
+set(MAFIANET_PIN_SHA256_macos-x86_64 "a92a40771181ccde1ac0c045392b2ee87bee2af755a305014ba9abecb4bbede0")
+set(MAFIANET_PIN_SHA256_windows-x64 "a1ac3528616971b717d038a79bbf4e4dc5936bc43678fbbce3aff05f774746e6")
+set(MAFIANET_PIN_SHA256_windows-x86 "eab341de907d4d3c20163f0df8b6dbc876244e9b964394851f4af8a29af7a657")

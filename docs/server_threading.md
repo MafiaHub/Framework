@@ -6,12 +6,13 @@ How a server uses the host's cores, and how game code takes part.
 
 There are two rules, one for entities and one for everything else.
 
-**Entities are reached through handles.** A replicated entity, and mod state
-registered beside the entities, is asked of `Replication::World`, which
-answers with a handle that holds the entity's lock for as long as the handle
-lives. This is the only way to an entity on a server, on every thread: the
-tick, a script binding, a packet handler. There is no accessor that returns
-a `NetworkEntity *`.
+**Entities are reached through handles.** Replicated entities are flecs
+entities in one flecs world. A replicated entity, and mod state registered
+beside the entities, is asked of `Replication::World`, which answers with a
+handle that holds the world's lock for as long as the handle lives. This is
+the only way to an entity on a server, on every thread: the tick, a script
+binding, a packet handler. What is kept across calls is the entity's id
+(`EntityId`, its network id), never a `flecs::entity`.
 
 **Everything else belongs to one thread at a time.** What a mod's `Instance`
 holds and has not registered is the tick thread's for the length of a tick
@@ -27,11 +28,11 @@ tick thread waits for it.
 
 | Thread | What it does | Sized by |
 | --- | --- | --- |
-| Tick | Interest, delegation, the replication pass, `PostUpdate`, completions | one |
+| Tick | The replication pass (receive, interest, delegation, send), `PostUpdate`, completions | one |
 | Packet | Everything that arrives: RPC handlers, inbound entity state, connections opening and closing | one |
 | Script | Every resource's runtime, and what the other threads post to scripts | one |
 | Network (MafiaNet) | Sockets, reliability, the voice relay | one |
-| Replication workers | Viewer interest, construct/destroy lists, the serialize pass, a game's own per-tick loops | `replication-threads` |
+| Replication workers | MafiaNet's interest rebuild in the pass, and a game's own per-tick loops (`ForkJoinPool`) | `replication-threads` |
 | Background workers | Blocking work handed off the tick | `background-threads` |
 | Script platform | V8 collection and compilation for every resource's isolate | cores |
 | Web workers | Downloads, the info endpoint, mod routes | connection slots |
@@ -76,8 +77,14 @@ takes a handle on it, like any other code. `lane` is below `Lanes()` and
 indexes per-thread scratch without a lock. A loop started from inside an
 iteration runs on the thread that started it, under the same lane.
 
-Replication uses these same workers, at a different point of the tick, so
-the two never compete.
+Replication uses these same workers, at a different point of the tick: the
+pool is MafiaNet's `ParallelExecutor` (`ecs::ServerConfig::executor`, set by
+the server `Instance` before replication starts), and the pass rebuilds its
+observers' interest on it. The threads are MafiaNet's `ThreadPoolExecutor`'s;
+the pool adds the lanes and `Run`. A second caller of `Run` waits for the
+first; a parallel loop of MafiaNet's that finds the pool busy runs on its own
+thread instead of waiting. An iteration that throws does not stop the others:
+the first exception is rethrown once every iteration has returned.
 
 ## Work that blocks: `TaskScheduler`
 
@@ -133,11 +140,10 @@ a handler given up on is never run afterwards; 500 when the handler throws.
 
 ## What the framework itself moved
 
-- **Replication.** Interest is computed per viewer on the workers, and with
-  it now what each viewer gains and loses against what it already holds, so
-  the serial part of the pass only hands two lists to ReplicaManager3. A
-  list is used only while nothing was destroyed since it was made; otherwise
-  the pass decides again, as before. `PreparedDiffsLastPass()` counts them.
+- **Replication.** One pass of the flecs world (`ReplicationManager::Update`)
+  runs on the tick thread with the world held for writing: MafiaNet's
+  receive phase, the game's systems, the send phase. Change detection,
+  interest and delegation are MafiaNet's, inside that pass.
 - **Publishing client files.** Packaging a resource, building its asset paks
   and hashing their chunk lists happen on a background worker when a
   resource is hot-reloaded, and on all replication workers at once at boot.
@@ -286,10 +292,10 @@ turn it off and no handler chooses its thread.
 
 | Arrives | Runs on | Notes |
 | --- | --- | --- |
-| RPC, typed and raw | Packet | The handler is given the `Sender` and the `World` |
-| Inbound entity state (transforms, fields, state bags) | Packet | Applied with the entity locked; `OnDeserialized` runs there |
-| Connect, join, ready, disconnect | Packet | `OnPlayerConnect`, `OnPlayerReady`, `OnPlayerDisconnect` are called there with the `World` |
-| Chat | Packet | `OnChatMessage`, `OnChatCommand`, with the `World` |
+| RPC, typed and raw | Packet | The handler is given the `Framework::Networking::Sender` and the `Framework::Networking::Replication::World` |
+| Inbound entity state (owner-written components) | Tick | Applied by MafiaNet's receive phase in the replication pass; flecs observers on those components run there |
+| Connect, join, ready, disconnect | Packet | `OnPlayerConnect`, `OnPlayerReady`, `OnPlayerDisconnect` are called there with the `Framework::Networking::Replication::World` |
+| Chat | Packet | `OnChatMessage`, `OnChatCommand`, with the `Framework::Networking::Replication::World` |
 | Client script event (`Events.emitServer`) | Packet, then script | Decoded on the packet thread; `OnClientEvent` and the handlers run on the script thread |
 | Connection request | Packet, then script | `playerConnecting` handlers run on the script thread |
 | Voice frames | MafiaNet's thread | As before; `VoiceServer`'s public functions are safe from any thread |
@@ -320,7 +326,7 @@ on the packet thread without a lock, so registering later logs a critical
 line and aborts. The client's handler form, which is given the packet, does
 not exist on a server: it is `NetworkClient`'s.
 
-Sends (`SendRPC`, `BroadcastRPC`, `SignalExcept`, `Sender::Reply`) are
+Sends (`SendRPC`, `BroadcastRPC`, `Framework::Networking::Sender::Reply`) are
 callable from any thread, with or without a handle held.
 
 At shutdown the packet thread is stopped first. The handler in progress
@@ -333,81 +339,78 @@ finishes; RPCs still queued behind it are dropped unhandled.
 `On*` overrides are passed it.
 
 ```cpp
-using Framework::Networking::Sender;
-using Framework::Networking::Replication::World;
 
-net->RegisterRPC<VehicleHorn>([](const VehicleHorn &msg, Sender sender, World &world) {
+net->RegisterRPC<VehicleHorn>([](const VehicleHorn &msg, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
     auto [player, vehicle] = world.Write<Human, Vehicle>(sender.Avatar(), msg.vehicleId);
     if (!player || !vehicle) {
         return;
     }
-    vehicle->horn = msg.on;
+    vehicle.Modify<VehicleState>([&](VehicleState &state) {
+        state.horn = msg.on;
+    });
 });
 ```
 
 - `world.Read<T>(id)` returns a `ConstRef<T>`, `world.Write<T>(id)` a
-  `Ref<T>`. A handle is empty (`false`) when the id does not resolve or the
-  entity is not a `T`; the match is on the exact registered type.
-  `Read<NetworkEntity>(id)` gives the entity whatever its type.
-- A handle holds the entity's lock until it goes out of scope, or until
-  `Reset()` lets go of it early. Readers share it; a writer has it alone.
+  `Ref<T>`. `T` is an entity type registered with `EntityRegistry`. A
+  handle is empty (`false`) when the id does not resolve or the entity is
+  not a `T`; the match is on the entity's `EntityType`.
+  `Read<AnyEntity>(id)` (or `Read(id)`) gives the entity whatever its type.
+- A handle is the flecs entity with the world's lock held. `Get<C>()` and
+  `Has<C>()` read a component; on a `Ref`, `Set(value)`, `Modify<C>(fn)`,
+  `Add<C>()` and `Remove<C>()` change it. `Entity()` gives the
+  `flecs::entity` for anything else, for as long as the handle lives.
+- A write replicates only if flecs sees it: `Set`, `Modify`, or `ensure()`
+  followed by `modified()`. Changing a component through a pointer without
+  `modified()` changes the server and nothing else.
+- A handle holds the world until it goes out of scope, or until `Reset()`
+  lets go of it early. Readers share the world; a writer has it alone.
   Handles move and do not copy. Keep one in the scope that took it; what is
   kept across calls is the id.
-- `handle.Id()` is the entity's network id, on a `Ref` and a `ConstRef`
-  alike, and 0 for an empty handle.
+- `handle.Id()` is the entity's id (its network id), on a `Ref` and a `ConstRef`
+  alike, and 0 for an empty handle. `handle.TypeId()` is its registered type.
 - `world.Write<A, B>(a, b)` and `world.Read<A, B>(a, b)` take several at
-  once, up to `World::kMaxAtOnce` (8), and return a tuple of handles. Each
-  is empty or not on its own. An id asked for twice fills the first handle
-  only.
-- `world.ForEach<T>(fn)` visits every `T` that exists when the call starts,
-  by ascending id, one lock at a time. `fn` is given a `Ref<T> &` and holds
-  that entity, so it cannot ask the world for another.
-  `world.ForEachRead<T>(fn)` is the same walk with a `ConstRef<T> &`, which
-  shares each entity with other readers. In both, `fn` returns nothing, or a
+  once and return a tuple of handles. Each is empty or not on its own.
+- `world.ForEach<T>(fn)` visits every `T` by ascending id with the world
+  held for writing. `fn` is given a `Ref<T> &`.
+  `world.ForEachRead<T>(fn)` is the same walk with a `ConstRef<T> &`, with
+  the world held for reading. In both, `fn` returns nothing, or a
   `Replication::Walk`: `Walk::Stop` ends the walk there.
-- `world.Exists(id)` says whether an id names an entity, from the table of
-  ids alone. It takes no entity lock, so it is allowed with a handle held,
-  and the answer may be old by the time it is read.
-- `world.Is<T>(id)` says whether an id names an entity registered as
-  exactly `T`, and `world.IdsOf<T>()` lists the ids of every `T`, ascending.
-  Like `Exists`, neither takes an entity lock, so both are allowed with a
-  handle held and both may be old by the time they are read. `Is` checks
-  what a client or a script named before taking it; `IdsOf` is for a pass
-  that takes each entity together with something else
-  (`Write<State, T>(id)`), where `ForEach` would hold the entity alone.
-- `world.Create<T>()` creates an entity and returns it held: no other
-  thread reaches it, and the pass does not serialize it, before the creator
-  lets go. Set it up inside that scope. `world.Create(typeId)` does the same
-  for a type known only at run time. Both are empty for a type that is not
-  registered.
+- `world.Exists(id)`, `world.Is<T>(id)`, `world.TypeIdOf(id)`,
+  `world.IdsOf<T>()` and `world.Count<T>()` answer about ids. Each entity
+  carries the local pair `(OfType, type)`, so these, the walks and
+  `ClientEntities::ForEach<T>` are cached flecs queries on the type. The answer may be old by the time it
+  is read once the thread has let go of the world.
+- `world.Create<T>()` creates an entity, runs its type's `Init`, and returns
+  it held: no other thread reaches it, and the pass does not send it, before
+  the creator lets go. Set it up inside that scope. `world.Create(typeId)`
+  does the same for a type known only at run time. Both are empty for a type
+  that is not registered.
 - `world.Destroy(id)` returns `false` if the id did not resolve. When it
-  returns `true` the id has stopped resolving, on every thread. The entity
-  itself is deleted, and its destruction sent, once no handle holds it:
-  a handle taken before the call stays valid until it is released. `Destroy`
-  may be called with a handle held, on that entity or another.
+  returns `true` the flecs entity is gone and its despawn is sent with the
+  next pass. A handle on it taken before the call is left pointing at a dead
+  entity: let go of it.
+- `world.WithFlecs(fn)` runs `fn` with the world held for writing and hands
+  it the `flecs::world`, for queries, observers and singletons the handles
+  do not cover.
 
 An entity made on the packet thread belongs to no resource, so no resource
 stop destroys it. One made by a script belongs to the resource whose script
 made it, as before.
 
-Effects that reach beyond the entity come in two forms. Called on the
-handle, they are safe inside its scope: `entity->SetOwner(guid)`,
-`entity->ForceState()`, `entity->SetVirtualWorld(world)`, and
-`ReplicationManager::SetOwner`, `ForceState`, `SetVirtualWorld` and
-`SetViewer` given a `Ref`, as well as `SetViewerFilter`, `SetViewerAdmitted`
-and `SetStreamTarget` given `*entity`. Called with a network id
-(`SetOwner(id, guid)`, `ForceState(id)`, `SetVirtualWorld(id, world)`), they
-take the handle themselves and so must be called with none held.
-
-`GetViewerId(guid)` and `GetViewerIds()` answer from a map kept by id and
+The `ReplicationManager` functions that take an id (`SetOwner`,
+`ForceState`, `SetVirtualWorld`, `SetVisibleTo`, `SetViewerFilter`,
+`SetDelegation`) take the world themselves, and may be
+called with a handle held as long as it is a write handle. `SetOwner` and
+`ForceState` also take a `flecs::entity`, for code that already holds one.
+`GetViewerId(guid)` and `GetViewerIds()` answer from a map of their own and
 are safe from any thread, inside a handle's scope or not.
 
 ### Registered state
 
 Mod state that is not an entity and that a packet handler touches (a
 destruction registry, a seat table) is registered with the world, one object
-per type, before the server handles packets (`PostInit` or `PostScriptInit`;
-registering after the packet thread has started aborts):
+per type, before the server handles packets (`PostInit` or `PostScriptInit`):
 
 ```cpp
 void MyServer::PostInit() {
@@ -423,35 +426,29 @@ It is then reached like an entity, without an id, alone or in the same call
 as entities:
 
 ```cpp
-// Alone:
 if (auto registry = world.Write<DestructionRegistry>()) {
     registry->Forget(msg.propId);
 }
-```
 
-```cpp
-// Or with the entities the same scope needs, in one call:
 auto [player, registry] = world.Write<Human, DestructionRegistry>(sender.Avatar());
 ```
-
-Not one after the other in the same scope: the second call would be made
-with the first handle held.
 
 The world owns the object and keeps it for its own life. A type that was
 not registered gives an empty handle. State that only the tick thread and
 the scripts touch does not have to be registered: the handoff between those
-two still protects it.
+two still protects it. State that lives naturally on the world, rather than
+beside it, can also be a flecs singleton reached through `WithFlecs`.
 
-### `Sender`
+### `Framework::Networking::Sender`
 
 An RPC handler is given the connection its packet came from
 (`networking/sender.h`):
 
 - `sender.Guid()` is the connection as a `MafiaNet::PeerGuid`, what
-  `ownerGUID` and `SetViewer` use; `sender.Connection()` is the same
-  connection as a `MafiaNet::RakNetGUID`, what `SendRPC` and `SignalExcept`
-  take.
-- `sender.Avatar()` is the network id of the entity the connection controls
+  `SetOwner` and `SetViewer` use; `sender.Connection()` is the same
+  connection as a `MafiaNet::RakNetGUID`, what `SendRPC` takes and what
+  `BroadcastRPC` skips.
+- `sender.Avatar()` is the id of the entity the connection controls
   (its viewer), 0 when it has none. No entity has id 0, so passing it to
   `Read` or `Write` gives an empty handle.
 - `sender.Reply(payload)` sends to this connection only.
@@ -459,49 +456,41 @@ An RPC handler is given the connection its packet came from
   client as written. Packets the connection had already sent are still
   queued; their handlers may run after `Drop` returns.
 
-A `Sender` is valid for the length of the handler. What is kept beyond it
+A `Framework::Networking::Sender` is valid for the length of the handler. What is kept beyond it
 is the guid.
 
 ### The rules
 
-**Take everything a scope needs in one call.** Within one call the world
-locks registered states in the order they were registered, then entities by
-ascending id, so two threads that ask for the same things in different
-orders cannot deadlock. That order exists within one call only. Asking the
-world for a handle while the thread already holds one (`Read`, `Write`,
-`ForEach`, `Create`) logs a critical line and aborts the server, in every
-build type: a deadlock on a live server would be worse. Two `Read`s nested
-abort like two `Write`s.
+**One lock, taken in one order.** The flecs world is one piece of state, so
+there is one lock over it. A thread that holds the world may take more
+handles, nested, with no lock-order rules between entities. What it may not
+do is ask to write while it holds only a read: a shared lock cannot be
+upgraded without deadlocking, so that logs a critical line and aborts the
+server, in every build type. A scope that will write takes its write handle
+first.
 
 ```cpp
-// Aborts: the second call is made while `vehicle` is held.
-auto vehicle = world.Write<Vehicle>(msg.vehicleId);
-auto driver  = world.Read<Human>(vehicle->seats[0]);
+// Aborts: a write asked for while `vehicle` is held only for reading.
+auto vehicle = world.Read<Vehicle>(msg.vehicleId);
+auto driver  = world.Write<Human>(vehicle.Get<Seats>()->driver);
 
-// Read the id, let go, then take both.
-uint64_t driverId = 0;
-if (auto vehicle = world.Read<Vehicle>(msg.vehicleId)) {
-    driverId = vehicle->seats[0];
-}
-auto [vehicle, driver] = world.Write<Vehicle, Human>(msg.vehicleId, driverId);
+// Take the write first; reads under it are fine.
+auto vehicle = world.Write<Vehicle>(msg.vehicleId);
+auto driver  = world.Read<Human>(vehicle.Get<Seats>()->driver);
 ```
 
-Between the two calls of the second form the vehicle may have changed.
-Check again what the handler relies on.
+**Hold the world briefly.** While any thread holds it for writing, every
+other thread that asks for a handle waits, and so does the tick's pass.
+Read what you need into plain values, let go, and do the slow part after.
 
-**These abort too when called with a handle held**, because they take a
-handle themselves or take a lock that comes before an entity's:
+**These abort when called with a handle held**, because they wait for
+another thread that may need the world:
 
-- the `ReplicationManager` functions that take a network id (above),
-  `StreamingPeers` and `StartReplication`
-  (`NetworkServer::PushReplicationConnection`);
-- `DelegationManager::Pin`, `SetDeclined` and `UpdateNow`;
 - `Events::EmitReservedSync`. The handlers that would answer ask the world
-  for entities, and the one the caller holds would never be theirs. A
-  handler that needs a veto lets go of its handles, asks, and takes them
-  again.
+  for entities. A handler that needs a veto lets go of its handles, asks,
+  and takes them again.
 - `Instance::RunOnScriptThread`, for the same reason: the task it waits
-  for runs where scripts run and may need the entity held. Let go first
+  for runs where scripts run and may need the world. Let go first
   (`handle.Reset()`), or use `PostToScripts`, which does not wait.
 
 An asynchronous emit (`EmitReserved`, `EmitReservedTo`, `EmitClient`),
@@ -510,14 +499,16 @@ held: they copy and queue. So is building the arguments: the scripting
 wrapper of an entity (`Builtins::Entity` and what derives from it, so
 `WrapScriptPlayer`, `WrapScriptEntity` and a mod's own handles) keeps the
 id and asks the world for nothing when it is constructed. A handler may
-raise an event about the entities it holds, as mods always have:
+raise an event about the entities it holds:
 
 ```cpp
 auto [player, vehicle] = world.Write<Human, Vehicle>(sender.Avatar(), msg.vehicleId);
 if (!player || !vehicle) {
     return;
 }
-vehicle->seats[msg.seat] = sender.Avatar();
+vehicle.Modify<Seats>([&](Seats &seats) {
+    seats.ids[msg.seat] = sender.Avatar();
+});
 EventVehiclePlayerEntering(msg.vehicleId, sender.Avatar(), msg.seat); // wraps both ids for scripts
 ```
 
@@ -529,75 +520,32 @@ writing `new Entity(id)` itself is refused an id that names no entity
 **Convert what a script passed in before taking a handle.** A binding that
 receives script values (`v8pp::from_v8`, reading a property of an options
 object) runs script when it converts them: a getter, a `toString`, a proxy.
-That script may ask the world for an entity, and with a handle held that is
-a nested acquire, which aborts. Read every argument into plain C++ values
-first, then take the handle.
-
-**`world.Create` is refused with anything held**, a registered state
-included. So "find it in my index, or create it" cannot be done under the
-index's handle, and done in two steps it is not atomic: two handlers can
-both miss and both create. When that matters, give the index a mutex of its
-own instead of registering it as state, and hold that across the pair:
-
-```cpp
-uint64_t Garage::FindOrCreate(World &world, uint64_t ownerId) {
-    const std::lock_guard guard(_mutex); // the mod's own; taken first, never under a handle
-    if (const auto it = _vehicleOf.find(ownerId); it != _vehicleOf.end()) {
-        return it->second;
-    }
-    auto vehicle = world.Create<Vehicle>();
-    if (!vehicle) {
-        return 0;
-    }
-    _vehicleOf[ownerId] = vehicle.Id();
-    return vehicle.Id();
-}
-```
-
-Such a mutex comes before every handle: take it with nothing held, and do
-not take it inside a handle's scope elsewhere.
+That script may ask the world for a write handle while the binding holds a
+read. Read every argument into plain C++ values first, then take the handle.
 
 **A cache of your own needs a lock of its own.** A map a handler fills and
 the tick or a script binding reads (a per-isolate class table, a lookup by
-name) is reached from several threads now. Guard it with a mutex, held for
-the lookup only and never while script runs, or register it with the world.
+name) is reached from several threads. Guard it with a mutex, held for the
+lookup only and never while script runs, or register it with the world. A
+mod mutex that is ever held while taking a handle must never be taken
+inside a handle's scope elsewhere.
 
-**Hooks on an entity run with that entity locked.** The Framework holds the
-entity's lock around every extension point it calls on it: the serialize
-functions, `OnDeserialized`, `GetInterestDependency`, `GetDelegationPolicy`,
-`CanReleaseSimulation`, `OnSimulatorChanged`. An override works on its own
-entity freely and must not ask the world for a handle. What it has to do on
-another entity, it hands to `World::WhenNoneHeld`, which runs it on the
-same thread at that thread's next settle: the end of the packet drain
-or of the tick's pass it is part of, or the next handle the thread lets go
-of. Not at the moment the Framework lets go of the entity, which is still
-under a connection's lock:
+**Systems and observers run with the world held.** A flecs system or
+observer the game registers runs inside the tick's pass, or inside the
+handle whose write triggered it, with the world already held. It works on
+the world it is given and does not ask `Framework::Networking::Replication::World` for handles. What must wait
+until nothing is held (an emit that waits, a task run on the script thread)
+it hands to `Framework::Networking::Replication::World::WhenNoneHeld`, which runs it on the same thread once
+that thread lets go of its last handle. Capture ids, not entities: the
+entity may be gone when the task runs.
 
-```cpp
-void Human::OnDeserialized(bool) {
-    auto *replication = Framework::CoreModules::GetReplication();
-    if (!replication->IsServer()) {
-        return;
-    }
-    World::WhenNoneHeld([replication, self = GetNetworkID(), vehicleId = data.vehicleId] {
-        if (auto vehicle = replication->GetWorld().Write<Vehicle>(vehicleId)) {
-            vehicle->lastDriver = self;
-        }
-    });
-}
-```
-
-Capture ids, not `this`: the entity may be gone when the task runs. A hook
-the pass calls on a replication worker (`QuerySerialization`, a send) has no
-settle to wait for: what it hands to `WhenNoneHeld` never runs.
-
-**Callbacks are told by id, with nothing held.** A state-change handler
-(`AddStateChangeHandler`) is called once the writer has let go of the
-entity, on the writer's thread, with `StateChange::networkId`. A
-simulator-changed handler (`AddSimulatorChangedHandler`) is called once the
-delegation pass is over and has let go of ReplicaManager3's world, with the
-entity's network id. Both ask the world for the entity, and the id may no
-longer resolve. A script's listener (`entity.state.onChange`, the
+**Callbacks are told by id.** A state-change handler
+(`AddStateChangeHandler`) is called with `StateChange::entity`, the
+entity's id. An owner-changed callback (`SetOnOwnerChanged`) is called with
+the id when `SetOwner` or a delegation election changes the owner. Both may
+run with the world held by the thread that made the change: they ask the
+world for nothing that would wait, and hand anything else to
+`Framework::Networking::Replication::World::WhenNoneHeld`. A script's listener (`entity.state.onChange`, the
 `entityStateChange` event) is not one of these: it always runs on the script
 thread, later, whoever wrote the bag.
 
@@ -629,30 +577,19 @@ itself (a mutex of its own, an atomic). `this` captured to call
 `PostToScripts` is fine; `this->_registry` read on the packet thread while
 `PostUpdate` writes it is a data race.
 
-### Consistency is per entity
+### Consistency
 
-A handler that writes a vehicle and a player holds both locks while it
-does, so no other thread sees one changed and not the other. The
-replication pass, however, serializes one entity at a time and does not
-stage changes: it may serialize the vehicle before the handler ran and the
-player after. A client can therefore receive the two changes one pass
-apart. This is FiveM's behaviour as well. Code on the client that needs
-both treats the second as possibly late.
+A handler that writes a vehicle and a player holds the world while it does,
+so no other thread sees one changed and not the other, and the pass sends
+both changes in the same pass.
 
 ### What it costs
 
-- Every entity access takes a lock: a lookup under the world's mutex, then
-  the entity's `std::shared_mutex`. A handle waits while the pass serializes
-  that entity, and the pass waits while a handle holds it; neither waits
-  for the rest of the pass.
+- Every entity access takes the world's lock. A writer, the tick's pass
+  included, has the whole world alone: a handler that holds a write handle
+  delays the pass, and the pass delays every handle. Keep scopes short.
 - Handlers run one at a time. One slow handler delays every packet behind
   it, from every connection.
-- Inbound entity state waits only for its own entity. Construction and
-  destruction messages from clients, connections opening and closing,
-  `world.Create`, the teardown that follows `world.Destroy`, and the
-  functions that walk connections (`StreamingPeers`,
-  `StartReplication`, a delegation pass) wait for a replication pass that
-  is running.
 - The automatic replication worker count is one lower than before on the
   same host: the packet thread has a core.
 - One more scripting runtime, and the 2 ms an event takes to reach the
@@ -662,7 +599,7 @@ both treats the second as possibly late.
 ## What still runs on the tick thread
 
 Completions and tick-thread routes, voice and text-label upkeep, the
-interest rebuild, delegation, the state-bag flush, the replication pass and
+replication pass (with MafiaNet's interest and delegation inside it) and
 `PostUpdate`. Code there reaches entities through handles like everyone
 else.
 
@@ -680,14 +617,12 @@ FW_BENCH_WORKERS=0,3,-1 build/bin/FrameworkReplicationBench 250 500 1000
 ```
 
 On a live server the slow-tick warning says where a tick's time went
-(`network` is what is left of the tick's networking beside interest and the
-pass: delegation and the state-bag flush; no packet is handled in a tick),
-and Tracy shows `Server::TickThreadTasks`, `Replication::CollectInterest`
-and the pass. The packet thread is the Tracy thread `Packets`; a handler
+(no packet is handled in a tick), `ReplicationManager::LastPassMs()` is the
+last pass of the flecs world, and Tracy shows `Server::TickThreadTasks` and
+the pass. The packet thread is the Tracy thread `Packets`; a handler
 that holds it is reported by the slow-handler warning.
 
 The packet thread has not been measured under load. The tests check that
 the tick keeps its cadence while a handler sleeps for 900 ms (the longest
-gap between two ticks must stay under 300 ms), that inbound state is
-applied while the pass serializes, and that connect and disconnect storms
+gap between two ticks must stay under 300 ms), and that connect and disconnect storms
 leave nothing behind. They print timings and assert no throughput.

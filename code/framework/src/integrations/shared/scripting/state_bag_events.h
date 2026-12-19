@@ -9,7 +9,6 @@
 #pragma once
 
 #include <core_modules.h>
-#include <networking/replication/network_entity.h>
 #include <networking/replication/replication_manager.h>
 #include <networking/replication/state_bag.h>
 #include <scripting/builtins/entity.h>
@@ -65,7 +64,7 @@ namespace Framework::Integrations::Shared::Scripting {
         // An empty filter: this is the global bus. A script that wants one entity or one key
         // subscribes through entity.state.onChange rather than being woken here.
         return replication->AddStateChangeHandler({}, [wrap = std::move(wrap)](const Framework::Networking::Replication::StateChange &change) {
-            if (change.networkId == 0) {
+            if (change.entity == 0) {
                 return;
             }
 
@@ -93,7 +92,7 @@ namespace Framework::Integrations::Shared::Scripting {
             }
             v8::Context::Scope contextScope(context);
 
-            std::vector<v8::Local<v8::Value>> args = StateChangeArgs(isolate, context, change, wrap(isolate, change.networkId));
+            std::vector<v8::Local<v8::Value>> args = StateChangeArgs(isolate, context, change, wrap(isolate, change.entity));
             resources->GetEvents().EmitReserved(isolate, context, "entityStateChange", args);
         });
     }

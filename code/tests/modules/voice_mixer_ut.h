@@ -38,8 +38,6 @@ namespace {
 } // namespace
 
 MODULE(voice_mixer, {
-    using namespace Framework::Voice;
-
     IT("plays a co-located speaker at equal, unattenuated volume in both ears", {
         // Constant-power panning puts a centred speaker at cos(45 degrees) per ear, which is
         // ~0.707 and not 1.0 — that is what keeps loudness flat as a speaker pans across.
@@ -121,7 +119,7 @@ MODULE(voice_mixer, {
     IT("accumulates a frame into the stereo output", {
         float out[4]         = {0.0f, 0.0f, 0.0f, 0.0f};
         const int16_t in[2]  = {16384, -16384};
-        const SpeakerGain g  = {1.0f, 0.5f};
+        const Framework::Voice::SpeakerGain g  = {1.0f, 0.5f};
 
         MixFrameInto(out, in, 2, g);
 
@@ -134,7 +132,7 @@ MODULE(voice_mixer, {
     IT("sums two speakers rather than replacing", {
         float out[2]        = {0.0f, 0.0f};
         const int16_t in[1] = {16384};
-        const SpeakerGain g = {1.0f, 1.0f};
+        const Framework::Voice::SpeakerGain g = {1.0f, 1.0f};
 
         MixFrameInto(out, in, 1, g);
         MixFrameInto(out, in, 1, g);
@@ -145,7 +143,7 @@ MODULE(voice_mixer, {
     IT("leaves normal levels untouched through the limiter", {
         float out[2] = {0.5f, -0.5f};
 
-        LimitStereoBuffer(out, 1, 1.0f);
+        Framework::Voice::LimitStereoBuffer(out, 1, 1.0f);
 
         EQUALS(NearlyEqual(out[0], 0.5f), true);
         EQUALS(NearlyEqual(out[1], -0.5f), true);
@@ -154,7 +152,7 @@ MODULE(voice_mixer, {
     IT("keeps summed speakers inside the ceiling", {
         float out[2] = {3.5f, -3.5f};
 
-        LimitStereoBuffer(out, 1, 1.0f);
+        Framework::Voice::LimitStereoBuffer(out, 1, 1.0f);
 
         EQUALS(out[0] <= 1.0f, true);
         EQUALS(out[1] >= -1.0f, true);
@@ -167,7 +165,7 @@ MODULE(voice_mixer, {
         // false -- so an unguarded NaN volume reaches the audio device unclamped.
         float out[2] = {0.5f, -0.5f};
 
-        LimitStereoBuffer(out, 1, std::numeric_limits<float>::quiet_NaN());
+        Framework::Voice::LimitStereoBuffer(out, 1, std::numeric_limits<float>::quiet_NaN());
 
         EQUALS(std::isfinite(out[0]), true);
         EQUALS(std::isfinite(out[1]), true);
@@ -177,7 +175,7 @@ MODULE(voice_mixer, {
     IT("never exceeds the ceiling for any input, including the absurd", {
         float out[8] = {0.9f, 1.0f, 2.0f, 25.0f, 1000.0f, -1000.0f, -7.5f, -1.2f};
 
-        LimitStereoBuffer(out, 4, 4.0f); // maximum master volume
+        Framework::Voice::LimitStereoBuffer(out, 4, 4.0f); // maximum master volume
 
         for (int i = 0; i < 8; i++) {
             EQUALS(out[i] <= 1.0f, true);
@@ -190,9 +188,9 @@ MODULE(voice_mixer, {
         float knee[2]  = {0.80f, 0.0f};
         float loud[2]  = {1.60f, 0.0f};
 
-        LimitStereoBuffer(quiet, 1, 1.0f);
-        LimitStereoBuffer(knee, 1, 1.0f);
-        LimitStereoBuffer(loud, 1, 1.0f);
+        Framework::Voice::LimitStereoBuffer(quiet, 1, 1.0f);
+        Framework::Voice::LimitStereoBuffer(knee, 1, 1.0f);
+        Framework::Voice::LimitStereoBuffer(loud, 1, 1.0f);
 
         EQUALS(knee[0] > quiet[0], true);
         EQUALS(loud[0] > knee[0], true);
@@ -202,8 +200,8 @@ MODULE(voice_mixer, {
         float half[2] = {0.5f, 0.0f};
         float muted[2] = {0.5f, 0.0f};
 
-        LimitStereoBuffer(half, 1, 0.5f);
-        LimitStereoBuffer(muted, 1, 0.0f);
+        Framework::Voice::LimitStereoBuffer(half, 1, 0.5f);
+        Framework::Voice::LimitStereoBuffer(muted, 1, 0.0f);
 
         EQUALS(NearlyEqual(half[0], 0.25f), true);
         EQUALS(NearlyEqual(muted[0], 0.0f), true);

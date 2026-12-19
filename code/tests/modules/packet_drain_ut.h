@@ -13,7 +13,6 @@
 #include "networking/packet_thread.h"
 #include "networking/replication/client_entities.h"
 #include "networking/replication/entity_registry.h"
-#include "networking/replication/network_entity.h"
 #include "networking/replication/replication_manager.h"
 #include "networking/replication/world.h"
 #include "networking/rpc/rpc_identifier.h"
@@ -31,24 +30,29 @@
 #include <vector>
 
 // The packet thread against the replication pass with no scripting engine anywhere: a bare NetworkServer, a
-// PacketThread draining it, a thread ticking it with replication workers, and clients on loopback. What a
+// PacketThread draining it, a thread ticking its replication, and clients on loopback. What a
 // ThreadSanitizer run can instrument end to end, which a whole server (libnode is prebuilt) is not.
 namespace PacketThreadTest {
     using Clock = std::chrono::steady_clock;
-    using Framework::Networking::NetworkClient;
-    using Framework::Networking::NetworkServer;
-    using Framework::Networking::Sender;
-    using Framework::Networking::Replication::World;
 
-    // Owned by its client, which writes `counter` (the state channel) and its pose (a transform batch). `lastStep`
-    // and `outOfOrder` are the server's own: what the RPC handler keeps of the steps it was sent.
-    struct Avatar final: Framework::Networking::Replication::NetworkEntity {
+    // Written by the owning client, as its Transform is.
+    struct Counter {
+        uint32_t value = 0;
+    };
+    // The server's own: what the RPC handler keeps of the steps it was sent. Not replicated.
+    struct Steps {
+        uint32_t last       = 0;
+        uint32_t outOfOrder = 0;
+    };
+    struct Avatar final {
         static constexpr const char *kTypeName = "Test::PacketThreadBare::Avatar";
-        uint32_t counter                       = 0;
-        uint32_t lastStep                      = 0;
-        uint32_t outOfOrder                    = 0;
-        void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override {
-            fields.Field(counter);
+        static void RegisterComponents(flecs::world &world) {
+            world.component<Counter>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Owner}).set(MafiaNet::ecs::Codec::Bytes<Counter>());
+            world.component<Steps>();
+        }
+        static void Init(flecs::entity entity) {
+            entity.set<Counter>({});
+            entity.set<Steps>({});
         }
     };
 
@@ -61,20 +65,20 @@ namespace PacketThreadTest {
     };
 
     struct Player final {
-        NetworkClient net {"127.0.0.1"};
+        Framework::Networking::NetworkClient net {"127.0.0.1"};
         uint32_t sent = 0;
 
         Player() {
             net.SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
-            net.GetReplicationManager()->SetTransformBatchingEnabled(true);
         }
         MafiaNet::PeerGuid Guid() const {
             return MafiaNet::ToPeerGuid(net.GetPeer()->GetMyGUID());
         }
-        Avatar *Own() {
-            Avatar *own = nullptr;
-            Framework::Networking::Replication::ClientEntities(*net.GetReplicationManager()).ForEach<Avatar>([&](Avatar *avatar) {
-                if (avatar->ownerGUID == Guid()) {
+        // The client's copy of its avatar once the server has handed it control.
+        flecs::entity Own() {
+            flecs::entity own;
+            Framework::Networking::Replication::ClientEntities(*net.GetReplicationManager()).ForEach<Avatar>([&](flecs::entity avatar) {
+                if (avatar.has<MafiaNet::ecs::Controlled>()) {
                     own = avatar;
                 }
             });
@@ -91,27 +95,23 @@ namespace PacketThreadTest {
 } // namespace PacketThreadTest
 
 MODULE(packet_drain, {
-    using namespace PacketThreadTest;
-    using namespace std::chrono_literals;
-
-    IT("handles packets and applies inbound state beside a ticking pass, with replication workers", {
-        // Eight connections: where the pass starts handing them to its workers.
+    IT("handles packets and applies inbound state beside a ticking pass", {
         constexpr int kPlayers = 8;
-        Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>(Avatar::kTypeName);
+        Framework::Networking::Replication::EntityRegistry::Get().Register<PacketThreadTest::Avatar>();
 
-        auto server = std::make_unique<NetworkServer>();
+        auto server = std::make_unique<Framework::Networking::NetworkServer>();
         Framework::Networking::AdmissionSettings admission;
         admission.pendingConnections           = 16;
         admission.pendingConnectionsPerAddress = 16;
         int32_t port                           = 0;
-        std::mt19937 random(static_cast<unsigned int>(Clock::now().time_since_epoch().count()));
+        std::mt19937 random(static_cast<unsigned int>(PacketThreadTest::Clock::now().time_since_epoch().count()));
         for (int attempt = 0; attempt < 8 && port == 0; ++attempt) {
             const int32_t candidate = 42000 + static_cast<int32_t>(random() % 20000);
             if (server->Init("127.0.0.1", candidate, kPlayers, "", admission)) {
                 port = candidate;
             }
             else {
-                server = std::make_unique<NetworkServer>();
+                server = std::make_unique<Framework::Networking::NetworkServer>();
             }
         }
         NEQUALS(port, 0);
@@ -119,29 +119,26 @@ MODULE(packet_drain, {
             break;
         }
         auto *replication = server->GetReplicationManager();
-        World &world      = replication->GetWorld();
+        Framework::Networking::Replication::World &world      = replication->GetWorld();
         server->SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
-        replication->SetTransformBatchingEnabled(true);
-        replication->SetReplicationWorkerThreads(2);
-        replication->SetAutoSerializeInterval(16);
+        replication->Start();
 
         // Everything below the registration runs on the packet thread.
         std::mutex mutex;
         std::vector<std::thread::id> handlerThreads;
         std::atomic<uint32_t> handled {0};
-        server->SetOnClientAuthenticatedCallback([&](MafiaNet::RakNetGUID guid) {
-            const auto peer = MafiaNet::ToPeerGuid(guid);
-            {
-                const auto avatar = world.Create<Avatar>();
-                replication->SetOwner(avatar, peer);
-                replication->SetViewer(peer, avatar);
-            }
-            server->PushReplicationConnection(guid);
+        server->SetOnPlayerConnectCallback([&](MafiaNet::Packet *packet) {
+            const auto peer = MafiaNet::ToPeerGuid(packet->guid);
+            const auto avatar = world.Create<PacketThreadTest::Avatar>();
+            replication->SetOwner(avatar.Entity(), peer);
+            replication->SetViewer(peer, avatar.Id());
         });
-        server->RegisterRPC<Step>([&](const Step &step, Sender sender, World &handlerWorld) {
-            if (const auto avatar = handlerWorld.Write<Avatar>(sender.Avatar())) {
-                avatar->outOfOrder += step.sequence == avatar->lastStep + 1 ? 0 : 1;
-                avatar->lastStep = step.sequence;
+        server->RegisterRPC<PacketThreadTest::Step>([&](const PacketThreadTest::Step &step, Framework::Networking::Sender sender, Framework::Networking::Replication::World &handlerWorld) {
+            if (auto avatar = handlerWorld.Write<PacketThreadTest::Avatar>(sender.Avatar())) {
+                avatar.Modify<PacketThreadTest::Steps>([&](PacketThreadTest::Steps &steps) {
+                    steps.outOfOrder += step.sequence == steps.last + 1 ? 0 : 1;
+                    steps.last = step.sequence;
+                });
             }
             if (handled.fetch_add(1) == 0) {
                 const std::lock_guard guard(mutex);
@@ -157,14 +154,14 @@ MODULE(packet_drain, {
             while (!stopTicking) {
                 server->Update();
                 ++ticks;
-                std::this_thread::sleep_for(16ms);
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
             }
         });
 
-        std::vector<std::unique_ptr<Player>> players;
+        std::vector<std::unique_ptr<PacketThreadTest::Player>> players;
         bool connecting = true;
         for (int i = 0; i < kPlayers; ++i) {
-            players.push_back(std::make_unique<Player>());
+            players.push_back(std::make_unique<PacketThreadTest::Player>());
             connecting = connecting && static_cast<bool>(players.back()->net.Connect("127.0.0.1", port));
         }
         const auto update = [&] {
@@ -173,21 +170,27 @@ MODULE(packet_drain, {
             }
         };
         const auto read = [&] {
-            std::vector<Seen> seen;
+            std::vector<PacketThreadTest::Seen> seen;
             for (auto &player : players) {
-                const auto avatar = world.Read<Avatar>(replication->GetViewerId(player->Guid()));
-                seen.push_back(avatar ? Seen {avatar->counter, avatar->position.x, avatar->lastStep, avatar->outOfOrder} : Seen {});
+                const auto avatar = world.Read<PacketThreadTest::Avatar>(replication->GetViewerId(player->Guid()));
+                if (!avatar) {
+                    seen.push_back(PacketThreadTest::Seen {});
+                    continue;
+                }
+                const auto *counter = avatar.Get<PacketThreadTest::Counter>();
+                const auto *steps   = avatar.Get<PacketThreadTest::Steps>();
+                seen.push_back(PacketThreadTest::Seen {counter->value, avatar.Get<Framework::Networking::Replication::Transform>()->position.x, steps->last, steps->outOfOrder});
             }
             return seen;
         };
         const auto pumpUntil = [&](const auto &done, std::chrono::milliseconds limit) {
-            const auto deadline = Clock::now() + limit;
-            while (Clock::now() < deadline) {
+            const auto deadline = PacketThreadTest::Clock::now() + limit;
+            while (PacketThreadTest::Clock::now() < deadline) {
                 update();
                 if (done()) {
                     return true;
                 }
-                std::this_thread::sleep_for(1ms);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             return false;
         };
@@ -195,15 +198,15 @@ MODULE(packet_drain, {
         const bool in = connecting && pumpUntil(
                                           [&] {
                                               for (auto &player : players) {
-                                                  if (player->Own() == nullptr) {
+                                                  if (!player->Own()) {
                                                       return false;
                                                   }
                                               }
                                               return true;
                                           },
-                                          15s);
+                                          std::chrono::seconds(15));
 
-        std::vector<Seen> before, after;
+        std::vector<PacketThreadTest::Seen> before, after;
         bool caughtUp = false;
         if (in) {
             // Two seconds of every client writing its avatar and sending a step, each update. The server's guid is
@@ -213,20 +216,24 @@ MODULE(packet_drain, {
             pumpUntil(
                 [&] {
                     for (auto &player : players) {
-                        Avatar *own = player->Own();
-                        ++own->counter;
-                        own->position.x += 0.5f;
-                        Step step;
+                        const flecs::entity own = player->Own();
+                        if (own) {
+                            ++own.ensure<PacketThreadTest::Counter>().value;
+                            own.modified<PacketThreadTest::Counter>();
+                            own.ensure<Framework::Networking::Replication::Transform>().position.x += 0.5f;
+                            own.modified<Framework::Networking::Replication::Transform>();
+                        }
+                        PacketThreadTest::Step step;
                         step.sequence = ++player->sent;
                         player->net.SendRPC(step, serverGuid);
                     }
                     return false;
                 },
-                2000ms);
+                std::chrono::milliseconds(2000));
             // Then until the server has handled every step that was sent.
             caughtUp = pumpUntil(
                 [&] {
-                    const std::vector<Seen> now = read();
+                    const std::vector<PacketThreadTest::Seen> now = read();
                     for (size_t i = 0; i < players.size(); ++i) {
                         if (now[i].lastStep != players[i]->sent) {
                             return false;
@@ -234,19 +241,18 @@ MODULE(packet_drain, {
                     }
                     return true;
                 },
-                10s);
+                std::chrono::seconds(10));
             after = read();
         }
 
         // A clean stop: the packet thread first, then the tick, then the clients and the peer.
-        const auto stopping = Clock::now();
+        const auto stopping = PacketThreadTest::Clock::now();
         packets.Stop();
         stopTicking = true;
         tick.join();
         players.clear();
-        replication->Clear();
         server->Shutdown();
-        const double stopMs = std::chrono::duration<double, std::milli>(Clock::now() - stopping).count();
+        const double stopMs = std::chrono::duration<double, std::milli>(PacketThreadTest::Clock::now() - stopping).count();
 
         EQUALS(in, true);
         if (!in) {
@@ -263,7 +269,7 @@ MODULE(packet_drain, {
             outOfOrder += after[i].outOfOrder;
             steps += after[i].lastStep;
         }
-        fprintf(stderr, "packet_drain: %d clients, 2 workers, %d ticks: counters advanced by at least %u, poses by %.1f; %u steps handled, %u out of order; stopped in %.0f ms\n", kPlayers, ticks.load(), leastAdvance, leastMoved, steps, outOfOrder,
+        fprintf(stderr, "packet_drain: %d clients, %d ticks: counters advanced by at least %u, poses by %.1f; %u steps handled, %u out of order; stopped in %.0f ms\n", kPlayers, ticks.load(), leastAdvance, leastMoved, steps, outOfOrder,
             stopMs);
         GREATER(leastAdvance, 5u);
         GREATER(leastMoved, 2.0f);

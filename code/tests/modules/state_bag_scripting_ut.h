@@ -31,15 +31,12 @@
 // their own are pulled out and tested here instead: StateChangeArgs, and the guard that returns an
 // invalid handle when there is no replication.
 MODULE(state_bag_scripting, {
-    using Framework::Networking::Replication::StateChange;
-    using Framework::Networking::Replication::StateValue;
     using Bag = Framework::Scripting::Builtins::StateBag;
-    namespace Events = Framework::Integrations::Shared::Scripting;
 
     IT("returns no handle when there is no replication to subscribe to", {
         // CoreModules is unset in this binary, which is the same state an instance is in before its
         // networking engine comes up.
-        EQUALS(Events::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
+        EQUALS(Framework::Integrations::Shared::Scripting::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
                    return v8::Local<v8::Value>();
                }) == Framework::Networking::Replication::kInvalidStateChangeHandle,
             true);
@@ -51,13 +48,13 @@ MODULE(state_bag_scripting, {
     IT("subscribes once replication is registered, and releases it again", {
         Framework::Networking::NetworkServer peer;
         auto *manager = peer.GetReplicationManager();
-        manager->Init(&peer, true);
+        manager->Init(peer.GetPeer(), true);
         Framework::CoreModules::SetReplication(manager);
-        auto handle = Events::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
+        auto handle = Framework::Integrations::Shared::Scripting::InstallStateBagEvents([](v8::Isolate *, uint64_t) {
             return v8::Local<v8::Value>();
         });
         const bool subscribed = handle != Framework::Networking::Replication::kInvalidStateChangeHandle;
-        Events::ReleaseStateBagEvents(handle);
+        Framework::Integrations::Shared::Scripting::ReleaseStateBagEvents(handle);
         const bool released = handle == Framework::Networking::Replication::kInvalidStateChangeHandle;
         Framework::CoreModules::SetReplication(nullptr);
         EQUALS(subscribed, true);
@@ -66,7 +63,7 @@ MODULE(state_bag_scripting, {
 
     IT("releasing an unset subscription does nothing", {
         Framework::Networking::Replication::StateChangeHandle handle = Framework::Networking::Replication::kInvalidStateChangeHandle;
-        Events::ReleaseStateBagEvents(handle);
+        Framework::Integrations::Shared::Scripting::ReleaseStateBagEvents(handle);
         EQUALS(handle == Framework::Networking::Replication::kInvalidStateChangeHandle, true);
     });
 
@@ -88,44 +85,44 @@ MODULE(state_bag_scripting, {
         v8::Context::Scope contextScope(context);
 
         IT("converts a boolean", {
-            StateValue out;
+            Framework::Networking::Replication::StateValue out;
             EQUALS(Bag::ToStateValue(isolate, context, v8::Boolean::New(isolate, true), out), true);
-            EQUALS(out.type == StateValue::Type::Boolean, true);
+            EQUALS(out.type == Framework::Networking::Replication::StateValue::Type::Boolean, true);
             EQUALS(out.boolean, true);
         });
 
         IT("converts a number", {
-            StateValue out;
+            Framework::Networking::Replication::StateValue out;
             EQUALS(Bag::ToStateValue(isolate, context, v8::Number::New(isolate, 42.5), out), true);
-            EQUALS(out.type == StateValue::Type::Number, true);
+            EQUALS(out.type == Framework::Networking::Replication::StateValue::Type::Number, true);
             EQUALS(out.number == 42.5, true);
         });
 
         IT("converts a string", {
-            StateValue out;
+            Framework::Networking::Replication::StateValue out;
             EQUALS(Bag::ToStateValue(isolate, context, v8pp::to_v8(isolate, "blacksmith"), out), true);
-            EQUALS(out.type == StateValue::Type::String, true);
+            EQUALS(out.type == Framework::Networking::Replication::StateValue::Type::String, true);
             STREQUALS(out.text.c_str(), "blacksmith");
         });
 
         IT("converts null and undefined to the same null value", {
-            StateValue fromNull;
-            StateValue fromUndefined;
+            Framework::Networking::Replication::StateValue fromNull;
+            Framework::Networking::Replication::StateValue fromUndefined;
             EQUALS(Bag::ToStateValue(isolate, context, v8::Null(isolate), fromNull), true);
             EQUALS(Bag::ToStateValue(isolate, context, v8::Undefined(isolate), fromUndefined), true);
             // A script storing either means "no value"; only an absent key is distinguishable, and
             // that is carried by the bag rather than by the value.
-            EQUALS(fromNull.type == StateValue::Type::Null, true);
-            EQUALS(fromUndefined.type == StateValue::Type::Null, true);
+            EQUALS(fromNull.type == Framework::Networking::Replication::StateValue::Type::Null, true);
+            EQUALS(fromUndefined.type == Framework::Networking::Replication::StateValue::Type::Null, true);
         });
 
         IT("serializes anything structured as JSON", {
             v8::Local<v8::Object> object = v8::Object::New(isolate);
             object->Set(context, v8pp::to_v8(isolate, "a"), v8::Number::New(isolate, 1)).Check();
 
-            StateValue out;
+            Framework::Networking::Replication::StateValue out;
             EQUALS(Bag::ToStateValue(isolate, context, object, out), true);
-            EQUALS(out.type == StateValue::Type::Json, true);
+            EQUALS(out.type == Framework::Networking::Replication::StateValue::Type::Json, true);
             STREQUALS(out.text.c_str(), R"({"a":1})");
         });
 
@@ -136,34 +133,34 @@ MODULE(state_bag_scripting, {
             object->Set(context, v8pp::to_v8(isolate, "self"), object).Check();
 
             v8::TryCatch tryCatch(isolate);
-            StateValue out;
+            Framework::Networking::Replication::StateValue out;
             EQUALS(Bag::ToStateValue(isolate, context, object, out), false);
             EQUALS(tryCatch.HasCaught(), true);
             tryCatch.Reset();
         });
 
         IT("reads each value type back", {
-            StateValue boolean;
-            boolean.type    = StateValue::Type::Boolean;
+            Framework::Networking::Replication::StateValue boolean;
+            boolean.type    = Framework::Networking::Replication::StateValue::Type::Boolean;
             boolean.boolean = true;
             EQUALS(Bag::FromStateValue(isolate, context, boolean)->IsBoolean(), true);
 
-            StateValue number;
-            number.type   = StateValue::Type::Number;
+            Framework::Networking::Replication::StateValue number;
+            number.type   = Framework::Networking::Replication::StateValue::Type::Number;
             number.number = 42.5;
             EQUALS(Bag::FromStateValue(isolate, context, number)->IsNumber(), true);
 
-            StateValue text;
-            text.type = StateValue::Type::String;
+            Framework::Networking::Replication::StateValue text;
+            text.type = Framework::Networking::Replication::StateValue::Type::String;
             text.text = "blacksmith";
             EQUALS(Bag::FromStateValue(isolate, context, text)->IsString(), true);
 
-            EQUALS(Bag::FromStateValue(isolate, context, StateValue {})->IsNull(), true);
+            EQUALS(Bag::FromStateValue(isolate, context, Framework::Networking::Replication::StateValue {})->IsNull(), true);
         });
 
         IT("parses a JSON value back into an object", {
-            StateValue document;
-            document.type = StateValue::Type::Json;
+            Framework::Networking::Replication::StateValue document;
+            document.type = Framework::Networking::Replication::StateValue::Type::Json;
             document.text = R"({"a":1})";
 
             v8::Local<v8::Value> value = Bag::FromStateValue(isolate, context, document);
@@ -175,8 +172,8 @@ MODULE(state_bag_scripting, {
         });
 
         IT("hands back raw text for a JSON value that no longer parses", {
-            StateValue broken;
-            broken.type = StateValue::Type::Json;
+            Framework::Networking::Replication::StateValue broken;
+            broken.type = Framework::Networking::Replication::StateValue::Type::Json;
             broken.text = "{not json";
 
             v8::TryCatch tryCatch(isolate);
@@ -188,15 +185,15 @@ MODULE(state_bag_scripting, {
         });
 
         IT("builds the four arguments a change handler is given", {
-            StateChange change;
+            Framework::Networking::Replication::StateChange change;
             change.key         = "job";
-            change.value.type  = StateValue::Type::String;
+            change.value.type  = Framework::Networking::Replication::StateValue::Type::String;
             change.value.text  = "blacksmith";
             change.hadPrevious = true;
             change.previous    = change.value;
             change.previous.text = "farmer";
 
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8pp::to_v8(isolate, "entity-handle"));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8pp::to_v8(isolate, "entity-handle"));
             EQUALS(args.size(), size_t(4));
             // The handle is passed through untouched: deciding it is the game's job, not this one's.
             EQUALS(args[0]->IsString(), true);
@@ -206,14 +203,14 @@ MODULE(state_bag_scripting, {
         });
 
         IT("reports a removed key as undefined rather than null", {
-            StateChange change;
+            Framework::Networking::Replication::StateChange change;
             change.key         = "job";
             change.removed     = true;
             change.hadPrevious = true;
-            change.previous.type = StateValue::Type::String;
+            change.previous.type = Framework::Networking::Replication::StateValue::Type::String;
             change.previous.text = "blacksmith";
 
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8::Null(isolate));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8::Null(isolate));
             // null is a value a script can store, so a removal cannot report it and stay
             // distinguishable from a key that holds null.
             EQUALS(args[2]->IsUndefined(), true);
@@ -221,23 +218,23 @@ MODULE(state_bag_scripting, {
         });
 
         IT("reports a key that held nothing before as undefined", {
-            StateChange change;
+            Framework::Networking::Replication::StateChange change;
             change.key        = "job";
-            change.value.type = StateValue::Type::String;
+            change.value.type = Framework::Networking::Replication::StateValue::Type::String;
             change.value.text = "blacksmith";
 
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8::Null(isolate));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8::Null(isolate));
             EQUALS(args[2]->IsString(), true);
             EQUALS(args[3]->IsUndefined(), true);
         });
 
         IT("reports a stored null as null, not as undefined", {
-            StateChange change;
+            Framework::Networking::Replication::StateChange change;
             change.key         = "job";
             change.hadPrevious = true;
             // Both the new and the previous value are a stored null. Neither is an absence, and the
             // whole reason removals use undefined is so this case stays readable.
-            const auto args = Events::StateChangeArgs(isolate, context, change, v8::Null(isolate));
+            const auto args = Framework::Integrations::Shared::Scripting::StateChangeArgs(isolate, context, change, v8::Null(isolate));
             EQUALS(args[2]->IsNull(), true);
             EQUALS(args[3]->IsNull(), true);
         });

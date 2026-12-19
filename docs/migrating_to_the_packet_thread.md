@@ -11,14 +11,22 @@ server-side entity access changes. There is no compatibility path and no
 setting. The client keeps its single thread; what changes for it is listed
 in section 9.
 
+> **Superseded entity model.** This page was written for the ReplicaManager3
+> entity model (`NetworkEntity` subclasses, `DelegationManager`, network ids
+> from `NetworkIDManager`). Replication is now ECS first on MafiaNet 1.0:
+> entities are flecs entities, types are registered with
+> `EntityRegistry::Register<T>()` (`RegisterComponents`, `Init`), state is
+> components with replication traits, and the world has one lock rather than
+> one per entity, so nested handles are allowed. The packet-thread rules
+> still hold; for the entity API, follow
+> [server_threading.md](server_threading.md) and
+> [starting_a_new_project.md](starting_a_new_project.md), not the
+> before/after code below.
+
 The examples use a mod's own types (`Human`, `Vehicle`, `VehicleAction`).
 The aliases they assume:
 
 ```cpp
-using Framework::Networking::Sender;
-using Framework::Networking::Replication::ConstRef;
-using Framework::Networking::Replication::Ref;
-using Framework::Networking::Replication::World;
 ```
 
 ## What to look for
@@ -82,7 +90,7 @@ After, it is given the sender and the world, and takes both entities in
 one call:
 
 ```cpp
-netServer->RegisterRPC<VehicleAction>([netServer](const VehicleAction &msg, Sender sender, World &world) {
+netServer->RegisterRPC<VehicleAction>([netServer](const VehicleAction &msg, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
     // The player's id is the sender's avatar: no need to take the player to read it.
     const uint64_t playerId = sender.Avatar();
     auto [player, vehicle]  = world.Write<Human, Vehicle>(playerId, msg.vehicleId);
@@ -103,9 +111,7 @@ netServer->RegisterRPC<VehicleAction>([netServer](const VehicleAction &msg, Send
 
     VehicleAction relayed = msg;
     relayed.networkId     = playerId;
-    MafiaNet::BitStream bs;
-    relayed.Serialize(&bs, true);
-    netServer->SignalExcept(VehicleAction::kIdentifier, bs, sender.Connection());
+    netServer->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection());
 });
 ```
 
@@ -113,7 +119,7 @@ What changed, line by line:
 
 | Before | After |
 | --- | --- |
-| `MafiaNet::Packet *packet` | `Sender sender, World &world` |
+| `MafiaNet::Packet *packet` | `Framework::Networking::Sender sender, Framework::Networking::Replication::World &world` |
 | `packet->guid` | `sender.Connection()` |
 | `MafiaNet::ToPeerGuid(packet->guid)` | `sender.Guid()` |
 | `replication->GetViewer(guid)` | `sender.Avatar()` (an id), or `replication->GetViewerId(guid)` |
@@ -122,7 +128,7 @@ What changed, line by line:
 | two lookups, two pointers | one `world.Write<A, B>(a, b)`, two handles |
 
 `RegisterRawRPC` on the server changes the same way: its handler is
-`(MafiaNet::BitStream *, Sender, World &)`.
+`(MafiaNet::BitStream *, Framework::Networking::Sender, Framework::Networking::Replication::World &)`.
 
 Things to check in every handler:
 
@@ -195,11 +201,11 @@ void Vehicle::SetWantedLevel(int level) {
 ```
 
 After, `Builtins::Entity::Resolve()` returns a handle
-(`Ref<NetworkEntity>`), and `ResolveAs<T>()` returns one of the concrete
+(`Framework::Networking::Replication::Ref<NetworkEntity>`), and `ResolveAs<T>()` returns one of the concrete
 type:
 
 ```cpp
-Ref<VehicleEntity> Vehicle::ResolveVehicle() const {
+Framework::Networking::Replication::Ref<VehicleEntity> Vehicle::ResolveVehicle() const {
     return ResolveAs<VehicleEntity>();
 }
 
@@ -272,7 +278,7 @@ void MyServer::PostInit() {
 and reach it by type everywhere, alone or together with entities:
 
 ```cpp
-netServer->RegisterRPC<PropBroken>([](const PropBroken &msg, Sender sender, World &world) {
+netServer->RegisterRPC<PropBroken>([](const PropBroken &msg, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
     auto [player, destruction] = world.Write<Human, DestructionRegistry>(sender.Avatar());
     if (!player || !destruction) {
         return;
@@ -296,7 +302,7 @@ netServer->RegisterRPC<PropBroken>([](const PropBroken &msg, Sender sender, Worl
 
 ## 4. The `On*` instance overrides
 
-Five overrides gained a `World &` and moved to the packet thread:
+Five overrides gained a `Framework::Networking::Replication::World &` and moved to the packet thread:
 
 ```cpp
 // Before
@@ -308,12 +314,12 @@ void OnChatCommand(uint64_t senderNetworkId, const std::string &text, const std:
     const std::vector<std::string> &args) override;
 
 // After
-void OnPlayerConnect(const PlayerConnectionData &data, World &world) override;
-void OnPlayerReady(MafiaNet::PeerGuid guid, World &world) override;
-void OnPlayerDisconnect(MafiaNet::PeerGuid guid, World &world) override;
-void OnChatMessage(uint64_t senderNetworkId, const std::string &text, World &world) override;
+void OnPlayerConnect(const PlayerConnectionData &data, Framework::Networking::Replication::World &world) override;
+void OnPlayerReady(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &world) override;
+void OnPlayerDisconnect(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &world) override;
+void OnChatMessage(uint64_t senderNetworkId, const std::string &text, Framework::Networking::Replication::World &world) override;
 void OnChatCommand(uint64_t senderNetworkId, const std::string &text, const std::string &command,
-    const std::vector<std::string> &args, World &world) override;
+    const std::vector<std::string> &args, Framework::Networking::Replication::World &world) override;
 ```
 
 An override left with the old signature no longer overrides anything; the
@@ -334,7 +340,7 @@ void MyServer::OnPlayerConnect(const PlayerConnectionData &data) {
 }
 
 // After
-void MyServer::OnPlayerConnect(const PlayerConnectionData &data, World &world) {
+void MyServer::OnPlayerConnect(const PlayerConnectionData &data, Framework::Networking::Replication::World &world) {
     auto *replication = Framework::CoreModules::GetReplication();
     uint64_t id       = 0;
     {
@@ -360,7 +366,7 @@ two handlers can both miss. Where that matters, keep the index outside the
 world behind a mutex of the mod's own, taken with nothing held and kept
 across the lookup and the `Create` (see "The rules" in
 `docs/server_threading.md` for the example).
-`World::Archetypes::PlayerArchetype::SetupServer` and
+`Framework::Networking::Replication::World::Archetypes::PlayerArchetype::SetupServer` and
 `StreamingArchetype::SetupServer` take the handle (`SetupServer(player,
 data.guid)`).
 
@@ -379,7 +385,7 @@ it, or drop the entries whose entity is gone, from the tick:
 void MyServer::PostUpdate() {
     auto &world = Framework::CoreModules::GetReplication()->GetWorld();
     if (auto players = world.Write<PlayerDirectory>()) {
-        // World::Exists takes no entity lock, so it is allowed with the directory held.
+        // Framework::Networking::Replication::World::Exists takes no entity lock, so it is allowed with the directory held.
         players->EraseIf([&](uint64_t avatarId) {
             return !world.Exists(avatarId);
         });
@@ -445,7 +451,7 @@ The same holds for every extension point the Framework calls on an entity
 (`OnDeserialized`, the serialize functions, `GetDelegationPolicy`,
 `CanReleaseSimulation`, `OnSimulatorChanged`): on the server they run with
 that entity locked and must not ask the world for a handle. What an
-override did to another entity moves into `World::WhenNoneHeld`:
+override did to another entity moves into `Framework::Networking::Replication::World::WhenNoneHeld`:
 
 ```cpp
 // Before
@@ -461,7 +467,7 @@ void Human::OnDeserialized(bool) {
     if (!replication->IsServer()) {
         return;
     }
-    World::WhenNoneHeld([replication, self = GetNetworkID(), vehicleId = data.vehicle.vehicleId] {
+    Framework::Networking::Replication::World::WhenNoneHeld([replication, self = GetNetworkID(), vehicleId = data.vehicle.vehicleId] {
         if (auto vehicle = replication->GetWorld().Write<Vehicle>(vehicleId)) {
             vehicle->lastDriver = self;
         }
@@ -533,23 +539,19 @@ handle, never by pointer:
 | `ForceState(entity)`, `SetOwner(entity, guid)` | `ForceState(id)` / `ForceState(ref)`, `SetOwner(id, guid)` / `SetOwner(ref, guid)` |
 | `SetViewer(guid, entity)` | `SetViewer(guid, id)` / `SetViewer(guid, ref)` |
 | `MarkStateBagDirty(entity)` | `MarkStateBagDirty(id)` |
-| `ForEachStreamingPeer(entity, fn)` | `for (PeerGuid peer : StreamingPeers(id))` |
+| `ForEachStreamingPeer(entity, fn)` | removed: send to the peers through an `ecs::Audience` component or an RPC |
 
 Which of these may be called with a handle held:
 
 - Not `ForceState(id)`, `SetOwner(id, guid)`, `SetVirtualWorld(id, world)`,
-  `SetViewer(guid, id)`, `Pin`, `SetDeclined`, `UpdateNow` or
-  `StreamingPeers`: they take a handle themselves, or ReplicaManager3's
+  `SetViewer(guid, id)`, `Pin`, `SetDeclined` or `UpdateNow`: they take a handle themselves, or ReplicaManager3's
   world, and abort.
 - `MarkStateBagDirty(id)`, `Unpin(id)`, `IsPinned(id)`, `PinnedTo(id)`,
-  `IsDeclined(id, guid)`, `GetViewerId(guid)`, `World::Exists(id)` and
-  `World::TypeIdOf(id)` only touch a table under its own mutex: fine
+  `IsDeclined(id, guid)`, `GetViewerId(guid)`, `Framework::Networking::Replication::World::Exists(id)` and
+  `Framework::Networking::Replication::World::TypeIdOf(id)` only touch a table under its own mutex: fine
   anywhere.
-- The forms that take a `Ref`, and `entity->SetOwner(guid)` and
+- The forms that take a `Framework::Networking::Replication::Ref`, and `entity->SetOwner(guid)` and
   `entity->ForceState()`, are for inside the handle's scope.
-
-`StreamingPeers(id)` returns the list rather than calling back, so what is
-done with each peer runs under nothing.
 
 ## 7. Creating and destroying entities
 
@@ -563,7 +565,7 @@ return vehicle->GetNetworkID();
 replication->DestroyEntity(vehicle);
 
 // After
-World &world = replication->GetWorld();
+Framework::Networking::Replication::World &world = replication->GetWorld();
 auto vehicle = world.Create<Vehicle>();
 if (!vehicle) {
     return 0;
@@ -581,7 +583,7 @@ world.Destroy(vehicleId);
 - `Create` aborts when the thread already holds a handle. Create first, or
   let go first.
 - `Create(typeId)` replaces `CreateEntity(typeId)` and returns a
-  `Ref<NetworkEntity>`.
+  `Framework::Networking::Replication::Ref<NetworkEntity>`.
 - `Destroy` takes the id and returns whether it resolved. The id stops
   resolving at once. A thread that holds a handle on the entity, the caller
   included, keeps a valid entity until it lets go; the destruction is sent
@@ -592,8 +594,8 @@ world.Destroy(vehicleId);
   resource does not destroy it. Entities created by a script binding belong
   to the calling resource as before.
 - Iteration: `replication->ForEach<Vehicle>([](Vehicle *v) {...})` becomes
-  `world.ForEach<Vehicle>([](Ref<Vehicle> &v) {...})`, or
-  `world.ForEachRead<Vehicle>([](ConstRef<Vehicle> &v) {...})` for a walk
+  `world.ForEach<Vehicle>([](Framework::Networking::Replication::Ref<Vehicle> &v) {...})`, or
+  `world.ForEachRead<Vehicle>([](Framework::Networking::Replication::ConstRef<Vehicle> &v) {...})` for a walk
   that only reads. The callback holds `v` and cannot ask the world for
   anything else; collect ids (`v.Id()`) and work on them after the loop
   when it needs to. A search returns `Walk::Stop` from the callback once it
@@ -623,14 +625,14 @@ The connection may close on the packet thread while another thread reads
 its identity, so the caller gets a copy. Do not call it in a loop per
 field; take it once.
 
-Answers about connections (`IsAuthenticated`, `HasConnection`,
+Answers about connections (`IsPlayer`, `HasConnection`,
 `GetViewerId`) are safe from any thread, and asked anywhere but the packet
 thread they may already be old when they return.
 
 ## 9. Everything else
 
-**A type of the mod named `World`.** Handlers now name
-`Framework::Networking::Replication::World`. A mod that has its own `World`
+**A type of the mod named `Framework::Networking::Replication::World`.** Handlers now name
+`Framework::Networking::Replication::World`. A mod that has its own `Framework::Networking::Replication::World`
 class or a `...::World` namespace in scope (the Framework itself has the
 namespace `Framework::World`) gets an ambiguous or wrong name inside its
 handlers. Spell the type in full, or alias it once in a shared header:
@@ -676,7 +678,7 @@ signatures differ. Payload structs and entity classes stay shared; handler
 registration is per side, as `project_architecture.md` already places it.
 
 **Shared entity classes do not reach other entities.** `ResolveSibling` is
-gone and neither `World` handles nor `ClientEntities` exist on both sides.
+gone and neither `Framework::Networking::Replication::World` handles nor `ClientEntities` exist on both sides.
 Code in `shared/` keeps ids; each side resolves them its own way.
 
 **`NetworkPeer::GetNetworkIDManager()` is public on `NetworkClient` only.**
@@ -761,8 +763,8 @@ What changed without changing a signature, in one list:
   server carries on.
 - A client's script events are rate-limited, and a client that floods is
   dropped.
-- `ForEachStreamingPeer(id, fn)` is `StreamingPeers(id)`, which returns the
-  peers.
+- `ForEachStreamingPeer(id, fn)` is gone: MafiaNet decides who sees an
+  entity, so reach those clients through a replicated component instead.
 - Registering an RPC handler or a world state after the packet thread has
   started aborts.
 - A script wrapper of an entity is made without asking the world, for any

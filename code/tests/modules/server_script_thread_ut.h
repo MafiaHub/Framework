@@ -260,14 +260,9 @@ namespace ServerScriptThreadTest {
 } // namespace ServerScriptThreadTest
 
 MODULE(server_script_thread, {
-    using ServerScriptThreadTest::kBusyScript;
-    using ServerScriptThreadTest::kLongestGapMs;
-    using ServerScriptThreadTest::Server;
-    using namespace std::chrono_literals;
-
     IT("keeps ticking while a script computes, with scripts on their own thread", {
-        Server server;
-        const bool up = server.Start("fw_script_thread_busy", kBusyScript);
+        ServerScriptThreadTest::Server server;
+        const bool up = server.Start("fw_script_thread_busy", ServerScriptThreadTest::kBusyScript);
         EQUALS(up, true);
         if (!up) {
             break;
@@ -278,14 +273,14 @@ MODULE(server_script_thread, {
             true);
         fprintf(stderr, "server_script_thread: longest gap between ticks %.1f ms over %d ticks\n", server.longestGapMs, server.ticks);
         // The script held its thread for 600 ms at a time, three times over, and no tick waited that out.
-        LESSER(server.longestGapMs, kLongestGapMs);
+        LESSER(server.longestGapMs, ServerScriptThreadTest::kLongestGapMs);
         // Three bursts of 650 ms, with no gap past the bound.
-        GREATEREQ(server.ticks, static_cast<int>(3 * 650 / kLongestGapMs));
+        GREATEREQ(server.ticks, static_cast<int>(3 * 650 / ServerScriptThreadTest::kLongestGapMs));
         server.Stop();
     });
 
     IT("keeps ticking while a script computes after a native call that called back into script", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_nested", R"(
             const fs = require('node:fs');
             let rounds = 0;
@@ -312,7 +307,7 @@ MODULE(server_script_thread, {
         }),
             true);
         fprintf(stderr, "server_script_thread: after a nested call, longest gap between ticks %.1f ms over %d ticks\n", server.longestGapMs, server.ticks);
-        LESSER(server.longestGapMs, kLongestGapMs);
+        LESSER(server.longestGapMs, ServerScriptThreadTest::kLongestGapMs);
         server.Stop();
     });
 
@@ -320,7 +315,7 @@ MODULE(server_script_thread, {
         // What a real resource looks like, and what M2O's showed: several timers at different intervals. Node runs
         // its queued callbacks between two timer lists from native code, which is a call back into script that has
         // long returned by the time the next timer computes.
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_timers", R"(
             const fs = require('node:fs');
             let rounds = 0;
@@ -341,12 +336,12 @@ MODULE(server_script_thread, {
         }),
             true);
         fprintf(stderr, "server_script_thread: beside other timers, longest gap between ticks %.1f ms over %d ticks\n", server.longestGapMs, server.ticks);
-        LESSER(server.longestGapMs, kLongestGapMs);
+        LESSER(server.longestGapMs, ServerScriptThreadTest::kLongestGapMs);
         server.Stop();
     });
 
     IT("does not take the world from a script while native code it called is still on the stack", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_held", R"(
             const fs = require('node:fs');
             let rounds = 0;
@@ -374,7 +369,7 @@ MODULE(server_script_thread, {
     });
 
     IT("never runs a script's native call while the tick has the world", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_touch", R"(
             setInterval(() => { for (let i = 0; i < 5000; i++) { touchWorld(); } }, 1);
         )");
@@ -382,7 +377,7 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(1500ms);
+        server.TickFor(std::chrono::milliseconds(1500));
         GREATER(server.touches.load(), 10000L);
         EQUALS(server.touchesDuringTick.load(), 0L);
         GREATER(server.ticks, 10);
@@ -390,7 +385,7 @@ MODULE(server_script_thread, {
     });
 
     IT("runs what the tick thread posts to scripts, and its handlers, off the tick", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_post", R"(
             const fs = require('node:fs');
             Events.on('consoleCommand', (command) => {
@@ -404,7 +399,7 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(200ms);
+        server.TickFor(std::chrono::milliseconds(200));
         const auto tickThread = std::this_thread::get_id();
         std::atomic<bool> postedElsewhere {false};
         server.PostToScripts([&] {
@@ -420,13 +415,13 @@ MODULE(server_script_thread, {
         }),
             true);
         EQUALS(postedElsewhere.load(), true);
-        LESSER(server.longestGapMs, kLongestGapMs);
+        LESSER(server.longestGapMs, ServerScriptThreadTest::kLongestGapMs);
         server.Stop();
     });
 
     IT("raises a project's event from the tick thread without waiting for a script that is computing", {
-        Server server;
-        const bool up = server.Start("fw_script_thread_project", std::string(kBusyScript) + R"(
+        ServerScriptThreadTest::Server server;
+        const bool up = server.Start("fw_script_thread_project", std::string(ServerScriptThreadTest::kBusyScript) + R"(
             Events.on('projectEvent', (text) => { fs.writeFileSync('$ROOT/project', text); });
         )");
         EQUALS(up, true);
@@ -434,7 +429,7 @@ MODULE(server_script_thread, {
             break;
         }
         // Until the script is in the middle of its 600 ms.
-        server.TickFor(900ms);
+        server.TickFor(std::chrono::milliseconds(900));
         const auto before = std::chrono::steady_clock::now();
         server.EmitAsProjectsDo("projectEvent");
         const double emitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count();
@@ -451,7 +446,7 @@ MODULE(server_script_thread, {
     });
 
     IT("raises an event from a second thread while the tick thread is inside its own isolate", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_packet", R"(
             const fs = require('node:fs');
             Events.on('packetEvent', (text) => { fs.writeFileSync('$ROOT/packet', text); });
@@ -460,7 +455,7 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(300ms);
+        server.TickFor(std::chrono::milliseconds(300));
         auto *engine = server.GetScriptingModule()->GetEngine();
         std::atomic<bool> held {false};
         std::atomic<double> emitMs {-1.0};
@@ -477,7 +472,7 @@ MODULE(server_script_thread, {
             // Tick code in the middle of building its own values.
             v8::Locker locker(engine->GetIsolate());
             held = true;
-            std::this_thread::sleep_for(500ms);
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
         packets.join();
         fprintf(stderr, "server_script_thread: an emit from a second thread took %.2f ms\n", emitMs.load());
@@ -493,7 +488,7 @@ MODULE(server_script_thread, {
     });
 
     IT("brings a project's synchronous event back with the handlers' veto", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_veto", R"(
             const fs = require('node:fs');
             let asked = 0;
@@ -504,7 +499,7 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(300ms);
+        server.TickFor(std::chrono::milliseconds(300));
         // The handlers ran on the script thread and their answer came back to this one.
         EQUALS(server.EmitSyncAsProjectsDo("mayProceed"), true);
         EQUALS(std::filesystem::exists(server.Marker("asked")), true);
@@ -514,7 +509,7 @@ MODULE(server_script_thread, {
     });
 
     IT("does not let a synchronous event through when it could not be raised", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_unraised", R"(
             Events.on('mayNot', () => false);
         )");
@@ -522,16 +517,16 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(300ms);
+        server.TickFor(std::chrono::milliseconds(300));
         // The handler that would have said no never saw it: that is not a yes.
-        server.extra = Server::Extra::Promise;
+        server.extra = ServerScriptThreadTest::Server::Extra::Promise;
         EQUALS(server.EmitSyncAsProjectsDo("mayNot"), false);
         EQUALS(server.EmitSyncAsProjectsDo("nobodyListens"), false);
         server.Stop();
     });
 
     IT("lets a synchronous event's handler call a function the tick thread handed it", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_callback", R"(
             Events.on('withCallback', (text, list, callback) => { callback(); return true; });
         )");
@@ -539,17 +534,17 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(300ms);
-        Server::functionCalls = 0;
-        server.extra          = Server::Extra::Function;
+        server.TickFor(std::chrono::milliseconds(300));
+        ServerScriptThreadTest::Server::functionCalls = 0;
+        server.extra          = ServerScriptThreadTest::Server::Extra::Function;
         // The function lives in the isolate this thread is inside while it waits for the answer.
         EQUALS(server.EmitSyncAsProjectsDo("withCallback"), true);
-        EQUALS(Server::functionCalls.load(), 1);
+        EQUALS(ServerScriptThreadTest::Server::functionCalls.load(), 1);
         server.Stop();
     });
 
     IT("lets a synchronous event's handler call a function a second thread handed it", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_packet_callback", R"(
             Events.on('withCallback', (text, list, callback) => { callback(); return true; });
         )");
@@ -557,9 +552,9 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(300ms);
-        Server::functionCalls = 0;
-        server.extra          = Server::Extra::Function;
+        server.TickFor(std::chrono::milliseconds(300));
+        ServerScriptThreadTest::Server::functionCalls = 0;
+        server.extra          = ServerScriptThreadTest::Server::Extra::Function;
         std::atomic<bool> proceeded {false};
         std::thread packets([&] {
             server.GetScriptingModule()->GetEngine()->BindOffThreadRuntime("packet");
@@ -568,12 +563,12 @@ MODULE(server_script_thread, {
         });
         packets.join();
         EQUALS(proceeded.load(), true);
-        EQUALS(Server::functionCalls.load(), 1);
+        EQUALS(ServerScriptThreadTest::Server::functionCalls.load(), 1);
         server.Stop();
     });
 
     IT("raises events that carry a function from two threads at once", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_two_emitters", R"(
             Events.on('withCallback', (text, list, callback) => { callback(); });
         )");
@@ -581,9 +576,9 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(300ms);
-        Server::functionCalls = 0;
-        server.extra          = Server::Extra::Function;
+        server.TickFor(std::chrono::milliseconds(300));
+        ServerScriptThreadTest::Server::functionCalls = 0;
+        server.extra          = ServerScriptThreadTest::Server::Extra::Function;
         const int each        = 500;
         std::atomic<bool> go {false};
         std::thread packets([&] {
@@ -605,16 +600,16 @@ MODULE(server_script_thread, {
         }
         packets.join();
         EQUALS(server.TickUntil([&] {
-            return Server::functionCalls.load() >= 2 * each;
+            return ServerScriptThreadTest::Server::functionCalls.load() >= 2 * each;
         }),
             true);
-        server.TickFor(100ms);
-        EQUALS(Server::functionCalls.load(), 2 * each);
+        server.TickFor(std::chrono::milliseconds(100));
+        EQUALS(ServerScriptThreadTest::Server::functionCalls.load(), 2 * each);
         server.Stop();
     });
 
     IT("leaves a thread that binds a runtime nobody created on the tick thread's", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_unknown", "");
         EQUALS(up, true);
         if (!up) {
@@ -641,7 +636,7 @@ MODULE(server_script_thread, {
         v8::Isolate *boundBefore = nullptr;
         v8::Isolate *tickBefore  = nullptr;
         {
-            Server first;
+            ServerScriptThreadTest::Server first;
             const bool firstUp = first.Start("fw_script_thread_stale_first", "");
             EQUALS(firstUp, true);
             if (!firstUp) {
@@ -655,7 +650,7 @@ MODULE(server_script_thread, {
         }
         EQUALS(boundBefore != tickBefore, true);
 
-        Server second;
+        ServerScriptThreadTest::Server second;
         const bool secondUp = second.Start("fw_script_thread_stale_second", "");
         EQUALS(secondUp, true);
         if (!secondUp) {
@@ -673,9 +668,9 @@ MODULE(server_script_thread, {
     });
 
     IT("still lets another thread start and stop resources, once the running script is out of the way", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         // Uses a binding as it loads: a runtime started from the tick thread has to have its own.
-        const bool up = server.Start("fw_script_thread_enter", std::string(kBusyScript) + R"(
+        const bool up = server.Start("fw_script_thread_enter", std::string(ServerScriptThreadTest::kBusyScript) + R"(
             touchWorld();
             fs.appendFileSync('$ROOT/loads', 'x');
         )");
@@ -683,7 +678,7 @@ MODULE(server_script_thread, {
         if (!up) {
             break;
         }
-        server.TickFor(900ms);
+        server.TickFor(std::chrono::milliseconds(900));
         // Goes into the script side's runtimes, so it has to wait for the script; it must work and not deadlock.
         EQUALS(static_cast<bool>(server.GetScriptingModule()->GetResourceManager()->RestartResource("demo")), true);
         EQUALS(server.TickUntil([&] {
@@ -698,7 +693,7 @@ MODULE(server_script_thread, {
     });
 
     IT("wraps an entity in the packet runtime without waiting for whoever declares bindings", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_eager", "");
         EQUALS(up, true);
         if (!up) {
@@ -725,13 +720,13 @@ MODULE(server_script_thread, {
     });
 
     IT("wraps entities from the tick and packet runtimes at once while a resource restarts", {
-        Server server;
+        ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_wrap", "globalThis.loaded = true;");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        server.TickFor(100ms);
+        server.TickFor(std::chrono::milliseconds(100));
         auto *engine = server.GetScriptingModule()->GetEngine();
         // Each thread in a runtime of its own, as the tick and the packet thread are, building what an event's
         // arguments are built from. The classes they wrap with are kept per isolate in tables all isolates share,
@@ -763,7 +758,7 @@ MODULE(server_script_thread, {
         int restarts = 0;
         for (int i = 0; i < 3; ++i) {
             restarts += static_cast<bool>(server.GetScriptingModule()->GetResourceManager()->RestartResource("demo")) ? 1 : 0;
-            server.TickFor(50ms);
+            server.TickFor(std::chrono::milliseconds(50));
         }
         packets.join();
         ticks.join();
@@ -773,13 +768,13 @@ MODULE(server_script_thread, {
     });
 
     IT("shuts down while a script is in the middle of computing", {
-        Server server;
-        const bool up = server.Start("fw_script_thread_shutdown", kBusyScript);
+        ServerScriptThreadTest::Server server;
+        const bool up = server.Start("fw_script_thread_shutdown", ServerScriptThreadTest::kBusyScript);
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        server.TickFor(900ms);
+        server.TickFor(std::chrono::milliseconds(900));
         const auto started = std::chrono::steady_clock::now();
         server.Stop();
         // It lets the script's current callback finish, which is at most its 600 ms.

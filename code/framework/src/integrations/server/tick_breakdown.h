@@ -17,19 +17,17 @@ namespace Framework::Integrations::Server {
         double totalMs = 0.0;
         // Resources' tick work: timers, ticks and events the scripting module runs.
         double scriptsMs = 0.0;
-        // ReplicationManager::RebuildInterest: the spatial index and the viewers due this tick.
-        double replicationInterestMs = 0.0;
-        // The ReplicaManager3 pass: construction, destruction and serialization for every connection.
+        // The replication pass (ReplicationManager::Update): receive, interest, delegation, spawns,
+        // despawns and changes sent to every connection.
         double replicationPassMs = 0.0;
-        // The rest of the tick's networking: delegation, the state-bag flush and the voice relay's
-        // bookkeeping. No packet is handled in a tick; that is the packet thread's.
+        // The rest of the tick's networking: the voice relay's bookkeeping. No packet is handled in a tick; that is the packet thread's.
         double networkMs = 0.0;
         // The game's own services (Instance::PostUpdate).
         double gameMs = 0.0;
         // Everything else the tick ran.
         double otherMs = 0.0;
 
-        // "scripts 280 ms, replication 95 ms (interest 12, pass 83), ...": the phases that took a
+        // "scripts 280 ms, replication 83 ms, ...": the phases that took a
         // millisecond or more, largest first.
         std::string Describe() const;
     };

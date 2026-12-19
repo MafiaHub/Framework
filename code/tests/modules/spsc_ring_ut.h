@@ -11,10 +11,8 @@
 #include "voice/client/spsc_ring.h"
 
 MODULE(spsc_ring, {
-    using namespace Framework::Voice;
-
     IT("returns what was pushed, in order", {
-        SpscRing<int16_t, 64> ring;
+        Framework::Voice::SpscRing<int16_t, 64> ring;
         const int16_t in[4] = {1, 2, 3, 4};
         EQUALS(ring.Push(in, 4), true);
 
@@ -25,14 +23,14 @@ MODULE(spsc_ring, {
     });
 
     IT("reports how much is readable", {
-        SpscRing<int16_t, 64> ring;
+        Framework::Voice::SpscRing<int16_t, 64> ring;
         const int16_t in[3] = {7, 8, 9};
         ring.Push(in, 3);
         EQUALS(ring.Available(), static_cast<size_t>(3));
     });
 
     IT("refuses a pop larger than what is buffered", {
-        SpscRing<int16_t, 64> ring;
+        Framework::Voice::SpscRing<int16_t, 64> ring;
         const int16_t in[2] = {1, 2};
         ring.Push(in, 2);
 
@@ -42,13 +40,13 @@ MODULE(spsc_ring, {
     });
 
     IT("refuses a push that would overflow", {
-        SpscRing<int16_t, 8> ring;
+        Framework::Voice::SpscRing<int16_t, 8> ring;
         const int16_t in[8] = {1, 2, 3, 4, 5, 6, 7, 8};
         EQUALS(ring.Push(in, 8), false);
     });
 
     IT("wraps around the end of the buffer", {
-        SpscRing<int16_t, 8> ring;
+        Framework::Voice::SpscRing<int16_t, 8> ring;
         const int16_t first[5] = {1, 2, 3, 4, 5};
         int16_t scratch[5]     = {0, 0, 0, 0, 0};
 
@@ -63,7 +61,7 @@ MODULE(spsc_ring, {
     });
 
     IT("is empty after being cleared", {
-        SpscRing<int16_t, 64> ring;
+        Framework::Voice::SpscRing<int16_t, 64> ring;
         const int16_t in[3] = {1, 2, 3};
         ring.Push(in, 3);
         ring.Clear();
@@ -71,7 +69,7 @@ MODULE(spsc_ring, {
     });
 
     IT("skips exactly the requested elements across a wrap", {
-        SpscRing<int16_t, 8> ring;
+        Framework::Voice::SpscRing<int16_t, 8> ring;
         const int16_t first[5]  = {1, 2, 3, 4, 5};
         const int16_t second[5] = {6, 7, 8, 9, 10};
         int16_t out[3] {};

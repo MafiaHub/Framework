@@ -17,12 +17,14 @@
 #include "networking/network_server.h"
 #include "networking/replication/client_entities.h"
 #include "networking/replication/entity_registry.h"
-#include "networking/replication/network_entity.h"
+#include "networking/replication/state_bag.h"
 #include "networking/replication/world.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
+#include "networking/rpc/client_spawn_ready.h"
 #include "networking/rpc/rpc_identifier.h"
 #include "networking/rpc/server_resources.h"
+#include "networking/rpc/server_spawn_ready.h"
 #include "scripting/builtins/entity.h"
 #include "scripting/builtins/player.h"
 #include "scripting/engine_scope.h"
@@ -54,24 +56,35 @@
 // beside the tick this thread runs and the scripts on theirs.
 namespace ServerPacketThreadTest {
     using Clock = std::chrono::steady_clock;
-    using Framework::Networking::Sender;
-    using Framework::Networking::Replication::World;
 
-    // A player's avatar, owned by its client: `counter` is the client's to write and comes back up as entity state.
-    struct Avatar final: Framework::Networking::Replication::NetworkEntity {
+    // Written by the client that owns the avatar, and comes back up to the server.
+    struct Counter {
+        uint32_t value = 0;
+    };
+    // Written by the server every tick, so every pass has something to send.
+    struct Spin {
+        uint32_t value = 0;
+    };
+
+    // A player's avatar, owned by its client.
+    struct Avatar final {
         static constexpr const char *kTypeName = "Test::PacketThread::Avatar";
-        uint32_t counter                       = 0;
-        void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override {
-            fields.Field(counter);
+        static void RegisterComponents(flecs::world &world) {
+            world.component<Counter>().set(MafiaNet::ecs::Replicate {MafiaNet::ecs::Audience::All, MafiaNet::ecs::Writer::Owner}).set(MafiaNet::ecs::Codec::Bytes<Counter>());
+        }
+        static void Init(flecs::entity entity) {
+            entity.set<Counter>({});
         }
     };
 
-    // Something the server keeps changing, so every pass has it to serialize.
-    struct Prop final: Framework::Networking::Replication::NetworkEntity {
+    // Something the server keeps changing.
+    struct Prop final {
         static constexpr const char *kTypeName = "Test::PacketThread::Prop";
-        uint32_t spin                          = 0;
-        void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override {
-            fields.Field(spin);
+        static void RegisterComponents(flecs::world &world) {
+            world.component<Spin>().set(MafiaNet::ecs::Replicate {}).set(MafiaNet::ecs::Codec::Bytes<Spin>());
+        }
+        static void Init(flecs::entity entity) {
+            entity.set<Spin>({});
         }
     };
 
@@ -124,7 +137,6 @@ namespace ServerPacketThreadTest {
         int spawnProps = 0;
         bool spinProps = false;
         // Set before Start: poses travel as transform batches, as a game that opted in sends them.
-        bool batchTransforms = false;
         // Set before a join: the avatar is made while this resource's script is, as far as the scripting side says,
         // the one running.
         std::atomic<bool> claimForDemo {false};
@@ -176,23 +188,22 @@ namespace ServerPacketThreadTest {
         // Before the packet thread starts, as a mod registers its own.
         void PostInit() override {
             auto *net = Net();
-            Replication()->SetTransformBatchingEnabled(batchTransforms);
-            net->RegisterRPC<Note>([this](const Note &note, Sender, World &) {
+            net->RegisterRPC<Note>([this](const Note &note, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
                 const std::lock_guard guard(mutex);
                 notes.push_back(note.value);
                 noteThreads.push_back(std::this_thread::get_id());
             });
-            net->RegisterRPC<Slow>([this](const Slow &slow, Sender, World &) {
+            net->RegisterRPC<Slow>([this](const Slow &slow, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
                 ++slowStarted;
                 std::this_thread::sleep_for(std::chrono::milliseconds(slow.value));
                 ++slowDone;
             });
-            net->RegisterRPC<Ping>([](const Ping &ping, Sender sender, World &) {
+            net->RegisterRPC<Ping>([](const Ping &ping, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
                 Pong pong;
                 pong.value = ping.value;
                 sender.Reply(pong);
             });
-            net->RegisterRPC<Hold>([this](const Hold &hold, Sender sender, World &world) {
+            net->RegisterRPC<Hold>([this](const Hold &hold, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
                 auto avatar = world.Write<Avatar>(sender.Avatar());
                 heldAvatar  = static_cast<bool>(avatar);
                 // What a handler must not do, and a mod's "quit" command might: shut the server down from here.
@@ -208,8 +219,8 @@ namespace ServerPacketThreadTest {
                     avatar.Reset();
                     RunOnScriptThread([this, id, &world] {
                         // There, the entity is asked for again, which the waiting handler no longer keeps.
-                        if (const auto again = world.Write<Avatar>(id)) {
-                            again->counter = 4242;
+                        if (auto again = world.Write<Avatar>(id)) {
+                            again.Set(Counter {4242});
                             ++ranOnScripts;
                         }
                     });
@@ -220,18 +231,20 @@ namespace ServerPacketThreadTest {
                 std::vector<v8::Local<v8::Value>> args {v8pp::to_v8(scope.Isolate(), std::string("held"))};
                 // With the sender itself as an argument, wrapped for script as a mod's event helpers wrap it.
                 if (hold.value == 1 && avatar) {
-                    avatar->position.x = 7.0f;
-                    args.push_back(WrapScriptPlayer(scope.Isolate(), avatar->GetNetworkID()));
+                    avatar.Modify<Framework::Networking::Replication::Transform>([](Framework::Networking::Replication::Transform &transform) {
+                        transform.position.x = 7.0f;
+                    });
+                    args.push_back(WrapScriptPlayer(scope.Isolate(), avatar.Id()));
                 }
                 GetScriptingModule()->GetResourceManager()->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), "heldEvent", args);
                 ++holds;
             });
-            net->RegisterRPC<Mood>([this](const Mood &mood, Sender sender, World &world) {
+            net->RegisterRPC<Mood>([this](const Mood &mood, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
                 const auto before = Clock::now();
                 {
                     const auto avatar = world.Write<Avatar>(sender.Avatar());
                     if (avatar) {
-                        avatar->state.Set("mood", Number(mood.value));
+                        Framework::Networking::Replication::StateBag::Set(avatar.Entity(), "mood", Number(mood.value));
                     }
                 }
                 // The handle is gone, so whoever listens for the change has been told, or sent for.
@@ -239,7 +252,7 @@ namespace ServerPacketThreadTest {
                 const std::lock_guard guard(mutex);
                 noteThreads.push_back(std::this_thread::get_id());
             });
-            net->RegisterRPC<Block>([this](const Block &, Sender, World &) {
+            net->RegisterRPC<Block>([this](const Block &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
                 blocked             = true;
                 const auto deadline = Clock::now() + std::chrono::seconds(20);
                 while (!release && Clock::now() < deadline) {
@@ -247,7 +260,7 @@ namespace ServerPacketThreadTest {
                 }
                 blocked = false;
             });
-            net->RegisterRPC<Who>([this](const Who &, Sender sender, World &world) {
+            net->RegisterRPC<Who>([this](const Who &, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
                 const uint64_t avatar = sender.Avatar();
                 whoAvatar             = avatar;
                 // By the id the sender has now, and by the one it had when the packet was sent.
@@ -287,7 +300,7 @@ namespace ServerPacketThreadTest {
             Framework::Scripting::Builtins::Player::Register(isolate, context->Global());
         }
 
-        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, World &world) override {
+        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, Framework::Networking::Replication::World &world) override {
             // What the script thread says while it loads or calls into a resource, said here so that it is certainly
             // in force when the entity is made.
             const bool claim = claimForDemo;
@@ -301,12 +314,12 @@ namespace ServerPacketThreadTest {
             if (!avatar) {
                 return;
             }
-            Replication()->SetOwner(avatar, data.guid);
-            Replication()->SetViewer(data.guid, avatar);
+            Replication()->SetOwner(avatar.Entity(), data.guid);
+            Replication()->SetViewer(data.guid, avatar.Id());
             ++connects;
         }
 
-        void OnPlayerDisconnect(MafiaNet::PeerGuid, World &) override {
+        void OnPlayerDisconnect(MafiaNet::PeerGuid, Framework::Networking::Replication::World &) override {
             ++disconnects;
         }
 
@@ -323,16 +336,20 @@ namespace ServerPacketThreadTest {
             }
             if (spinProps) {
                 world.ForEach<Prop>([](Framework::Networking::Replication::Ref<Prop> &prop) {
-                    ++prop->spin;
-                    prop->position.x += 0.01f;
+                    prop.Modify<Spin>([](Spin &spin) {
+                        ++spin.value;
+                    });
+                    prop.Modify<Framework::Networking::Replication::Transform>([](Framework::Networking::Replication::Transform &transform) {
+                        transform.position.x += 0.01f;
+                    });
                 });
             }
         }
 
         size_t Count(uint32_t typeId) {
             size_t count = 0;
-            Replication()->GetWorld().ForEach<Framework::Networking::Replication::NetworkEntity>([&](Framework::Networking::Replication::Ref<Framework::Networking::Replication::NetworkEntity> &entity) {
-                count += entity->GetTypeId() == typeId ? 1 : 0;
+            Replication()->GetWorld().ForEachRead<Framework::Networking::Replication::AnyEntity>([&](Framework::Networking::Replication::ConstRef<Framework::Networking::Replication::AnyEntity> &entity) {
+                count += entity.TypeId() == typeId ? 1 : 0;
             });
             return count;
         }
@@ -347,8 +364,8 @@ namespace ServerPacketThreadTest {
         }
 
         bool Start(const char *name, const std::string &serverScript = "", int32_t replicationThreads = 0) {
-            Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>(Avatar::kTypeName);
-            Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>(Prop::kTypeName);
+            Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
+            Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>();
 
             root = std::filesystem::temp_directory_path() / name;
             std::filesystem::remove_all(root);
@@ -418,8 +435,8 @@ namespace ServerPacketThreadTest {
         }
     };
 
-    // A framework client as far as the network goes: asks to join, proves its build, joins once it has the resource
-    // list, and reports ready once the world it was sent is in.
+    // A framework client as far as the network goes: asks to join with its build token, joins once it has the
+    // resource list, and reports ready once the world it was sent is in.
     struct Client final {
         Framework::Networking::NetworkClient net {"127.0.0.1"};
         bool connected      = false;
@@ -427,7 +444,6 @@ namespace ServerPacketThreadTest {
         std::string disconnectReason;
         bool joined         = false;
         bool ready          = false;
-        int32_t readyEvent  = -1;
         bool readySignalled = false;
         std::vector<uint32_t> pongs;
         // Messages sent with an acknowledgement asked for that the server has acknowledged.
@@ -444,16 +460,12 @@ namespace ServerPacketThreadTest {
                 disconnected     = true;
                 disconnectReason = reason;
             });
-            net.SetOnConnectionReadyCallback([this](int) {
+            net.RegisterRPC<Framework::Networking::RPC::ServerSpawnReady>([this](const Framework::Networking::RPC::ServerSpawnReady &, MafiaNet::Packet *) {
                 ready = true;
             });
-            net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &resources, MafiaNet::Packet *packet) {
-                readyEvent = resources.readyEventId;
+            net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *packet) {
                 Framework::Networking::RPC::ClientJoin join;
                 net.SendRPC(join, packet->guid);
-                // The spawn barrier, armed as the client instance arms it.
-                net.GetReadyEvent()->SetEvent(readyEvent, false);
-                net.GetReadyEvent()->AddToWaitList(readyEvent, packet->guid);
                 joined = true;
             });
             net.RegisterRPC<Pong>([this](const Pong &pong, MafiaNet::Packet *) {
@@ -471,22 +483,20 @@ namespace ServerPacketThreadTest {
         // Sends these bytes as the session payload, identity or not.
         bool ConnectRaw(int32_t port, const std::string &payload) {
             connected = disconnected = joined = ready = readySignalled = false;
-            readyEvent                                                 = -1;
             return static_cast<bool>(net.Connect("127.0.0.1", port, "", payload));
         }
 
         // Sends exactly this identity, signed or not: what a modified client can put on the wire.
         bool ConnectAs(int32_t port, Framework::Networking::RPC::ClientIdentity identity) {
             connected = disconnected = joined = ready = readySignalled = false;
-            readyEvent                                                 = -1;
             return static_cast<bool>(net.Connect("127.0.0.1", port, "", identity.Encode()));
         }
 
         bool Connect(int32_t port, const char *name = "tester") {
             connected = disconnected = joined = ready = readySignalled = false;
-            readyEvent                                                 = -1;
             Framework::Networking::RPC::ClientIdentity identity;
-            identity.name = name;
+            identity.buildToken = net.GetBuildToken();
+            identity.name       = name;
             // Signed as a real client signs it, or the server refuses the request before any handler.
             Framework::Utils::Crypto::SigningSeed seed {};
             for (size_t i = 0; i < seed.size(); ++i) {
@@ -505,7 +515,8 @@ namespace ServerPacketThreadTest {
             // The spawn barrier, as the client instance lowers it: the world it was sent is in.
             if (joined && !readySignalled && net.IsInitialReplicationDownloadComplete()) {
                 readySignalled = true;
-                net.GetReadyEvent()->SetEvent(readyEvent, true);
+                Framework::Networking::RPC::ClientSpawnReady spawnReady;
+                net.SendRPC(spawnReady, server);
             }
         }
 
@@ -513,11 +524,11 @@ namespace ServerPacketThreadTest {
             return MafiaNet::ToPeerGuid(net.GetPeer()->GetMyGUID());
         }
 
-        // Its own avatar as the server constructed it here, null until it has.
-        Avatar *OwnAvatar() {
-            Avatar *own = nullptr;
-            Framework::Networking::Replication::ClientEntities(*net.GetReplicationManager()).ForEach<Avatar>([&](Avatar *avatar) {
-                if (avatar->ownerGUID == Guid()) {
+        // Its own avatar as the server spawned it here, once the server has handed it control; empty until then.
+        flecs::entity OwnAvatar() {
+            flecs::entity own;
+            Framework::Networking::Replication::ClientEntities(*net.GetReplicationManager()).ForEach<Avatar>([&](flecs::entity avatar) {
+                if (avatar.has<MafiaNet::ecs::Controlled>()) {
                     own = avatar;
                 }
             });
@@ -598,13 +609,11 @@ namespace ServerPacketThreadTest {
         int ticks             = 0;
     };
 
-    // Every client writes its own avatar on each update, a counter (the state channel) and a pose (a transform batch),
+    // Every client writes its own avatar on each update, a counter and a pose (both owner-written components),
     // while the server spins 200 props every tick and sends them down to all of them.
     inline InboundState RunInboundState(const char *name, int clientCount, int32_t replicationThreads) {
-        using namespace std::chrono_literals;
         InboundState result;
         Server server;
-        server.batchTransforms = true;
         result.up              = server.Start(name, "", replicationThreads);
         if (!result.up) {
             return result;
@@ -619,14 +628,14 @@ namespace ServerPacketThreadTest {
         for (int i = 0; i < clientCount; ++i) {
             clients.push_back(std::make_unique<Client>());
             Client &client = *clients.back();
-            client.net.GetReplicationManager()->SetTransformBatchingEnabled(true);
             if (!client.Connect(server.port)) {
                 return result;
             }
-            const auto deadline = Clock::now() + 10s;
+            const auto deadline = Clock::now() + std::chrono::seconds(10);
             while (!(client.ready && server.Replication()->GetViewerId(client.Guid()) != 0)) {
                 if (Clock::now() >= deadline) {
-                    fprintf(stderr, "server_packet_thread: client %d of %d did not get in\n", i + 1, clientCount);
+                    fprintf(stderr, "server_packet_thread: client %d of %d did not get in: connected=%d disconnected=%d joined=%d downloaded=%d ready=%d avatar=%llu\n", i + 1, clientCount, client.connected, client.disconnected, client.joined,
+                        client.net.IsInitialReplicationDownloadComplete(), client.ready, static_cast<unsigned long long>(server.Replication()->GetViewerId(client.Guid())));
                     return result;
                 }
                 server.Update();
@@ -640,9 +649,11 @@ namespace ServerPacketThreadTest {
 
         const auto drive = [&] {
             for (auto &client : clients) {
-                if (Avatar *own = client->OwnAvatar()) {
-                    ++own->counter;
-                    own->position.x += 0.5f;
+                if (const flecs::entity own = client->OwnAvatar()) {
+                    ++own.ensure<Counter>().value;
+                    own.modified<Counter>();
+                    own.ensure<Framework::Networking::Replication::Transform>().position.x += 0.5f;
+                    own.modified<Framework::Networking::Replication::Transform>();
                 }
             }
         };
@@ -654,13 +665,13 @@ namespace ServerPacketThreadTest {
             std::vector<Seen> seen;
             for (const uint64_t id : avatars) {
                 const auto avatar = server.Replication()->GetWorld().Read<Avatar>(id);
-                seen.push_back(avatar ? Seen {avatar->counter, avatar->position.x} : Seen {});
+                seen.push_back(avatar ? Seen {avatar.Get<Counter>()->value, avatar.Get<Framework::Networking::Replication::Transform>()->position.x} : Seen {});
             }
             return seen;
         };
         const auto propsOn = [](Client &client) {
             size_t count = 0;
-            Framework::Networking::Replication::ClientEntities(*client.net.GetReplicationManager()).ForEach<Prop>([&](Prop *) {
+            Framework::Networking::Replication::ClientEntities(*client.net.GetReplicationManager()).ForEach<Prop>([&](flecs::entity) {
                 ++count;
             });
             return count;
@@ -692,7 +703,7 @@ namespace ServerPacketThreadTest {
                 }
                 return true;
             },
-            15s);
+            std::chrono::seconds(15));
         if (!result.settled) {
             return result;
         }
@@ -702,7 +713,7 @@ namespace ServerPacketThreadTest {
             [] {
                 return false;
             },
-            1000ms);
+            std::chrono::milliseconds(1000));
         const std::vector<Seen> after = read();
         result.leastAdvance           = ~0u;
         result.leastMoved             = 1e9f;
@@ -718,11 +729,8 @@ namespace ServerPacketThreadTest {
 } // namespace ServerPacketThreadTest
 
 MODULE(server_packet_thread, {
-    using namespace ServerPacketThreadTest;
-    using namespace std::chrono_literals;
-
     IT("counts a request against its address before reading it, malformed or not", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         server.attemptBurst = 1.0;
         const bool up       = server.Start("fw_packet_thread_attempt_limit");
         EQUALS(up, true);
@@ -730,8 +738,12 @@ MODULE(server_packet_thread, {
             break;
         }
         const auto refused = [&] {
-            Client client;
-            if (!client.ConnectRaw(server.port, "not an identity")) {
+            ServerPacketThreadTest::Client client;
+            // The right build token, so the request gets past the build gate to the address check.
+            MafiaNet::BitStream payload;
+            payload.Write(std::string(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken));
+            payload.Write("not an identity", 15);
+            if (!client.ConnectRaw(server.port, std::string(reinterpret_cast<const char *>(payload.GetData()), payload.GetNumberOfBytesUsed()))) {
                 return std::string("(could not connect)");
             }
             Pump(server, {&client}, [&] {
@@ -745,14 +757,14 @@ MODULE(server_packet_thread, {
 
     // The reported exploit: a client that writes someone else's ids into its connection request.
     IT("refuses a request that does not prove its account, before any script hears of it", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_account_proof", "Events.on(\"playerConnecting\", () => require(\"fs\").writeFileSync(\"$ROOT/connecting\", \"1\"));");
         EQUALS(up, true);
         if (!up) {
             break;
         }
         const auto refused = [&](Framework::Networking::RPC::ClientIdentity identity) {
-            Client client;
+            ServerPacketThreadTest::Client client;
             if (!client.ConnectAs(server.port, std::move(identity))) {
                 return std::string("(could not connect)");
             }
@@ -763,15 +775,17 @@ MODULE(server_packet_thread, {
         };
 
         Framework::Networking::RPC::ClientIdentity unsigned_;
-        unsigned_.name      = "spoofer";
-        unsigned_.discordId = "123456789012345678";
+        unsigned_.buildToken = Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken;
+        unsigned_.name       = "spoofer";
+        unsigned_.discordId  = "123456789012345678";
         STREQUALS(refused(unsigned_).c_str(), "Your client could not prove its account. Update it and try again.");
 
         Framework::Utils::Crypto::SigningSeed seed {};
         seed.fill(0x42);
         const auto attacker = Framework::Networking::AccountKey::FromSeed(seed);
         Framework::Networking::RPC::ClientIdentity tampered;
-        tampered.name  = "spoofer";
+        tampered.buildToken = Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken;
+        tampered.name       = "spoofer";
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         EQUALS(attacker->Sign(tampered, static_cast<uint64_t>(now)), true);
         tampered.discordId = "123456789012345678";
@@ -782,20 +796,20 @@ MODULE(server_packet_thread, {
     });
 
     IT("runs a handler off the tick thread", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_off_tick");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
-        client.Send<Note>(7);
-        client.Send<Note>(8);
+        client.Send<ServerPacketThreadTest::Note>(7);
+        client.Send<ServerPacketThreadTest::Note>(8);
         EQUALS(Pump(server, {&client}, [&] {
             const std::lock_guard guard(server.mutex);
             return server.notes.size() == 2;
@@ -819,7 +833,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("leaves an entity a handler creates out of the resource whose script is running", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_owner");
         EQUALS(up, true);
         if (!up) {
@@ -829,28 +843,28 @@ MODULE(server_packet_thread, {
         // one at that moment is not that script.
         auto *resources    = server.GetScriptingModule()->GetResourceManager();
         server.claimForDemo = true;
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
-        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<Avatar>()), static_cast<size_t>(1));
+        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<ServerPacketThreadTest::Avatar>()), static_cast<size_t>(1));
         // Stopping it takes what it owns with it.
         (void)resources->StopAll();
-        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<Avatar>()), static_cast<size_t>(1));
+        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<ServerPacketThreadTest::Avatar>()), static_cast<size_t>(1));
         EQUALS(server.Replication()->GetViewerId(client.Guid()) != 0, true);
         server.Stop();
     });
 
     IT("leaves an entity the tick creates out of the resource whose script was stopped for that tick", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_tick_owner");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        PumpFor(server, {}, 50ms);
+        PumpFor(server, {}, std::chrono::milliseconds(50));
         // A script stopped at a safe point for a tick is still, as far as the scripting side says, the one
         // running: said here for it, for the length of a tick in which the mod creates entities.
         auto *resources = server.GetScriptingModule()->GetResourceManager();
@@ -862,21 +876,21 @@ MODULE(server_packet_thread, {
         });
         resources->SetCurrentResourceContext("");
         EQUALS(spawned, true);
-        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<Prop>()), static_cast<size_t>(3));
+        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<ServerPacketThreadTest::Prop>()), static_cast<size_t>(3));
         // Stopping the resource takes what it owns with it, and these are not its.
         (void)resources->StopAll();
-        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<Prop>()), static_cast<size_t>(3));
+        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<ServerPacketThreadTest::Prop>()), static_cast<size_t>(3));
         server.Stop();
     });
 
     IT("keeps ticking while a handler takes its time", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_slow");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
@@ -886,7 +900,7 @@ MODULE(server_packet_thread, {
         // its own, so both are stretched well clear of that.
         constexpr uint32_t kHandlerMs = 900;
         constexpr double kLongestGap  = 300.0;
-        client.Send<Slow>(kHandlerMs);
+        client.Send<ServerPacketThreadTest::Slow>(kHandlerMs);
         EQUALS(Pump(server, {&client}, [&] {
             return server.slowStarted.load() == 1;
         }),
@@ -907,13 +921,13 @@ MODULE(server_packet_thread, {
     });
 
     IT("runs one connection's handlers in the order they were sent", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_order");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
@@ -921,7 +935,7 @@ MODULE(server_packet_thread, {
         }
         constexpr uint32_t kCount = 1000;
         for (uint32_t i = 0; i < kCount; ++i) {
-            client.Send<Note>(i);
+            client.Send<ServerPacketThreadTest::Note>(i);
             // In bursts, with ticks in between: the handlers run while the pass does.
             if (i % 100 == 99) {
                 server.Update();
@@ -948,7 +962,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("applies inbound state while the pass serializes", {
-        const InboundState run = RunInboundState("fw_packet_thread_state", 1, 0);
+        const ServerPacketThreadTest::InboundState run = ServerPacketThreadTest::RunInboundState("fw_packet_thread_state", 1, 0);
         EQUALS(run.up, true);
         EQUALS(run.joined, true);
         EQUALS(run.settled, true);
@@ -958,20 +972,19 @@ MODULE(server_packet_thread, {
         EQUALS(run.props, static_cast<size_t>(200));
     });
 
-    IT("applies inbound state while replication workers serve the pass", {
-        // Eight connections, which is where the pass starts to share them out, and two workers beside the tick.
-        const InboundState run = RunInboundState("fw_packet_thread_workers", 8, 2);
+    IT("applies inbound state from eight clients, with two replication threads", {
+        const ServerPacketThreadTest::InboundState run = ServerPacketThreadTest::RunInboundState("fw_packet_thread_workers", 8, 2);
         EQUALS(run.up, true);
         EQUALS(run.joined, true);
         EQUALS(run.settled, true);
-        fprintf(stderr, "server_packet_thread: client-owned counters advanced by at least %u and poses by %.1f over %d ticks, 8 clients, 2 workers, 200 props replicating\n", run.leastAdvance, run.leastMoved, run.ticks);
+        fprintf(stderr, "server_packet_thread: client-owned counters advanced by at least %u and poses by %.1f over %d ticks, 8 clients, 2 replication threads, 200 props replicating\n", run.leastAdvance, run.leastMoved, run.ticks);
         GREATER(run.leastAdvance, 5u);
         GREATER(run.leastMoved, 2.0f);
         EQUALS(run.props, static_cast<size_t>(200));
     });
 
     IT("lets a handler raise an event with a handle held", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_held", R"(
             const fs = require('node:fs');
             Events.on('heldEvent', (text) => { fs.writeFileSync('$ROOT/held', text); });
@@ -980,13 +993,13 @@ MODULE(server_packet_thread, {
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
-        client.Send<Hold>();
+        client.Send<ServerPacketThreadTest::Hold>();
         // Its content, not its existence: the file is there, empty, a moment before the script has written it.
         EQUALS(Pump(server, {&client}, [&] {
             std::string text;
@@ -999,7 +1012,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("lets a handler pass the entity it holds to an event, wrapped for script", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_wrapped", R"(
             const fs = require('node:fs');
             Events.on('heldEvent', (text, player) => { fs.writeFileSync('$ROOT/wrapped', `${player.id}:${player.position.x}`); });
@@ -1008,14 +1021,14 @@ MODULE(server_packet_thread, {
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
         const std::string expected = std::to_string(server.Replication()->GetViewerId(client.Guid())) + ":7";
-        client.Send<Hold>(1);
+        client.Send<ServerPacketThreadTest::Hold>(1);
         std::string seen;
         EQUALS(Pump(server, {&client}, [&] {
             seen.clear();
@@ -1029,7 +1042,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("wraps an id that names no entity without throwing, and answers for it with nothing", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_ghost", R"(
             const fs = require('node:fs');
             // Refused for the id, not for a class that is not there.
@@ -1082,20 +1095,20 @@ MODULE(server_packet_thread, {
     });
 
     IT("lets a handler wait for the script thread once it has let go of its handle", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_run");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
         const uint64_t avatarId = server.Replication()->GetViewerId(client.Guid());
-        client.Send<Hold>(2);
+        client.Send<ServerPacketThreadTest::Hold>(2);
         EQUALS(Pump(server, {&client}, [&] {
             return server.holds.load() == 1;
         }),
@@ -1104,15 +1117,15 @@ MODULE(server_packet_thread, {
         EQUALS(server.ranOnScripts.load(), 1);
         uint32_t counter = 0;
         {
-            const auto avatar = server.Replication()->GetWorld().Read<Avatar>(avatarId);
-            counter           = avatar ? avatar->counter : 0;
+            const auto avatar = server.Replication()->GetWorld().Read<ServerPacketThreadTest::Avatar>(avatarId);
+            counter           = avatar ? avatar.Get<ServerPacketThreadTest::Counter>()->value : 0;
         }
         EQUALS(counter, 4242u);
         server.Stop();
     });
 
     IT("runs a resource's state-bag listener on the script thread, whoever wrote the bag", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         // A resource that listens to one entity's bag, and computes for most of its time.
         const bool up = server.Start("fw_packet_thread_listener", R"(
             const fs = require('node:fs');
@@ -1130,7 +1143,7 @@ MODULE(server_packet_thread, {
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
@@ -1153,20 +1166,20 @@ MODULE(server_packet_thread, {
             true);
 
         // Written by a packet handler, under its handle.
-        client.Send<Mood>(1);
+        client.Send<ServerPacketThreadTest::Mood>(1);
         EQUALS(Pump(server, {&client}, [&] {
             return marker("mood") == "1";
         }),
             true);
         // And by the tick thread, which is this one.
-        const auto before = Clock::now();
+        const auto before = ServerPacketThreadTest::Clock::now();
         {
-            const auto avatar = server.Replication()->GetWorld().Write<Avatar>(avatarId);
+            const auto avatar = server.Replication()->GetWorld().Write<ServerPacketThreadTest::Avatar>(avatarId);
             if (avatar) {
-                avatar->state.Set("mood", Server::Number(2));
+                Framework::Networking::Replication::StateBag::Set(avatar.Entity(), "mood", ServerPacketThreadTest::Server::Number(2));
             }
         }
-        const double tickWriteMs = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
+        const double tickWriteMs = std::chrono::duration<double, std::milli>(ServerPacketThreadTest::Clock::now() - before).count();
         EQUALS(Pump(server, {&client}, [&] {
             return marker("mood") == "2";
         }),
@@ -1196,7 +1209,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("cuts a client's burst of script events at the limit, and leaves a client under it alone", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         // Twenty at once and one more a second: a burst is cut where the test can count it. The flood limit is far.
         server.eventLimits[0] = 1.0;
         server.eventLimits[1] = 20.0;
@@ -1207,8 +1220,8 @@ MODULE(server_packet_thread, {
         if (!up) {
             break;
         }
-        Client noisy;
-        Client quiet;
+        ServerPacketThreadTest::Client noisy;
+        ServerPacketThreadTest::Client quiet;
         const bool in = Join(server, noisy) && Join(server, quiet, {&noisy});
         EQUALS(in, true);
         if (!in) {
@@ -1221,13 +1234,13 @@ MODULE(server_packet_thread, {
             quiet.Emit("poke");
         }
         // A marker behind each client's events: once both are answered, every event before them was looked at.
-        noisy.Send<Ping>(1);
-        quiet.Send<Ping>(2);
+        noisy.Send<ServerPacketThreadTest::Ping>(1);
+        quiet.Send<ServerPacketThreadTest::Ping>(2);
         EQUALS(Pump(server, {&noisy, &quiet}, [&] {
             return !noisy.pongs.empty() && !quiet.pongs.empty();
         }),
             true);
-        PumpFor(server, {&noisy, &quiet}, 100ms);
+        PumpFor(server, {&noisy, &quiet}, std::chrono::milliseconds(100));
         const int handled   = server.clientEvents.load();
         const uint64_t cut  = server.ClientEventsDropped();
         fprintf(stderr, "server_packet_thread: of 60 script events from one client and 10 from another, %d reached scripts and %llu were dropped\n", handled, static_cast<unsigned long long>(cut));
@@ -1241,7 +1254,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("carries a script event past 64 KiB whole, and cuts a client over its byte budget", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         // Two of the large events at once and none more for a while; the event count is no limit here.
         server.eventByteLimits[0] = 1.0;
         server.eventByteLimits[1] = 450000.0;
@@ -1254,7 +1267,7 @@ MODULE(server_packet_thread, {
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
@@ -1265,12 +1278,12 @@ MODULE(server_packet_thread, {
         for (int i = 0; i < 3; ++i) {
             client.Emit("save", large);
         }
-        client.Send<Ping>(1);
+        client.Send<ServerPacketThreadTest::Ping>(1);
         EQUALS(Pump(server, {&client}, [&] {
             return !client.pongs.empty();
         }),
             true);
-        PumpFor(server, {&client}, 100ms);
+        PumpFor(server, {&client}, std::chrono::milliseconds(100));
         EQUALS(server.clientEvents.load(), 2);
         EQUALS(server.clientEventBytes.load(), large.size());
         EQUALS(server.ClientEventsDropped(), uint64_t {1});
@@ -1279,7 +1292,7 @@ MODULE(server_packet_thread, {
     });
 
     IT("drops a client that keeps flooding script events past the limit", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         server.eventLimits[0] = 1.0;
         server.eventLimits[1] = 20.0;
         server.eventLimits[2] = 1.0;
@@ -1289,8 +1302,8 @@ MODULE(server_packet_thread, {
         if (!up) {
             break;
         }
-        Client flooder;
-        Client bystander;
+        ServerPacketThreadTest::Client flooder;
+        ServerPacketThreadTest::Client bystander;
         const bool in = Join(server, flooder) && Join(server, bystander, {&flooder});
         EQUALS(in, true);
         if (!in) {
@@ -1308,7 +1321,7 @@ MODULE(server_packet_thread, {
         LESSEREQ(server.clientEvents.load(), 24);
         // Nobody else pays for it.
         bystander.Emit("poke");
-        bystander.Send<Ping>(3);
+        bystander.Send<ServerPacketThreadTest::Ping>(3);
         EQUALS(Pump(server, {&bystander}, [&] {
             return !bystander.pongs.empty();
         }),
@@ -1318,35 +1331,35 @@ MODULE(server_packet_thread, {
     });
 
     IT("asks the server to stop, rather than joining itself, when a handler shuts it down", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_self_stop");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
-        client.Send<Hold>(3);
-        client.Send<Ping>(9);
+        client.Send<ServerPacketThreadTest::Hold>(3);
+        client.Send<ServerPacketThreadTest::Ping>(9);
         // The handler returned, and the one behind it ran: nothing was torn down under them.
         EQUALS(Pump(server, {&client}, [&] {
             return server.holds.load() == 1 && !client.pongs.empty();
         }),
             true);
         // Run() has been told to stop, so it returns at once to whoever shuts the server down properly.
-        const auto before = Clock::now();
+        const auto before = ServerPacketThreadTest::Clock::now();
         server.Run();
-        const double runMs = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
+        const double runMs = std::chrono::duration<double, std::milli>(ServerPacketThreadTest::Clock::now() - before).count();
         LESSER(runMs, 1000.0);
         server.Stop();
     });
 
     IT("survives clients connecting and dropping in a storm", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_storm");
         EQUALS(up, true);
         if (!up) {
@@ -1357,7 +1370,7 @@ MODULE(server_packet_thread, {
         constexpr int kClients = 5;
         constexpr int kRounds  = 10;
         struct Storming {
-            Client client;
+            ServerPacketThreadTest::Client client;
             int round    = 0;
             bool waiting = false;
         };
@@ -1369,11 +1382,11 @@ MODULE(server_packet_thread, {
         // a moment, and this thread's ticks are what is measured.
         std::atomic<int> cycles {0};
         std::atomic<bool> connectFailed {false};
-        const auto started  = Clock::now();
-        const auto deadline = started + 60s;
+        const auto started  = ServerPacketThreadTest::Clock::now();
+        const auto deadline = started + std::chrono::seconds(60);
         // Spelled with `=`: MSVC reads `std::thread players([&] {` here as the start of a function declaration.
         auto players           = std::thread([&] {
-            while (cycles.load() != kClients * kRounds && Clock::now() < deadline && !connectFailed.load()) {
+            while (cycles.load() != kClients * kRounds && ServerPacketThreadTest::Clock::now() < deadline && !connectFailed.load()) {
                 for (int i = 0; i < kClients; ++i) {
                     Storming &each = *storm[i];
                     if (each.round >= kRounds) {
@@ -1397,29 +1410,29 @@ MODULE(server_packet_thread, {
                         ++cycles;
                     }
                 }
-                std::this_thread::sleep_for(1ms);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         });
         server.longestGapMs = 0.0;
         const int ticksAtStart = server.ticks;
-        while (cycles.load() != kClients * kRounds && Clock::now() < deadline && !connectFailed.load()) {
+        while (cycles.load() != kClients * kRounds && ServerPacketThreadTest::Clock::now() < deadline && !connectFailed.load()) {
             server.Update();
         }
         players.join();
         const double stormGapMs = server.longestGapMs;
         const int stormTicks    = server.ticks - ticksAtStart;
-        const double stormMs = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
+        const double stormMs = std::chrono::duration<double, std::milli>(ServerPacketThreadTest::Clock::now() - started).count();
         EQUALS(connectFailed.load(), false);
         EQUALS(cycles.load(), kClients * kRounds);
 
         // Afterwards the server still answers, to a client that goes all the way in.
-        Client last;
+        ServerPacketThreadTest::Client last;
         const bool in = Join(server, last);
         EQUALS(in, true);
         if (!in) {
             break;
         }
-        last.Send<Ping>(41);
+        last.Send<ServerPacketThreadTest::Ping>(41);
         EQUALS(Pump(server, {&last}, [&] {
             return !last.pongs.empty();
         }),
@@ -1429,39 +1442,41 @@ MODULE(server_packet_thread, {
 
         // And nothing of anyone is left: no viewer, no avatar, no connection being replicated to.
         const bool cleared = Pump(server, {}, [&] {
-            return server.Replication()->GetViewerIds().empty() && server.Replication()->GetConnectionCount() == 0 && server.Net()->GetPlayerCount() == 0;
+            return server.Replication()->GetViewerIds().empty() && server.Replication()->GetWorld().WithFlecs([](flecs::world &flecs) {
+                return flecs.count<MafiaNet::ecs::ConnectedClient>();
+            }) == 0 && server.Net()->GetPlayerCount() == 0;
         });
         EQUALS(cleared, true);
         EQUALS(server.Replication()->GetViewerIds().size(), static_cast<size_t>(0));
-        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<Avatar>()), static_cast<size_t>(0));
+        EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<ServerPacketThreadTest::Avatar>()), static_cast<size_t>(0));
         fprintf(stderr, "server_packet_thread: %d connect/disconnect cycles took %.0f ms over %d ticks, longest gap between ticks %.1f ms; %d joined, %d left after being ready\n", cycles.load(), stormMs, stormTicks, stormGapMs,
             server.connects.load(), server.disconnects.load());
         server.Stop();
     });
 
     IT("gives a handler empty handles for a sender that has gone", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_gone");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client blocker;
-        Client leaver;
+        ServerPacketThreadTest::Client blocker;
+        ServerPacketThreadTest::Client leaver;
         const bool in = Join(server, blocker) && Join(server, leaver, {&blocker});
         EQUALS(in, true);
         if (!in) {
             break;
         }
         // The packet thread is kept inside a handler, so what arrives next waits in the queue.
-        blocker.Send<Block>();
+        blocker.Send<ServerPacketThreadTest::Block>();
         EQUALS(Pump(server, {&blocker, &leaver}, [&] {
             return server.blocked.load();
         }),
             true);
         // Acknowledged by the server's network thread, which has by then put it in the queue the packet thread is
         // not reading: that very message, not just any packet.
-        leaver.Send<Who>(0, MafiaNet::Reliability::ReliableOrderedWithAckReceipt);
+        leaver.Send<ServerPacketThreadTest::Who>(0, MafiaNet::Reliability::ReliableOrderedWithAckReceipt);
         const bool queued = Pump(server, {&blocker, &leaver}, [&] {
             return leaver.acknowledged == 1;
         });
@@ -1485,13 +1500,13 @@ MODULE(server_packet_thread, {
     });
 
     IT("drops hostile packets and keeps draining", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_hostile");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
@@ -1504,7 +1519,7 @@ MODULE(server_packet_thread, {
         // A registered one whose payload stops after one byte of four.
         MafiaNet::BitStream truncated;
         truncated.Write(static_cast<uint8_t>(0xAB));
-        client.net.SendRawRPC(Note::kIdentifier, truncated, client.server);
+        client.net.SendRawRPC(ServerPacketThreadTest::Note::kIdentifier, truncated, client.server);
         // An id only MafiaNet may raise, hidden behind a timestamp: handled, it would close this connection.
         MafiaNet::BitStream forged;
         forged.Write(static_cast<MafiaNet::MessageID>(ID_TIMESTAMP));
@@ -1512,8 +1527,8 @@ MODULE(server_packet_thread, {
         forged.Write(static_cast<MafiaNet::MessageID>(ID_DISCONNECTION_NOTIFICATION));
         client.net.GetPeer()->Send(&forged, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, 0, MafiaNet::UNASSIGNED_SYSTEM_ADDRESS, true);
         // Then one that is in order, and a question only a connection still open gets an answer to.
-        client.Send<Note>(77);
-        client.Send<Ping>(5);
+        client.Send<ServerPacketThreadTest::Note>(77);
+        client.Send<ServerPacketThreadTest::Ping>(5);
         EQUALS(Pump(server, {&client}, [&] {
             return !client.pongs.empty();
         }),
@@ -1532,30 +1547,30 @@ MODULE(server_packet_thread, {
     });
 
     IT("shuts down while a handler is running", {
-        Server server;
+        ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_shutdown");
         EQUALS(up, true);
         if (!up) {
             break;
         }
-        Client client;
+        ServerPacketThreadTest::Client client;
         const bool in = Join(server, client);
         EQUALS(in, true);
         if (!in) {
             break;
         }
-        client.Send<Slow>(600);
+        client.Send<ServerPacketThreadTest::Slow>(600);
         // More behind it, which no handler may start on once the server is going down.
         for (uint32_t i = 0; i < 50; ++i) {
-            client.Send<Note>(i);
+            client.Send<ServerPacketThreadTest::Note>(i);
         }
         EQUALS(Pump(server, {&client}, [&] {
             return server.slowStarted.load() == 1;
         }),
             true);
-        const auto before = Clock::now();
+        const auto before = ServerPacketThreadTest::Clock::now();
         server.Stop();
-        const double shutdownMs = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
+        const double shutdownMs = std::chrono::duration<double, std::milli>(ServerPacketThreadTest::Clock::now() - before).count();
         fprintf(stderr, "server_packet_thread: shutdown with a handler asleep took %.0f ms\n", shutdownMs);
         LESSER(shutdownMs, 5000.0);
         // What the handler does is whole or not there: it began, so it finished, and nothing ran after it.

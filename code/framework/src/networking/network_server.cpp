@@ -9,10 +9,8 @@
 #include "network_server.h"
 
 #include "channels.h"
-#include "replication/network_entity.h"
 #include "replication/replication_manager.h"
 #include "replication/world.h"
-#include "rpc/decline_simulation.h"
 
 #include <logging/logger.h>
 #include <mafianet/bit_stream.h>
@@ -46,7 +44,6 @@ namespace Framework::Networking {
 
     void NetworkServer::OnPacketThreadStarting() {
         _registrationsClosed.store(true, std::memory_order_release);
-        _replicationManager->GetWorld().CloseRegistration();
     }
 
     void NetworkServer::RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, Sender, Replication::World &)> handler) {
@@ -113,16 +110,8 @@ namespace Framework::Networking {
         if (!_peer) {
             return;
         }
-        // Rebuild the spatial index before ReplicaManager3 computes per-connection relevance, then
-        // send this tick's state-bag changes — the flush asks each connection what it has
-        // constructed, so it reads the relevance this rebuild just settled.
-        _replicationManager->RebuildInterest();
-        // After the rebuild and before the flush: the election reads the positions this tick
-        // settled, and a handover it decides is an ownership change the flush then sees, so an
-        // owner-scoped bag key travels to the peer that has just been given the entity rather
-        // than to the one that had it a moment ago.
-        _replicationManager->Delegation().Update();
-        _replicationManager->FlushStateBags();
+        // One pass of the replicated world: receive, the game's systems, send. Interest, delegation
+        // and state bags are MafiaNet's systems inside it.
         _replicationManager->Update();
         // What the pass put off while it held an entity: a destruction or a state change made from
         // inside one of its callbacks.
@@ -140,9 +129,9 @@ namespace Framework::Networking {
         if (admission.pendingConnections == 0 || maxPlayers + admission.pendingConnections > 65535) {
             return Error("Invalid pendingConnections: " + std::to_string(admission.pendingConnections) + " beside " + std::to_string(maxPlayers) + " connection slots");
         }
-        // Every connection request waits for the admission gate. Waiting ones are MafiaNet pending
-        // sessions: a pool beside the players' slots, so the peer is started with room for both.
-        _peer->SetSessionConfigInteractive(true);
+        // Every connection request waits for the admission gate (MafiaNet 1.0 always holds a session
+        // request for AcceptSession/RejectSession). Waiting ones are MafiaNet pending sessions: a pool
+        // beside the players' slots, so the peer is started with room for both.
         _peer->SetMaximumPendingSessions(admission.pendingConnections, admission.pendingConnectionsPerAddress);
         _peer->SetSessionTimeout(admission.sessionTimeoutMs);
 
@@ -159,19 +148,10 @@ namespace Framework::Networking {
 
         _peer->SetMaximumIncomingConnections((uint16_t)maxPlayers);
 
-        RegisterBuildToken();
-
-        // Run replication as the authoritative server.
-        _replicationManager->Init(this, true);
-        if (!std::exchange(_replicationRPCsRegistered, true)) {
-            RegisterRPC<RPC::DeclineSimulation>([this](const RPC::DeclineSimulation &payload, Sender sender, Replication::World &) {
-                _replicationManager->Delegation().SetDeclined(payload.networkId, sender.Guid(), payload.declined);
-            });
-        }
-
-        // Gate replication behind the handshake: don't auto-create the connection on connect (see
-        // PushReplicationConnection). autoDestroy stays on so dropped peers are torn down.
-        _replicationManager->SetAutoManageConnections(false, true);
+        // Run replication as the authoritative server over the started peer. Replication shares the
+        // peer with the packet loop (sharedPeer): it takes ID_ECS_REPLICATION before DrainPackets
+        // sees it, and authorizes a connection once its protocol hash matches.
+        _replicationManager->Init(_peer, true);
 
         _initialized = true;
         return {};
@@ -198,8 +178,16 @@ namespace Framework::Networking {
         case ID_SESSION_CONFIG_REQUEST: {
             const unsigned int offset                         = static_cast<unsigned int>(_packetDataOffset) + 1;
             const std::string_view payload                    = packet->length > offset ? std::string_view(reinterpret_cast<const char *>(packet->data) + offset, packet->length - offset) : std::string_view();
-            const std::optional<RPC::ClientIdentity> identity = RPC::ClientIdentity::Decode(payload);
             Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Connection request from {}", MafiaNet::to_string(packet->guid));
+            // Build gate, before anything reads the rest: a client of another build is refused with
+            // the reason its UI shows as a version mismatch. The request came over the encrypted
+            // handshake, so the token was not readable on the way.
+            if (!BuildTokenMatches(payload)) {
+                Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Build mismatch from {}, refusing the connection request", MafiaNet::to_string(packet->guid));
+                RejectSession(packet->guid, kWrongVersionRefusal);
+                return true;
+            }
+            const std::optional<RPC::ClientIdentity> identity = RPC::ClientIdentity::Decode(payload);
             if (_onSessionRequestCallback) {
                 _onSessionRequestCallback(packet->guid, identity);
             }
@@ -245,43 +233,14 @@ namespace Framework::Networking {
             return true;
         };
 
-        // Build gate: the client challenges us with its build token. Match -> asset phase; mismatch
-        // -> drop (the version-incompatibility path).
-        case ID_TWO_WAY_AUTHENTICATION_INCOMING_CHALLENGE_SUCCESS: {
-            Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Build verified for {}", MafiaNet::to_string(packet->guid));
-            {
-                const std::lock_guard guard(_clientsMutex);
-                _authenticatedClients.insert(packet->guid.g);
-            }
-            if (_onClientAuthenticatedCallback) {
-                _onClientAuthenticatedCallback(packet->guid);
-            }
-            return true;
-        };
-        case ID_TWO_WAY_AUTHENTICATION_INCOMING_CHALLENGE_FAILURE: {
-            Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Build mismatch from {}, dropping peer", MafiaNet::to_string(packet->guid));
-            _peer->CloseConnection(packet->guid, true);
-            return true;
-        };
-
-        case ID_READY_EVENT_SET: {
-            MafiaNet::BitStream bs(_packet->data + _packetDataOffset, _packet->length - _packetDataOffset, false);
-            bs.IgnoreBytes(sizeof(MafiaNet::MessageID));
-            int eventId = 0;
-            if (bs.Read(eventId) && _onConnectionReadyCallback) {
-                _onConnectionReadyCallback(eventId, packet->guid);
-            }
-            return true;
-        };
-
-        case ID_READY_EVENT_UNSET:
-        case ID_READY_EVENT_ALL_SET:
-        case ID_READY_EVENT_QUERY:
-        case ID_READY_EVENT_FORCE_ALL_SET: return true;
-
         default: break;
         }
         return false;
+    }
+
+    bool NetworkServer::BuildTokenMatches(std::string_view sessionPayload) const {
+        const std::optional<std::string> token = RPC::ClientIdentity::DecodeBuildToken(sessionPayload);
+        return token.has_value() && !_buildToken.empty() && *token == _buildToken;
     }
 
     void NetworkServer::Shutdown() {
@@ -289,9 +248,10 @@ namespace Framework::Networking {
             return;
         }
 
+        // MafiaNet lets go of the peer when the replication role is removed.
+        _replicationManager->ReleasePeer();
         _peer->Shutdown(kShutdownBlockDurationMs);
-        MafiaNet::RakPeerInterface::DestroyInstance(_peer);
-        _peer = nullptr;
+        DestroyPeer();
         Lifecycle::Shutdown();
     }
 
@@ -303,25 +263,10 @@ namespace Framework::Networking {
         if (address == MafiaNet::UNASSIGNED_SYSTEM_ADDRESS) {
             return "";
         }
-        char buffer[64] = {0};
-        address.ToString(false, buffer, sizeof(buffer));
-        return buffer;
+        return MafiaNet::to_string(address, false);
     }
-    void NetworkServer::SignalExcept(RPC::Identifier identifier, MafiaNet::BitStream &bs, MafiaNet::RakNetGUID excludeGUID, MafiaNet::Priority priority, MafiaNet::Reliability reliability, Channel channel) {
-        // When broadcasting, the system identifier is the peer to exclude, so a single Signal reaches
-        // everyone but the sender.
-        _rpc.Signal(ResolveIdentifier(identifier), &bs, priority, reliability, ToOrderingChannel(channel), excludeGUID, true, false);
-    }
-
-    void NetworkServer::PushReplicationConnection(MafiaNet::RakNetGUID guid) {
-        if (!_replicationManager) {
-            return;
-        }
-        _replicationManager->StartReplication(_peer->GetSystemAddressFromGuid(guid), guid);
-    }
-
-    void NetworkServer::AcceptSession(MafiaNet::RakNetGUID guid) {
-        _peer->AcceptSession(guid, _sessionConfig.data(), static_cast<unsigned int>(_sessionConfig.size()));
+    MafiaNet::SessionAcceptResult NetworkServer::AcceptSession(MafiaNet::RakNetGUID guid, MafiaNet::ConnectionSlot slot) {
+        return _peer->AcceptSession(guid, _sessionConfig.data(), static_cast<unsigned int>(_sessionConfig.size()), slot);
     }
 
     void NetworkServer::RejectSession(MafiaNet::RakNetGUID guid, const std::string &reason) {
@@ -340,6 +285,20 @@ namespace Framework::Networking {
         return _peer->NumberOfConnections();
     }
 
+    std::optional<MafiaNet::PlayerId> NetworkServer::AcceptPlayer(MafiaNet::RakNetGUID guid) {
+        return _peer->AcceptPlayer(MafiaNet::ToPeerGuid(guid));
+    }
+
+    bool NetworkServer::IsPlayer(MafiaNet::RakNetGUID guid) const {
+        return _peer->GetPlayerId(MafiaNet::ToPeerGuid(guid)).has_value();
+    }
+
+    uint32_t NetworkServer::GetJoinedPlayerCount() const {
+        std::vector<std::pair<MafiaNet::PlayerId, MafiaNet::PeerGuid>> players;
+        _peer->GetPlayerList(players);
+        return static_cast<uint32_t>(players.size());
+    }
+
     void NetworkServer::KickPlayer(MafiaNet::RakNetGUID guid, DisconnectionReason reason, const std::string &customReason) {
         DisconnectPayload payload;
         payload.reason       = static_cast<uint32_t>(reason);
@@ -354,26 +313,6 @@ namespace Framework::Networking {
 
     void NetworkServer::ClearClientState(MafiaNet::RakNetGUID guid) {
         const std::lock_guard guard(_clientsMutex);
-        _authenticatedClients.erase(guid.g);
         _peerIdentities.erase(guid.g);
-        // Recycles the slot for reconnects, before the next packet is handled: so before any from a
-        // connection that takes the slot over.
-        _staleReadyEvents.push_back(ReadyEventId(guid));
-        _anyStaleReadyEvents.store(true, std::memory_order_release);
-    }
-
-    void NetworkServer::DeleteStaleReadyEvents() {
-        if (!_anyStaleReadyEvents.load(std::memory_order_acquire)) {
-            return;
-        }
-        std::vector<int> stale;
-        {
-            const std::lock_guard guard(_clientsMutex);
-            stale.swap(_staleReadyEvents);
-            _anyStaleReadyEvents.store(false, std::memory_order_release);
-        }
-        for (const int eventId : stale) {
-            _readyEvent.DeleteEvent(eventId);
-        }
     }
 } // namespace Framework::Networking

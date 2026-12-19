@@ -147,8 +147,21 @@ if(NOT EXISTS "${_mafianet_root}/lib/cmake/MafiaNet/MafiaNetConfig.cmake")
     file(REMOVE "${_mafianet_archive}")
 endif()
 
-# Resolves OpenSSL through find_dependency, which now lands on the vcpkg OpenSSL 3 found above --
-# the same major the archives were compiled against.
+# MafiaNet 1.0 encrypts every connection with libsodium, a dependency whoever links the static
+# library has to link too. Its package config takes a `sodium` target the consumer already defines
+# instead of searching the disk, so the one vcpkg builds (vcpkg.json, the /MD static triplet) is
+# handed over under that name. Since 1.0.1 it falls back to vcpkg's unofficial-sodium by itself,
+# but only after its bundled Findsodium (the release archives' flavour), which would pick a system
+# libsodium (Homebrew, libsodium-dev) where there is one: the alias keeps it the pinned vcpkg build.
+find_package(unofficial-sodium CONFIG REQUIRED)
+if(NOT TARGET sodium)
+    add_library(sodium INTERFACE IMPORTED GLOBAL)
+    set_target_properties(sodium PROPERTIES INTERFACE_LINK_LIBRARIES unofficial-sodium::sodium)
+endif()
+
+# Flecs (v4.2) is a public dependency of MafiaNet 1.0 and ships in the same archive
+# (MafiaNet::flecs_static, linked by MafiaNet::MafiaNetStatic): the Framework uses that one, never
+# another copy, so the flecs::world it hands MafiaNet is the same type MafiaNet was compiled against.
 find_package(MafiaNet ${MAFIANET_PIN_VERSION} CONFIG REQUIRED
     PATHS "${_mafianet_root}"
     NO_DEFAULT_PATH
@@ -166,7 +179,7 @@ find_package(MafiaNet ${MAFIANET_PIN_VERSION} CONFIG REQUIRED
 #    forces even in Debug builds -- so every consumer configuration maps onto it.
 #  - IMPORTED_GLOBAL: find_package imports are scoped to this directory; the
 #    consumers live under code/ (a sibling).
-foreach(_mafianet_target MafiaNet::MafiaNetStatic MafiaNet::MafiaNet MafiaNet::opus MafiaNet::rnnoise)
+foreach(_mafianet_target MafiaNet::MafiaNetStatic MafiaNet::MafiaNet MafiaNet::opus MafiaNet::rnnoise MafiaNet::flecs_static MafiaNet::flecs)
     if(TARGET ${_mafianet_target})
         set_target_properties(${_mafianet_target} PROPERTIES
             IMPORTED_GLOBAL TRUE

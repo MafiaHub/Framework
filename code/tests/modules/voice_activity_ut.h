@@ -17,10 +17,8 @@
 #include <limits>
 
 MODULE(voice_activity, {
-    using namespace Framework::Voice;
-
     IT("opens on a frame above the threshold and holds after it", {
-        VoiceActivityGate gate;
+        Framework::Voice::VoiceActivityGate gate;
         gate.SetThreshold(0.1f);
         gate.SetHold(300);
 
@@ -32,7 +30,7 @@ MODULE(voice_activity, {
     });
 
     IT("restarts the hold on every loud frame", {
-        VoiceActivityGate gate;
+        Framework::Voice::VoiceActivityGate gate;
         gate.SetThreshold(0.1f);
         gate.SetHold(300);
 
@@ -43,7 +41,7 @@ MODULE(voice_activity, {
     });
 
     IT("closes at once on a cut, hold or not", {
-        VoiceActivityGate gate;
+        Framework::Voice::VoiceActivityGate gate;
         gate.SetThreshold(0.1f);
         gate.Update(0.5f, 1000);
         gate.Cut();
@@ -52,13 +50,13 @@ MODULE(voice_activity, {
     });
 
     IT("never opens on silence, even at a zero threshold", {
-        VoiceActivityGate gate;
+        Framework::Voice::VoiceActivityGate gate;
         gate.SetThreshold(0.0f);
         EQUALS(gate.Update(0.0f, 1000), false);
     });
 
     IT("clamps the threshold and ignores a non-finite one", {
-        VoiceActivityGate gate;
+        Framework::Voice::VoiceActivityGate gate;
         gate.SetThreshold(2.0f);
         EQUALS(gate.GetThreshold(), 1.0f);
         gate.SetThreshold(std::numeric_limits<float>::quiet_NaN());
@@ -66,15 +64,15 @@ MODULE(voice_activity, {
     });
 
     IT("starts every speaker at the fixed depth until it has measured them", {
-        JitterEstimator estimator;
-        EQUALS(estimator.GetTargetFrames(), kJitterBufferFrames);
+        Framework::Voice::JitterEstimator estimator;
+        EQUALS(estimator.GetTargetFrames(), Framework::Voice::kJitterBufferFrames);
         estimator.OnArrival(1000);
         estimator.OnArrival(1050);
-        EQUALS(estimator.GetTargetFrames(), kJitterBufferFrames);
+        EQUALS(estimator.GetTargetFrames(), Framework::Voice::kJitterBufferFrames);
     });
 
     IT("sizes a clean 50ms connection to three frames", {
-        JitterEstimator estimator;
+        Framework::Voice::JitterEstimator estimator;
         for (int64_t t = 1000; t < 1000 + 50 * 40; t += 50) {
             estimator.OnArrival(t);
         }
@@ -82,7 +80,7 @@ MODULE(voice_activity, {
     });
 
     IT("grows for a connection whose arrivals bunch up", {
-        JitterEstimator estimator;
+        Framework::Voice::JitterEstimator estimator;
         int64_t t = 1000;
         for (int i = 0; i < 40; i++) {
             t += (i % 3 == 0) ? 150 : 25;
@@ -92,7 +90,7 @@ MODULE(voice_activity, {
     });
 
     IT("covers an occasional late arrival, not only the usual ones", {
-        JitterEstimator estimator;
+        Framework::Voice::JitterEstimator estimator;
         int64_t t = 1000;
         for (int i = 0; i < 48; i++) {
             t += (i % 15 == 0) ? 130 : 50;
@@ -103,7 +101,7 @@ MODULE(voice_activity, {
     });
 
     IT("treats a long gap as the talker pausing, not as jitter", {
-        JitterEstimator estimator;
+        Framework::Voice::JitterEstimator estimator;
         int64_t t = 1000;
         for (int i = 0; i < 40; i++) {
             t += (i % 5 == 0) ? 900 : 50;
@@ -113,7 +111,7 @@ MODULE(voice_activity, {
     });
 
     IT("counts frames handed over in one millisecond as one arrival", {
-        JitterEstimator estimator;
+        Framework::Voice::JitterEstimator estimator;
         for (int64_t t = 1000; t < 1000 + 50 * 40; t += 50) {
             estimator.OnArrival(t);
             estimator.OnArrival(t);
@@ -123,58 +121,58 @@ MODULE(voice_activity, {
     });
 
     IT("stays inside its bounds", {
-        JitterEstimator estimator;
+        Framework::Voice::JitterEstimator estimator;
         for (int64_t t = 1000; t < 1000 + 240 * 40; t += 240) {
             estimator.OnArrival(t);
         }
-        EQUALS(estimator.GetTargetFrames(), kJitterBufferMaxTargetFrames);
+        EQUALS(estimator.GetTargetFrames(), Framework::Voice::kJitterBufferMaxTargetFrames);
 
         estimator.Reset();
         for (int64_t t = 1000; t < 1000 + 5 * 40; t += 5) {
             estimator.OnArrival(t);
         }
-        EQUALS(estimator.GetTargetFrames(), kJitterBufferMinFrames);
+        EQUALS(estimator.GetTargetFrames(), Framework::Voice::kJitterBufferMinFrames);
     });
 
     IT("primes to the target, plays, and re-primes when it runs dry", {
-        PlayoutBuffer<32768> buffer;
-        std::array<int16_t, kFrameSamples> frame {};
+        Framework::Voice::PlayoutBuffer<32768> buffer;
+        std::array<int16_t, Framework::Voice::kFrameSamples> frame {};
         frame.fill(7);
-        std::array<int16_t, kFrameSamples> out {};
+        std::array<int16_t, Framework::Voice::kFrameSamples> out {};
 
-        buffer.Push(frame.data(), kFrameSamples, 1000);
-        buffer.Push(frame.data(), kFrameSamples, 1000);
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), false);
+        buffer.Push(frame.data(), Framework::Voice::kFrameSamples, 1000);
+        buffer.Push(frame.data(), Framework::Voice::kFrameSamples, 1000);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), false);
 
-        buffer.Push(frame.data(), kFrameSamples, 1000);
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), true);
+        buffer.Push(frame.data(), Framework::Voice::kFrameSamples, 1000);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), true);
         EQUALS(out.back(), static_cast<int16_t>(7));
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), true);
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), true);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), true);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), true);
         // One smoothed tail bridges the last sample to silence before re-priming.
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), true);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), true);
         EQUALS(out.back(), static_cast<int16_t>(0));
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), false);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), false);
 
         // Re-priming: one frame is not enough to start again.
-        buffer.Push(frame.data(), kFrameSamples, 1050);
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1050), false);
+        buffer.Push(frame.data(), Framework::Voice::kFrameSamples, 1050);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1050), false);
     });
 
     IT("trims a buffer that drifted past its ceiling back to the target", {
-        PlayoutBuffer<32768> buffer;
-        std::array<int16_t, kFrameSamples> frame {};
-        std::array<int16_t, kFrameSamples> out {};
+        Framework::Voice::PlayoutBuffer<32768> buffer;
+        std::array<int16_t, Framework::Voice::kFrameSamples> frame {};
+        std::array<int16_t, Framework::Voice::kFrameSamples> out {};
 
-        for (uint32_t i = 0; i < kJitterBufferMaxFrames + 2; i++) {
-            buffer.Push(frame.data(), kFrameSamples, 1000);
+        for (uint32_t i = 0; i < Framework::Voice::kJitterBufferMaxFrames + 2; i++) {
+            buffer.Push(frame.data(), Framework::Voice::kFrameSamples, 1000);
         }
-        EQUALS(buffer.Pull(out.data(), kFrameSamples, 1000), true);
-        EQUALS(buffer.Available() <= static_cast<size_t>(buffer.GetTargetFrames()) * kFrameSamples, true);
+        EQUALS(buffer.Pull(out.data(), Framework::Voice::kFrameSamples, 1000), true);
+        EQUALS(buffer.Available() <= static_cast<size_t>(buffer.GetTargetFrames()) * Framework::Voice::kFrameSamples, true);
     });
 
     IT("discards everything, remainder included", {
-        PlayoutBuffer<32768> buffer;
+        Framework::Voice::PlayoutBuffer<32768> buffer;
         std::array<int16_t, 1000> odd {};
         buffer.Push(odd.data(), static_cast<uint32_t>(odd.size()), 1000);
         buffer.Discard();

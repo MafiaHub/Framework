@@ -8,39 +8,16 @@
 
 #include "network_client.h"
 
-#include "replication/client_entities.h"
 #include "replication/replication_manager.h"
 
 #include <logging/logger.h>
 
+#include <mafianet/bit_stream.h>
 #include <mafianet/defines.h>
+#include <mafianet/ecs.h>
 #include <mafianet/message_identifiers.h>
 
 #include <algorithm>
-
-namespace Framework::Networking::Replication {
-    // Here, in a file only a client links, so that a server target cannot use them (client_entities.h).
-    NetworkEntity *ClientEntities::GetEntityByNetworkID(MafiaNet::NetworkID networkId) const {
-        return _manager.IsServer() ? nullptr : _manager.GetEntityByNetworkID(networkId);
-    }
-
-    void ClientEntities::ForEachEntity(const fu2::function<void(NetworkEntity *) const> &fn) const {
-        if (!_manager.IsServer()) {
-            _manager.ForEachEntity(fn);
-        }
-    }
-
-    void ClientEntities::ForEachAvatar(const fu2::function<void(MafiaNet::PeerGuid, NetworkEntity *) const> &fn) const {
-        // Owning an entity does not make it the player: a delegated NPC, a ridden horse or a dropped
-        // item all carry the player's guid, and taking the last of them as the avatar is what moved
-        // voice away from the speaker. A client has the flag the server replicates off its viewer map.
-        ForEachEntity([&fn](NetworkEntity *entity) {
-            if (entity->streaming.isViewer && entity->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID) {
-                fn(entity->ownerGUID, entity);
-            }
-        });
-    }
-} // namespace Framework::Networking::Replication
 
 namespace Framework::Networking {
     namespace {
@@ -71,10 +48,20 @@ namespace Framework::Networking {
             return Error(std::string("Failed to start networking peer: ") + GetStartupResultString(result));
         }
 
-        RegisterBuildToken();
-
-        // Run replication as a client: receive constructions and serialize owned entities upstream.
-        _replicationManager->Init(this, false);
+        // Run replication as a client over this peer. Once only: Connect() calls Init() again after a
+        // disconnect shut the peer down, and the world (with its frozen protocol) outlives that.
+        if (!_initialized) {
+            _replicationManager->Init(_peer, false);
+            // Every entity the server saw visible to this client at its first pass is spawned, however
+            // many passes the spawn budget took. Reported once the world is let go of, outside the pass.
+            _replicationManager->Flecs().observer().with<MafiaNet::ecs::SnapshotApplied>().event(flecs::OnAdd).each([this](flecs::iter &, size_t) {
+                Replication::World::WhenNoneHeld([this] {
+                    if (_state == PeerState::CONNECTED) {
+                        NotifyInitialReplicationDownloaded();
+                    }
+                });
+            });
+        }
 
         _initialized = true;
         return {};
@@ -85,12 +72,14 @@ namespace Framework::Networking {
             return;
         }
 
+        // MafiaNet lets go of the peer when the replication role is removed.
+        _replicationManager->ReleasePeer();
+
         // DestroyInstance only deletes the peer. Without this the notification
         // never goes out and the server waits out its connection-lost timeout.
         _peer->Shutdown(kShutdownBlockDurationMs, 0, MafiaNet::Priority::Immediate);
 
-        MafiaNet::RakPeerInterface::DestroyInstance(_peer);
-        _peer = nullptr;
+        DestroyPeer();
 
         Lifecycle::Shutdown();
     }
@@ -109,7 +98,6 @@ namespace Framework::Networking {
         if (_peer->IsActive() && _peer->NumberOfConnections() > 0) {
             Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("A previous connection was still open; resetting the networking peer before connecting");
             _peer->Shutdown(kShutdownBlockDurationMs, 0, MafiaNet::Priority::Immediate);
-            _registeredToken.clear();
         }
 
         if (!_peer->IsActive()) {
@@ -118,13 +106,25 @@ namespace Framework::Networking {
             }
         }
 
+        // The build gate is the server's: it reads the token off the session request. A client with
+        // none to send would only be refused, so it does not ask.
+        if (_buildToken.empty()) {
+            return Error("Cannot connect: the local build token is not set");
+        }
+        std::string payload = sessionPayload;
+        if (payload.empty()) {
+            RPC::ClientIdentity identity;
+            identity.buildToken = _buildToken;
+            payload             = identity.Encode();
+        }
+
         _initialReplicationDownloadComplete = false;
         _state                              = PeerState::CONNECTING;
 
         // The server decides on this before it reports the connection. How long it may take is its own
         // business -- a queue keeps restarting the clock with status -- so the client waits generously
         // and leaves a dead server to the transport's own timeout.
-        _peer->SetSessionConfig(sessionPayload.data(), static_cast<unsigned int>(std::min<size_t>(sessionPayload.size(), MAXIMUM_SESSION_CONFIG_SIZE)));
+        _peer->SetSessionConfig(payload.data(), static_cast<unsigned int>(std::min<size_t>(payload.size(), MAXIMUM_SESSION_CONFIG_SIZE)));
         _peer->SetSessionTimeout(kSessionTimeoutMs);
 
         const MafiaNet::ConnectionAttemptResult result = _peer->Connect(host.c_str(), port, password.c_str(), password.length());
@@ -133,6 +133,8 @@ namespace Framework::Networking {
             return Error(std::string("Failed to connect to ") + host + ":" + std::to_string(port) + ": " + GetConnectionAttemptString(result));
         }
 
+        // Replication begins once the server accepts the connection and the protocol hash.
+        _replicationManager->Start();
         return {};
     }
 
@@ -147,10 +149,6 @@ namespace Framework::Networking {
 
         _peer->Shutdown(kShutdownBlockDurationMs, 0, MafiaNet::Priority::Immediate);
         Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Disconnecting from the server...");
-
-        // Peer shutdown fires TwoWayAuthentication::Clear(), wiping the registered build token;
-        // drop the cache so the next Connect()'s Init() re-registers instead of no-op'ing.
-        _registeredToken.clear();
 
         if (_onPlayerDisconnectedCallback) {
             // Locally initiated: there is no inbound packet, so pass null rather than a stale _packet.
@@ -172,8 +170,21 @@ namespace Framework::Networking {
             }
         }
 
+        // Destroys the remote entities; the next Connect() starts replication again.
+        _replicationManager->Stop();
+
         _state                              = PeerState::DISCONNECTED;
         _initialReplicationDownloadComplete = false;
+    }
+
+    void NetworkClient::NotifyInitialReplicationDownloaded() {
+        if (_initialReplicationDownloadComplete) {
+            return;
+        }
+        _initialReplicationDownloadComplete = true;
+        if (_onInitialReplicationDownloadedCallback) {
+            _onInitialReplicationDownloadedCallback();
+        }
     }
 
     void NetworkClient::DrainStalePackets() {
@@ -203,14 +214,6 @@ namespace Framework::Networking {
 
     bool NetworkClient::HandlePacket(uint8_t packetID, MafiaNet::Packet *packet) {
         switch (packetID) {
-        case ID_REPLICA_MANAGER_DOWNLOAD_COMPLETE:
-            if (_initialReplicationDownloadComplete)
-                return true;
-            _initialReplicationDownloadComplete = true;
-            if (_onInitialReplicationDownloadedCallback)
-                _onInitialReplicationDownloadedCallback();
-            return true;
-
         case ID_SESSION_CONFIG_STATUS: {
             const unsigned int offset = static_cast<unsigned int>(_packetDataOffset) + 1;
             if (_state == PeerState::CONNECTING && _onSessionStatusCallback) {
@@ -221,17 +224,9 @@ namespace Framework::Networking {
 
         case ID_CONNECTION_REQUEST_ACCEPTED: {
             _state = PeerState::CONNECTED;
+            // The server accepted the session request, so our build token matched.
             if (_onPlayerConnectedCallback) {
                 _onPlayerConnectedCallback(_packet);
-            }
-            // Prove our build matches before anything else; the server sends ServerResources only
-            // after this passes. A mismatch is handled by the auth-failure cases below.
-            if (!_twoWayAuth.Challenge(NetworkPeer::kBuildChallengeId, _packet->guid)) {
-                Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Cannot verify server build: local build token is not registered");
-                if (_onPlayerDisconnectedCallback) {
-                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::WRONG_VERSION, "");
-                }
-                ResetConnectionState();
             }
             return true;
         };
@@ -274,10 +269,16 @@ namespace Framework::Networking {
         case ID_CONNECTION_ATTEMPT_FAILED: {
             if (_state != PeerState::DISCONNECTED && _onPlayerDisconnectedCallback) {
                 // A server that refused the session request says why after the id; a plain failure to
-                // reach it, or a session that timed out, carries nothing.
+                // reach it, or a session that timed out, carries nothing. A build mismatch is refused
+                // with a fixed reason, read as the version error it is.
                 const unsigned int offset = static_cast<unsigned int>(_packetDataOffset) + 1;
-                if (_packet->length > offset) {
-                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::CONNECTION_REFUSED, std::string(reinterpret_cast<const char *>(_packet->data) + offset, _packet->length - offset));
+                const std::string refusal = _packet->length > offset ? std::string(reinterpret_cast<const char *>(_packet->data) + offset, _packet->length - offset) : std::string();
+                if (refusal == kWrongVersionRefusal) {
+                    Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Build mismatch with server, connection refused");
+                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::WRONG_VERSION, "");
+                }
+                else if (!refusal.empty()) {
+                    _onPlayerDisconnectedCallback(_packet, DisconnectionReason::CONNECTION_REFUSED, refusal);
                 }
                 else {
                     _onPlayerDisconnectedCallback(_packet, DisconnectionReason::FAILED, "");
@@ -303,43 +304,18 @@ namespace Framework::Networking {
             return true;
         };
 
-        // Build gate: verified -> wait for the server's ServerResources RPC; mismatch -> disconnect.
-        case ID_TWO_WAY_AUTHENTICATION_OUTGOING_CHALLENGE_SUCCESS: {
-            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Build verified by server");
-            return true;
-        };
-        case ID_TWO_WAY_AUTHENTICATION_OUTGOING_CHALLENGE_FAILURE: {
-            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Build mismatch with server, disconnecting");
+        // Transport refusals specific to MafiaNet 1.0's encrypted handshake: the peers disagree on
+        // EncryptionMode, or the server failed the identity pin.
+        case ID_REMOTE_SYSTEM_REQUIRES_ENCRYPTION:
+        case ID_OUR_SYSTEM_REQUIRES_SECURITY:
+        case ID_PUBLIC_KEY_MISMATCH:
+        case ID_INCOMPATIBLE_PROTOCOL_VERSION: {
             if (_state != PeerState::DISCONNECTED && _onPlayerDisconnectedCallback) {
-                _onPlayerDisconnectedCallback(_packet, DisconnectionReason::WRONG_VERSION, "");
+                _onPlayerDisconnectedCallback(_packet, packetID == ID_INCOMPATIBLE_PROTOCOL_VERSION ? DisconnectionReason::WRONG_VERSION : DisconnectionReason::FAILED, "");
             }
             ResetConnectionState();
             return true;
         };
-        case ID_TWO_WAY_AUTHENTICATION_OUTGOING_CHALLENGE_TIMEOUT: {
-            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Build verification timed out, disconnecting");
-            if (_state != PeerState::DISCONNECTED && _onPlayerDisconnectedCallback) {
-                _onPlayerDisconnectedCallback(_packet, DisconnectionReason::BUILD_VERIFICATION_TIMEOUT, "");
-            }
-            ResetConnectionState();
-            return true;
-        };
-
-        case ID_READY_EVENT_ALL_SET: {
-            // Payload: message id then int eventId (ReadyEvent::PushCompletionPacket).
-            MafiaNet::BitStream bs(_packet->data + _packetDataOffset, _packet->length - _packetDataOffset, false);
-            bs.IgnoreBytes(sizeof(MafiaNet::MessageID));
-            int eventId = 0;
-            bs.Read(eventId);
-            if (_onConnectionReadyCallback) {
-                _onConnectionReadyCallback(eventId);
-            }
-            return true;
-        };
-        case ID_READY_EVENT_SET:
-        case ID_READY_EVENT_UNSET:
-        case ID_READY_EVENT_QUERY:
-        case ID_READY_EVENT_FORCE_ALL_SET: return true;
         }
         return false;
     }

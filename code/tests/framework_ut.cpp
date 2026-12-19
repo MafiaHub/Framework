@@ -41,32 +41,24 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/connection_admission_ut.h"
 #include "modules/account_key_ut.h"
 #include "modules/connection_gate_ut.h"
-#include "modules/delegation_ut.h"
+#include "modules/entity_handle_ut.h"
 #include "modules/entity_registry_ut.h"
 #include "modules/fork_join_pool_ut.h"
 #include "modules/gui_resources_ut.h"
 #include "modules/input_state_ut.h"
-#include "modules/interest_grid_ut.h"
-#include "modules/interest_scale_ut.h"
-#include "modules/interpolator_ut.h"
 #include "modules/nametag_ut.h"
 #include "modules/network_packets_ut.h"
-#include "modules/network_work_ut.h"
 #include "modules/persistent_config_ut.h"
 #include "modules/path_ut.h"
 #include "modules/playout_buffer_ut.h"
-#include "modules/replication_authority_ut.h"
-#include "modules/replication_parallel_ut.h"
 #include "modules/replication_threads_ut.h"
-#include "modules/replication_rate_ut.h"
+#include "modules/replication_ut.h"
 #include "modules/resource_package_ut.h"
 #include "modules/result_ut.h"
 #include "modules/rpc_identifier_ut.h"
 #include "modules/scripting_catalog_ut.h"
 #include "modules/server_config_ut.h"
-#include "modules/snapshot_buffer_ut.h"
 #include "modules/spsc_ring_ut.h"
-#include "modules/state_bag_routing_ut.h"
 #include "modules/state_bag_scripting_ut.h"
 #include "modules/state_bag_ut.h"
 #include "modules/state_machine_ut.h"
@@ -79,7 +71,6 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/token_bucket_ut.h"
 #include "modules/tick_breakdown_ut.h"
 #include "modules/logger_ut.h"
-#include "modules/transform_batch_ut.h"
 #include "modules/url_protocol_ut.h"
 #include "modules/voice_activity_ut.h"
 #include "modules/voice_mixer_ut.h"
@@ -142,17 +133,10 @@ int main() {
     UNIT_MODULE(text_label);
     UNIT_MODULE(tick_breakdown);
     UNIT_MODULE(logger);
-    UNIT_MODULE(interpolator);
     UNIT_MODULE(result);
     UNIT_MODULE(network_packets);
-    UNIT_MODULE(network_work);
-    UNIT_MODULE(replication_authority);
-    UNIT_MODULE(replication_rate);
-    UNIT_MODULE(replication_parallel);
     UNIT_MODULE(replication_threads);
-    UNIT_MODULE(transform_batch);
-    UNIT_MODULE(interest_grid);
-    UNIT_MODULE(interest_scale);
+    UNIT_MODULE(replication);
     UNIT_MODULE(fork_join_pool);
     UNIT_MODULE(task_scheduler);
     UNIT_MODULE(thread_budget);
@@ -162,10 +146,8 @@ int main() {
     UNIT_MODULE(world);
     UNIT_MODULE(client_package);
     UNIT_MODULE(input_state);
-    UNIT_MODULE(delegation);
     UNIT_MODULE(entity_registry);
     UNIT_MODULE(state_bag);
-    UNIT_MODULE(state_bag_routing);
     UNIT_MODULE(state_bag_scripting);
     UNIT_MODULE(scripting_catalog);
     UNIT_MODULE(rpc_identifier);
@@ -173,7 +155,6 @@ int main() {
     UNIT_MODULE(persistent_config);
     UNIT_MODULE(server_config);
     UNIT_MODULE(url_protocol);
-    UNIT_MODULE(snapshot_buffer);
     UNIT_MODULE(voice_router);
     UNIT_MODULE(voice_positions);
     UNIT_MODULE(spsc_ring);
@@ -220,6 +201,7 @@ int main() {
     UNIT_MODULE(cef_runtime_files);
     UNIT_MODULE(connection_admission);
     UNIT_MODULE(nametag);
+    UNIT_MODULE(entity_handle);
     UNIT_MODULE(packet_drain);
     UNIT_MODULE(server_threading);
     UNIT_MODULE(server_script_thread);

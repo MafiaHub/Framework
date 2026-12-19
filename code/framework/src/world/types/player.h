@@ -8,34 +8,29 @@
 
 #pragma once
 
-#include "networking/replication/network_entity.h"
+#include "networking/replication/components.h"
+#include "networking/replication/replication_manager.h"
 #include "networking/replication/world.h"
+
+#include <flecs.h>
 
 #include <cstdint>
 
 namespace Framework::World::Archetypes {
-    namespace Replication = Framework::Networking::Replication;
 
-    // Configures an entity as a player's avatar: it owns itself and (on the server) acts as the
-    // connection's viewer — its position/streamRange drive that client's interest set. The caller
-    // registers it as the viewer for the player's GUID via ReplicationManager::SetViewer. Player
-    // metadata (nickname, hardware id) belongs on the game's player NetworkEntity subclass.
-    //
-    // A server sets it up through the handle it holds on the entity; a client, which reaches its
-    // entities by pointer, through that.
+    // Configures an entity as a player's avatar: the connection owns it (its Transform is then written
+    // by that client) and, on the server, it is the connection's viewer: its Transform and Streaming
+    // range drive that client's interest set (ReplicationManager::SetViewer, which also gives it the
+    // Avatar component). Player metadata (nickname, hardware id) belongs in the game's own components.
     class PlayerArchetype final {
       public:
-        void SetupClient(Replication::NetworkEntity *entity, MafiaNet::PeerGuid guid) {
-            if (entity) {
-                entity->ownerGUID = guid;
-            }
-        }
-
+        // Server: through the handle held on the entity. The world is the replication manager's, held
+        // by the handle, so the calls below nest on it.
         template <typename T>
-        void SetupServer(const Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
+        void SetupServer(Framework::Networking::Replication::ReplicationManager &replication, const Framework::Networking::Replication::Ref<T> &entity, MafiaNet::PeerGuid guid) {
             if (entity) {
-                entity->ownerGUID          = guid;
-                entity->streaming.isViewer = true;
+                replication.SetOwner(entity.Entity(), guid);
+                replication.SetViewer(guid, entity.Id());
             }
         }
     };

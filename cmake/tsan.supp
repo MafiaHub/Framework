@@ -1,7 +1,7 @@
 # ThreadSanitizer suppressions for a -DFW_SANITIZE=thread build of the tests. The sanitizer job
-# (.github/workflows/build-test.yml) joins this file to MafiaNet's own baseline, ci/tsan.supp in
-# the MafiaNet checkout it builds:
-#   cat cmake/tsan.supp <MafiaNet>/ci/tsan.supp > all.supp
+# (.github/workflows/build-test.yml) joins this file to MafiaNet's own baseline, ci/tsan.supp,
+# shipped in MafiaNet's ThreadSanitizer release archive as share/MafiaNet/tsan.supp:
+#   cat cmake/tsan.supp <MafiaNet>/share/MafiaNet/tsan.supp > all.supp
 #   TSAN_OPTIONS=suppressions=all.supp build/bin/FrameworkTests
 #
 # Third-party code only, one reason per entry. Nothing here may name Framework or MafiaNet code:
@@ -17,3 +17,6 @@
 # sink to a live logger to read what it logs while spdlog's periodic flusher walks that list.
 # Test-only: the server sets its sinks up before any thread logs.
 race:spdlog::sinks::base_sink
+
+# flecs (built inside MafiaNet) is covered by MafiaNet's file: its type_impl<T>::init entry, and
+# its allocation counters are compiled out (FLECS_DISABLE_COUNTERS) since MafiaNet 1.0.1.

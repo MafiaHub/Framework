@@ -9,70 +9,99 @@
 #pragma once
 
 #include "../replication_test_world.h"
-#include "networking/network_server.h"
 #include "networking/replication/entities/text_label_entity.h"
 #include "networking/replication/entity_registry.h"
-#include "networking/replication/network_entity.h"
 #include "networking/replication/replication_manager.h"
 
+#include <flecs.h>
+
+#include <string>
+
 namespace EntityRegistryTest {
-    struct Walker: Framework::Networking::Replication::NetworkEntity {
-        static constexpr const char *kTypeName = "Test::EntityRegistry::Walker";
+    struct Speed {
+        float value = 0.0f;
     };
-    // Inherits Walker's kTypeName, as a game's client-side entity does.
+    struct Walker {
+        static constexpr const char *kTypeName = "Test::EntityRegistry::Walker";
+        static inline int componentRegistrations = 0;
+        static void RegisterComponents(flecs::world &world) {
+            ++componentRegistrations;
+            world.component<Speed>();
+        }
+        static void Init(flecs::entity entity) {
+            entity.set<Speed>({1.5f});
+        }
+    };
+    // Inherits Walker's kTypeName, as a game's client-side type does.
     struct ClientWalker final: Walker {};
-    struct Prop final: Framework::Networking::Replication::NetworkEntity {
+    // A name and nothing else.
+    struct Prop final {
         static constexpr const char *kTypeName = "Test::EntityRegistry::Prop";
     };
 } // namespace EntityRegistryTest
 
 MODULE(entity_registry, {
-    using namespace Framework::Networking::Replication;
-    using namespace EntityRegistryTest;
-
     IT("keeps type ids stable on the wire", {
-        static_assert(EntityTypeId<Entities::TextLabelEntity>() == 0x1803d2b3u, "Framework::TextLabel wire id changed");
-        static_assert(EntityTypeId<ClientWalker>() == EntityTypeId<Walker>());
-        EQUALS(EntityRegistry::TypeId(Entities::TextLabelEntity::kTypeName), 0x1803d2b3u);
-        EQUALS(EntityRegistry::TypeId(std::string(Entities::TextLabelEntity::kTypeName)), 0x1803d2b3u);
+        static_assert(Framework::Networking::Replication::EntityTypeId<Framework::Networking::Replication::Entities::TextLabelEntity>() == 0x1803d2b3u, "Framework::TextLabel wire id changed");
+        static_assert(Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::ClientWalker>() == Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::Walker>());
+        EQUALS(Framework::Networking::Replication::EntityRegistry::TypeId(Framework::Networking::Replication::Entities::TextLabelEntity::kTypeName), 0x1803d2b3u);
+        EQUALS(Framework::Networking::Replication::EntityRegistry::TypeId(std::string(Framework::Networking::Replication::Entities::TextLabelEntity::kTypeName)), 0x1803d2b3u);
     });
 
-    IT("gives a type the id its name registers under, and a subclass its parent's", {
-        const uint32_t walker = EntityRegistry::Get().Register<Walker>(Walker::kTypeName);
-        EQUALS(EntityTypeId<Walker>(), walker);
-        EQUALS(EntityTypeId<ClientWalker>(), walker);
-        NEQUALS(EntityTypeId<Prop>(), walker);
+    IT("gives a type the id of its name, and a subclass its parent's", {
+        const uint32_t walker = Framework::Networking::Replication::EntityRegistry::Get().Register<EntityRegistryTest::Walker>();
+        EQUALS(Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::Walker>(), walker);
+        EQUALS(Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::ClientWalker>(), walker);
+        NEQUALS(Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::Prop>(), walker);
+        EQUALS(Framework::Networking::Replication::EntityRegistry::Get().Has(walker), true);
+        EQUALS(Framework::Networking::Replication::EntityRegistry::Get().Has(0x12345678u), false);
     });
 
-    IT("resolves typed lookups by type id", {
-        Framework::Networking::NetworkServer peer;
-        ReplicationManager *manager = peer.GetReplicationManager();
-        manager->Init(&peer, true);
-        struct Cleanup {
-            ReplicationManager *manager;
-            ~Cleanup() {
-                manager->Clear();
-            }
-        } cleanup {manager};
-        EntityRegistry::Get().Register<Walker>(Walker::kTypeName);
-        EntityRegistry::Get().Register<Prop>(Prop::kTypeName);
+    IT("keeps what a type brings, and one registration per name", {
+        const uint32_t walker = Framework::Networking::Replication::EntityRegistry::Get().Register<EntityRegistryTest::Walker>();
+        const uint32_t prop   = Framework::Networking::Replication::EntityRegistry::Get().Register<EntityRegistryTest::Prop>();
+        // Again: benign, and still one type.
+        EQUALS(Framework::Networking::Replication::EntityRegistry::Get().Register<EntityRegistryTest::Walker>(), walker);
 
-        Walker *walker = TestWorld::Make<Walker>(manager);
-        Prop *prop     = TestWorld::Make<Prop>(manager);
-        NEQUALS(walker, nullptr);
-        NEQUALS(prop, nullptr);
-        EQUALS(walker->GetTypeId(), EntityTypeId<Walker>());
-        NEQUALS(prop->GetTypeId(), EntityTypeId<Walker>());
-        EQUALS(TestWorld::Find<Walker>(manager, walker->GetNetworkID()), walker);
-        EQUALS(TestWorld::Find<Prop>(manager, walker->GetNetworkID()), nullptr);
+        const Framework::Networking::Replication::EntityRegistry::Type *walkerType = Framework::Networking::Replication::EntityRegistry::Get().Find(walker);
+        const Framework::Networking::Replication::EntityRegistry::Type *propType   = Framework::Networking::Replication::EntityRegistry::Get().Find(prop);
+        NEQUALS(walkerType, nullptr);
+        NEQUALS(propType, nullptr);
+        STREQUALS(walkerType->name.c_str(), EntityRegistryTest::Walker::kTypeName);
+        EQUALS(static_cast<bool>(walkerType->registerComponents), true);
+        EQUALS(static_cast<bool>(walkerType->init), true);
+        EQUALS(static_cast<bool>(propType->registerComponents), false);
+        EQUALS(static_cast<bool>(propType->init), false);
+
+        flecs::world world;
+        const int before = EntityRegistryTest::Walker::componentRegistrations;
+        Framework::Networking::Replication::EntityRegistry::Get().RegisterComponents(world);
+        EQUALS(EntityRegistryTest::Walker::componentRegistrations, before + 1);
+    });
+
+    IT("creates an entity of a type with what its Init gives it, and resolves typed lookups by type id", {
+        Framework::Networking::Replication::EntityRegistry::Get().Register<EntityRegistryTest::Walker>();
+        Framework::Networking::Replication::EntityRegistry::Get().Register<EntityRegistryTest::Prop>();
+        TestWorld::Server server;
+        Framework::Networking::Replication::World &world = server.world;
+
+        const uint64_t walker = server.Make<EntityRegistryTest::Walker>();
+        const uint64_t prop   = server.Make<EntityRegistryTest::Prop>();
+        NEQUALS(walker, uint64_t {0});
+        NEQUALS(prop, uint64_t {0});
+        EQUALS(world.TypeIdOf(walker), Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::Walker>());
+        EQUALS(world.TypeIdOf(prop), Framework::Networking::Replication::EntityTypeId<EntityRegistryTest::Prop>());
+        EQUALS(static_cast<bool>(world.Read<EntityRegistryTest::Walker>(walker)), true);
+        EQUALS(static_cast<bool>(world.Read<EntityRegistryTest::Prop>(walker)), false);
+        EQUALS(world.Read<EntityRegistryTest::Walker>(walker).Get<EntityRegistryTest::Speed>()->value, 1.5f);
+        EQUALS(world.Read<EntityRegistryTest::Prop>(prop).Has<EntityRegistryTest::Speed>(), false);
+        EQUALS(Framework::Networking::Replication::IsEntityOfType<EntityRegistryTest::Walker>(server.Entity(walker)), true);
+        EQUALS(Framework::Networking::Replication::IsEntityOfType<EntityRegistryTest::Prop>(server.Entity(walker)), false);
 
         int walkers = 0;
-        manager->GetWorld().ForEach<Walker>([&walkers](Framework::Networking::Replication::Ref<Walker> &) {
+        world.ForEach<EntityRegistryTest::Walker>([&walkers](Framework::Networking::Replication::Ref<EntityRegistryTest::Walker> &) {
             ++walkers;
         });
         EQUALS(walkers, 1);
-
-        TestWorld::Destroy(manager, walker);
-        TestWorld::Destroy(manager, prop);
     });
 })

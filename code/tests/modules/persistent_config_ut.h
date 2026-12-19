@@ -19,13 +19,11 @@
 #include <string>
 
 MODULE(persistent_config, {
-    using Framework::Utils::PersistentConfig;
-
     const auto tempPath = (std::filesystem::temp_directory_path() / "fw_persistent_config_ut.json").string();
     std::filesystem::remove(tempPath);
 
     IT("stays usable when the file does not exist", {
-        PersistentConfig config(tempPath);
+        Framework::Utils::PersistentConfig config(tempPath);
         EQUALS(config.Load(), false);
         EQUALS(config.IsParsed(), true);
         EQUALS(config.GetDefault<int>("missing", 42), 42);
@@ -33,13 +31,13 @@ MODULE(persistent_config, {
 
     IT("round-trips values through Save and Load", {
         {
-            PersistentConfig config(tempPath);
+            Framework::Utils::PersistentConfig config(tempPath);
             config.Load();
             config.Set<std::string>("host", "192.168.1.10");
             config.Set("port", 27015);
             EQUALS(config.Save(), true);
         }
-        PersistentConfig config(tempPath);
+        Framework::Utils::PersistentConfig config(tempPath);
         EQUALS(config.Load(), true);
         STREQUALS(config.GetDefault<std::string>("host", "").c_str(), "192.168.1.10");
         EQUALS(config.GetDefault<int>("port", 0), 27015);
@@ -48,12 +46,12 @@ MODULE(persistent_config, {
     IT("round-trips a wide path with non-ASCII letters as UTF-8", {
         const std::wstring path = L"E:/Let\u00F6lt\u00E9s/Fortnite/HogwartsLegacy";
         {
-            PersistentConfig config(tempPath);
+            Framework::Utils::PersistentConfig config(tempPath);
             config.Load();
             config.Set<std::wstring>("game_path", path);
             EQUALS(config.Save(), true);
         }
-        PersistentConfig config(tempPath);
+        Framework::Utils::PersistentConfig config(tempPath);
         EQUALS(config.Load(), true);
         EQUALS(config.GetDefault<std::wstring>("game_path", L"") == path, true);
         STREQUALS(config.GetDefault<std::string>("game_path", "").c_str(), "E:/Let\xC3\xB6lt\xC3\xA9s/Fortnite/HogwartsLegacy");
@@ -64,7 +62,7 @@ MODULE(persistent_config, {
             std::ofstream file(tempPath, std::ios::trunc);
             file << "{not json";
         }
-        PersistentConfig config(tempPath);
+        Framework::Utils::PersistentConfig config(tempPath);
         EQUALS(config.Load(), false);
         EQUALS(config.IsParsed(), true);
         EQUALS(config.GetDefault<int>("missing", 7), 7);

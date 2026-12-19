@@ -23,8 +23,6 @@
 #include <logging/logger.h>
 
 namespace Framework::Graphics {
-    using namespace Microsoft::WRL;
-
     bool D3D11Backend::Init(const Framework::Graphics::RendererConfiguration &opts) {
         _device    = opts.d3d11.device;
         _context   = opts.d3d11.deviceContext;
@@ -355,7 +353,7 @@ namespace Framework::Graphics {
         renderTargetViewDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
 #endif
 
-        ComPtr<ID3D11Texture2D> tex = tex_entry->second.texture;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex = tex_entry->second.texture;
         auto &render_target_entry   = _renderTargets[render_buffer_id];
         HRESULT hr                  = _device->CreateRenderTargetView(tex.Get(), &renderTargetViewDesc, render_target_entry.render_target_view.GetAddressOf());
 
@@ -765,7 +763,7 @@ namespace Framework::Graphics {
         return target;
     }
 
-    ComPtr<ID3D11SamplerState> D3D11Backend::GetSamplerState() {
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> D3D11Backend::GetSamplerState() {
         if (_samplerState)
             return _samplerState;
 
@@ -785,7 +783,7 @@ namespace Framework::Graphics {
         return _samplerState;
     }
 
-    ComPtr<ID3D11Buffer> D3D11Backend::GetConstantBuffer() {
+    Microsoft::WRL::ComPtr<ID3D11Buffer> D3D11Backend::GetConstantBuffer() {
         if (_constantBuffer)
             return _constantBuffer;
 

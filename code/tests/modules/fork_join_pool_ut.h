@@ -18,10 +18,8 @@
 #include <vector>
 
 MODULE(fork_join_pool, {
-    using Framework::Utils::ForkJoinPool;
-
     IT("runs every iteration exactly once and returns only when all have run", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         EQUALS(pool.Lanes(), static_cast<uint32_t>(4));
         for (int run = 0; run < 50; ++run) {
             std::vector<std::atomic<int>> hits(257);
@@ -40,7 +38,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("shares the work out to the worker threads", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         std::atomic<uint32_t> lanesSeen {0};
         pool.Run(64, [&](uint32_t, uint32_t lane) {
             lanesSeen.fetch_or(1u << lane);
@@ -51,7 +49,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("runs on the caller alone without workers", {
-        ForkJoinPool pool(0);
+        Framework::Utils::ForkJoinPool pool(0);
         EQUALS(pool.Lanes(), static_cast<uint32_t>(1));
         const auto caller = std::this_thread::get_id();
         bool elsewhere    = false;
@@ -65,7 +63,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("runs a loop started from inside another on the thread that started it", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         std::vector<std::atomic<int>> hits(8 * 8);
         std::atomic<bool> innerLeftItsThread {false};
         pool.Run(8, [&](uint32_t outer, uint32_t outerLane) {
@@ -87,7 +85,7 @@ MODULE(fork_join_pool, {
     });
 
     IT("still shares work out after an iteration threw on the caller", {
-        ForkJoinPool pool(3);
+        Framework::Utils::ForkJoinPool pool(3);
         bool threw = false;
         try {
             // One iteration runs on the caller alone.
@@ -105,5 +103,63 @@ MODULE(fork_join_pool, {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         });
         GREATER(std::popcount(lanesSeen.load()), 1);
+    });
+
+    // MafiaNet's interest rebuild runs on the pool through this.
+    IT("runs MafiaNet's parallel loops, every index once", {
+        Framework::Utils::ForkJoinPool pool(3);
+        MafiaNet::ParallelExecutor &executor = pool;
+        std::vector<std::atomic<int>> hits(300);
+        executor.ParallelFor(static_cast<unsigned int>(hits.size()), [](void *context, unsigned int index) {
+            (*static_cast<std::vector<std::atomic<int>> *>(context))[index].fetch_add(1);
+        }, &hits);
+        int wrong = 0;
+        for (const auto &hit : hits) {
+            wrong += hit.load() != 1;
+        }
+        EQUALS(wrong, 0);
+    });
+
+    IT("finishes every parallel index before it rethrows the first failure", {
+        Framework::Utils::ForkJoinPool pool(3);
+        std::atomic<int> ran {0};
+        bool threw = false;
+        try {
+            pool.ParallelFor(64, [](void *context, unsigned int index) {
+                static_cast<std::atomic<int> *>(context)->fetch_add(1);
+                if (index % 8 == 0) {
+                    throw std::runtime_error("index failed");
+                }
+            }, &ran);
+        }
+        catch (const std::runtime_error &) {
+            threw = true;
+        }
+        EQUALS(threw, true);
+        EQUALS(ran.load(), 64);
+    });
+
+    IT("runs a parallel loop on the caller while another thread has the workers", {
+        Framework::Utils::ForkJoinPool pool(2);
+        std::atomic<bool> started {false};
+        std::atomic<bool> release {false};
+        std::thread owner([&] {
+            pool.Run(3, [&](uint32_t, uint32_t) {
+                started = true;
+                while (!release) {
+                    std::this_thread::yield();
+                }
+            });
+        });
+        while (!started) {
+            std::this_thread::yield();
+        }
+        std::atomic<int> ran {0};
+        pool.ParallelFor(16, [](void *context, unsigned int) {
+            static_cast<std::atomic<int> *>(context)->fetch_add(1);
+        }, &ran);
+        EQUALS(ran.load(), 16);
+        release = true;
+        owner.join();
     });
 });

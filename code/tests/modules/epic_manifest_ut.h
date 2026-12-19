@@ -18,8 +18,6 @@
 #include <string>
 
 MODULE(epic_manifest, {
-    using namespace Framework::External::Epic;
-
     // GetManifestsDir resolves under %PROGRAMDATA%, so point that at a scratch folder of this run's own.
     const char *previous           = std::getenv("PROGRAMDATA");
     const std::string savedProgram = previous ? previous : "";
@@ -30,22 +28,22 @@ MODULE(epic_manifest, {
     _putenv_s("PROGRAMDATA", programData.string().c_str());
 
     IT("leaves no manifests folder behind when Epic isn't installed", {
-        EQUALS(EnsureManifestsDir() == ManifestsDirStatus::NoLauncher, true);
+        EQUALS(Framework::External::Epic::EnsureManifestsDir() == Framework::External::Epic::ManifestsDirStatus::NoLauncher, true);
         EQUALS(std::filesystem::exists(launcherData), false);
     });
 
     IT("reports a failure when Epic's data folder isn't a folder", {
         std::filesystem::create_directories(launcherData.parent_path());
         std::ofstream(launcherData).put('x');
-        EQUALS(EnsureManifestsDir() == ManifestsDirStatus::CreateFailed, true);
+        EQUALS(Framework::External::Epic::EnsureManifestsDir() == Framework::External::Epic::ManifestsDirStatus::CreateFailed, true);
         std::filesystem::remove(launcherData);
     });
 
     IT("creates the manifests folder the Epic launcher dropped", {
         std::filesystem::create_directories(launcherData);
-        EQUALS(EnsureManifestsDir() == ManifestsDirStatus::Created, true);
-        EQUALS(std::filesystem::is_directory(GetManifestsDir()), true);
-        EQUALS(EnsureManifestsDir() == ManifestsDirStatus::Present, true);
+        EQUALS(Framework::External::Epic::EnsureManifestsDir() == Framework::External::Epic::ManifestsDirStatus::Created, true);
+        EQUALS(std::filesystem::is_directory(Framework::External::Epic::GetManifestsDir()), true);
+        EQUALS(Framework::External::Epic::EnsureManifestsDir() == Framework::External::Epic::ManifestsDirStatus::Present, true);
     });
 
     IT("finds a title the eglv2 launcher logged, by its last complete record", {
@@ -68,10 +66,10 @@ MODULE(epic_manifest, {
         const auto installU8 = install.u8string();
         const std::string installUtf8(installU8.begin(), installU8.end());
         nlohmann::json record = {{"installationId", "ID1"}, {"complete", false}, {"dir", installUtf8}, {"artifactId", "app1"}, {"namespace", "ns1"}, {"itemId", "item1"}, {"launchExecutable", "Title.exe"}};
-        std::ofstream log(GetInstallationsLog(), std::ios::binary);
+        std::ofstream log(Framework::External::Epic::GetInstallationsLog(), std::ios::binary);
         log << R"({"version":1,"entries":0})" << '\n' << record.dump() << '\n' << "not json" << '\n';
         log.flush();
-        EQUALS(FindInstalledApp("Title.exe").IsValid(), false);
+        EQUALS(Framework::External::Epic::FindInstalledApp("Title.exe").IsValid(), false);
 
         record["complete"]             = true;
         record["parentInstallationId"] = nullptr;
@@ -81,24 +79,24 @@ MODULE(epic_manifest, {
         addOn["parentInstallationId"]  = "ID1";
         log << record.dump() << '\n' << addOn.dump() << '\n';
         log.flush();
-        const auto app = FindInstalledApp("", "app1");
+        const auto app = Framework::External::Epic::FindInstalledApp("", "app1");
         EQUALS(app.installLocation, installUtf8);
         EQUALS(app.catalogNamespace, std::string("ns1"));
         EQUALS(app.catalogItemId, std::string("item1"));
-        EQUALS(FindInstalledApp("C:\\x\\title.EXE").appName, std::string("app1"));
-        EQUALS(FindInstalledApp("", "addon1").IsValid(), false);
+        EQUALS(Framework::External::Epic::FindInstalledApp("C:\\x\\title.EXE").appName, std::string("app1"));
+        EQUALS(Framework::External::Epic::FindInstalledApp("", "addon1").IsValid(), false);
 
         record["deleted"] = true;
         log << record.dump() << '\n';
         log.close();
-        EQUALS(FindInstalledApp("", "app1").IsValid(), false);
+        EQUALS(Framework::External::Epic::FindInstalledApp("", "app1").IsValid(), false);
 
         record.erase("deleted");
-        std::ofstream(GetInstallationsLog(), std::ios::binary | std::ios::app) << record.dump() << '\n';
-        EQUALS(FindInstalledApp("", "app1").IsValid(), true);
+        std::ofstream(Framework::External::Epic::GetInstallationsLog(), std::ios::binary | std::ios::app) << record.dump() << '\n';
+        EQUALS(Framework::External::Epic::FindInstalledApp("", "app1").IsValid(), true);
 
         std::filesystem::remove_all(install);
-        EQUALS(FindInstalledApp("", "app1").IsValid(), false);
+        EQUALS(Framework::External::Epic::FindInstalledApp("", "app1").IsValid(), false);
     });
 
     _putenv_s("PROGRAMDATA", savedProgram.c_str());

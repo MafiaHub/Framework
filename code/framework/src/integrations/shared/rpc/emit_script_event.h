@@ -21,7 +21,7 @@ namespace Framework::Integrations::Shared::RPC {
     // RPC payload forwarding a named scripting event (with a JSON payload) to the other peer's
     // resource layer. See networking/rpc/rpc.h for the dispatch model.
     //
-    // Both strings go as a 32-bit length and the bytes. RakString's 16-bit length cut anything past
+    // Both strings go as a 32-bit length and the bytes. MafiaNet 0.x RakString's 16-bit length cut anything past
     // 64 KiB without a word, which the receiver then saw as an empty or malformed payload.
     struct EmitScriptEvent {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("Framework::EmitScriptEvent");

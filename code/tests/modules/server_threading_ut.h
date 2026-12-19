@@ -12,6 +12,7 @@
 
 #include "core_modules.h"
 #include "integrations/server/instance.h"
+#include "networking/replication/replication_manager.h"
 #include "scripting/resource/resource_manager.h"
 #include "utils/crypto.h"
 #include "utils/path.h"
@@ -146,10 +147,8 @@ namespace ServerThreadingTest {
 } // namespace ServerThreadingTest
 
 MODULE(server_threading, {
-    using ServerThreadingTest::Server;
-
     IT("starts a server with the thread pools it was asked for and shares them with the game", {
-        Server server;
+        ServerThreadingTest::Server server;
         const bool up = server.Start("fw_server_threading_pools", 3, 2);
         EQUALS(up, true);
         if (!up) {
@@ -173,7 +172,7 @@ MODULE(server_threading, {
     });
 
     IT("runs background work off the tick thread and its completion inside a tick", {
-        Server server;
+        ServerThreadingTest::Server server;
         const bool up = server.Start("fw_server_threading_background", 0, 2);
         EQUALS(up, true);
         if (!up) {
@@ -198,7 +197,7 @@ MODULE(server_threading, {
     });
 
     IT("answers a tick-thread web route from inside the server's tick", {
-        Server server;
+        ServerThreadingTest::Server server;
         const bool up = server.Start("fw_server_threading_route", 0, 1);
         EQUALS(up, true);
         if (!up) {
@@ -209,7 +208,7 @@ MODULE(server_threading, {
         server.GetWebserver()->RegisterTickThreadRequest("/world", [&](const httplib::Request &, httplib::Response &res) {
             onTick = std::this_thread::get_id() == tickThread;
             // The replicated world, which only the tick thread may read.
-            res.set_content(std::to_string(Framework::CoreModules::GetReplication()->GetConnectionCount()), "text/plain");
+            res.set_content(std::to_string(Framework::CoreModules::GetReplication()->GetWorld().IdsOf<Framework::Networking::Replication::AnyEntity>().size()), "text/plain");
         });
 
         std::atomic<int> status {0};
@@ -236,7 +235,7 @@ MODULE(server_threading, {
     });
 
     IT("packages every client resource at boot, then a hot reload off the tick thread", {
-        Server server;
+        ServerThreadingTest::Server server;
         const bool up = server.Start("fw_server_threading_reload", 3, 2);
         EQUALS(up, true);
         if (!up) {
@@ -249,7 +248,7 @@ MODULE(server_threading, {
         }),
             true);
 
-        Server::Write(server.root / "resources" / "demo" / "client.js", "console.log('two, changed');");
+        ServerThreadingTest::Server::Write(server.root / "resources" / "demo" / "client.js", "console.log('two, changed');");
         EQUALS(static_cast<bool>(server.GetScriptingModule()->GetResourceManager()->RestartResource("demo")), true);
 
         // The restart returned without the package having been rebuilt on this thread: what clients are

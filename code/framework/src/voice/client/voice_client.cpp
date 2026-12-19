@@ -716,7 +716,7 @@ namespace Framework::Voice {
 
         _voice.GetActiveSpeakers(_activeSpeakers);
 
-        for (unsigned i = 0; i < _activeSpeakers.Size(); i++) {
+        for (size_t i = 0; i < _activeSpeakers.size(); i++) {
             const MafiaNet::RakNetGUID guid = _activeSpeakers[i];
             const uint64_t speaker          = static_cast<uint64_t>(MafiaNet::ToPeerGuid(guid));
 

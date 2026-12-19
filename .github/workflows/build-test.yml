@@ -93,6 +93,12 @@ jobs:
           echo "Building with:"; gcc --version; g++ --version
         if: runner.os == 'Linux'
 
+      - name: Install tools on macOS
+        run: |
+          # libsodium's vcpkg port builds with autotools on macOS and refuses to configure without them.
+          brew install autoconf autoconf-archive automake libtool
+        if: runner.os == 'macOS'
+
       - name: Set up CMake
         uses: lukka/get-cmake@latest
         with:
@@ -141,16 +147,17 @@ jobs:
         run: |
           cmake --build build --target RunFrameworkTests
 
-  # The threading tests under ThreadSanitizer (-DFW_SANITIZE=thread). MafiaNet is built from source
-  # with the same instrumentation, so a race across the library boundary shows both sides; the
-  # pinned archive is not instrumented. A report in Framework code always fails the job.
+  # The threading tests under ThreadSanitizer (-DFW_SANITIZE=thread). MafiaNet comes from its
+  # release's ThreadSanitizer archive (static libraries with the same instrumentation, built with the
+  # GCC of ubuntu-24.04), so a race across the library boundary shows both sides; the pinned archive
+  # is not instrumented. A report in Framework code always fails the job.
   #
-  # What is suppressed: the races MafiaNet baselines itself, in ci/tsan.supp of the checkout built
-  # here. RakPeer's public getters read connection state its network thread owns without a lock,
+  # What is suppressed: the races MafiaNet baselines itself, in ci/tsan.supp, which the archive
+  # ships as share/MafiaNet/tsan.supp. RakPeer's public getters read connection state its network thread owns without a lock,
   # by design, and that file is where MafiaNet records them, so the job fails on a new race and
   # not on those. The Framework carries no suppression for MafiaNet code: one that file does not
-  # cover is fixed or baselined there. cmake/tsan.supp is for other third-party code and holds
-  # no entry today; Tracy's start-up race is avoided with -DFW_PROFILING=OFF instead.
+  # cover is fixed or baselined there. cmake/tsan.supp is for other third-party code (spdlog,
+  # flecs); Tracy's start-up race is avoided with -DFW_PROFILING=OFF instead.
   tsan:
     name: ThreadSanitizer
     runs-on: ubuntu-latest
@@ -158,13 +165,14 @@ jobs:
     # A release is tested against the pinned MafiaNet archive, which this job does not use.
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     env:
-      # The MafiaNet tag to build. It follows MAFIANET_PIN_VERSION in cmake/MafiaNetPin.cmake:
-      # raise the two together.
-      MAFIANET_REF: v0.26.0
+      # The MafiaNet release whose ThreadSanitizer archive is used, and that archive's SHA-256. They
+      # follow MAFIANET_PIN_VERSION in cmake/MafiaNetPin.cmake: raise them together.
+      MAFIANET_VERSION: 1.0.2
+      MAFIANET_TSAN_SHA256: 261be5013697267f98ea55fabde8e3652df9928cfd8065dd1f9e91cc2ce4acd9
       # Modules that start V8 (server_*, resource*, node_*, engine and the rest of scripting) are
       # left out: libnode is not instrumented. A term selects every module whose name contains it,
       # so each one here is also a module's whole name, which the run step checks.
-      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,delegation,replication_threads,replication_parallel,network_packets,packet_drain,voice_positions,transform_batch,interest_scale
+      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions
       NO_COLOR: 1
     steps:
       - name: Checkout repository
@@ -174,19 +182,11 @@ jobs:
           submodules: ${{ secrets.FW_SERVICES_PAT != '' && 'recursive' || 'false' }}
           token: ${{ secrets.FW_SERVICES_PAT || github.token }}
 
-      - name: Checkout MafiaNet
-        uses: actions/checkout@v5
-        with:
-          repository: MafiaHub/MafiaNet
-          ref: ${{ env.MAFIANET_REF }}
-          path: .mafianet-src
-          persist-credentials: false
-
       - name: Install tools
         run: |
           sudo apt-get update
-          # autoconf/automake/libtool: see the build job. libssl-dev is for the MafiaNet build.
-          sudo apt-get install -y ninja-build build-essential g++ libcurl4-openssl-dev libssl-dev autoconf autoconf-archive automake libtool
+          # autoconf/automake/libtool: see the build job. libsodium-dev is what the MafiaNet archive links.
+          sudo apt-get install -y ninja-build build-essential g++ libcurl4-openssl-dev libssl-dev libsodium-dev autoconf autoconf-archive automake libtool
           echo "Building with:"; gcc --version; g++ --version
 
       # Ubuntu 24.04 runners use 32 bits of mmap randomisation, which older TSan runtimes cannot
@@ -199,21 +199,13 @@ jobs:
         with:
           cmakeVersion: "~3.31.0"
 
-      # Release, static: the one configuration the Framework maps every build type onto
-      # (vendors/CMakeLists.txt). Its flags are RelWithDebInfo's, as in MafiaNet's own TSan
-      # preset: the baseline names functions that are inlined, and the reports only show those
-      # frames with debug information.
-      - name: Build MafiaNet with ThreadSanitizer
+      - name: Download MafiaNet with ThreadSanitizer
         run: |
-          cmake -S .mafianet-src -B "${RUNNER_TEMP}/mafianet-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_C_FLAGS_RELEASE=-O2 -g -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g -DNDEBUG" \
-            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
-            -DMAFIANET_SANITIZER=thread \
-            -DMAFIANET_BUILD_SHARED=OFF -DMAFIANET_BUILD_STATIC=ON \
-            -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/mafianet-prefix"
-          cmake --build "${RUNNER_TEMP}/mafianet-build"
-          cmake --install "${RUNNER_TEMP}/mafianet-build"
+          name="MafiaNet-${MAFIANET_VERSION}-linux-x86_64-tsan"
+          curl -fsSL -o "${RUNNER_TEMP}/${name}.tar.gz" "https://github.com/MafiaHub/MafiaNet/releases/download/v${MAFIANET_VERSION}/${name}.tar.gz"
+          echo "${MAFIANET_TSAN_SHA256}  ${RUNNER_TEMP}/${name}.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${name}.tar.gz" -C "${RUNNER_TEMP}"
+          mv "${RUNNER_TEMP}/${name}" "${RUNNER_TEMP}/mafianet-prefix"
 
       # Restored only: the packages are the ones the Linux build job saves.
       - name: Restore the vcpkg binary cache
@@ -250,7 +242,7 @@ jobs:
       - name: Run the threading tests
         run: |
           set -o pipefail
-          cat cmake/tsan.supp .mafianet-src/ci/tsan.supp > "${RUNNER_TEMP}/tsan.supp"
+          cat cmake/tsan.supp "${RUNNER_TEMP}/mafianet-prefix/share/MafiaNet/tsan.supp" > "${RUNNER_TEMP}/tsan.supp"
           export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:suppressions=${RUNNER_TEMP}/tsan.supp"
           build/bin/FrameworkTests 2>&1 | tee tsan.log
           if grep -q 'WARNING: ThreadSanitizer' tsan.log; then

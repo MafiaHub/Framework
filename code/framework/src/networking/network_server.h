@@ -23,12 +23,13 @@
 #include <atomic>
 #include <chrono>
 #include <mafianet/peer_interface.h>
+#include <mafianet/session_admission.h>
 #include <mafianet/types.h>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -37,11 +38,10 @@ namespace Framework::Networking::Replication {
 } // namespace Framework::Networking::Replication
 
 namespace Framework::Networking {
-    using ClientGuidCallback      = fu2::function<void(MafiaNet::RakNetGUID) const>;
-    using ConnectionReadyCallback = fu2::function<void(int, MafiaNet::RakNetGUID) const>;
-    // A connection request awaiting a decision. identity is nullopt when the request carried no
-    // framework identity (another build, or not a framework client); the request is still the
-    // callee's to answer.
+    using ClientGuidCallback = fu2::function<void(MafiaNet::RakNetGUID) const>;
+    // A connection request awaiting a decision, its build token already matched. identity is nullopt
+    // when the rest of the request is not a framework identity; the request is still the callee's
+    // to answer.
     using SessionRequestCallback = fu2::function<void(MafiaNet::RakNetGUID, const std::optional<RPC::ClientIdentity> &) const>;
 
     // How the server holds connections while the admission gate decides on them. Waiting
@@ -63,8 +63,6 @@ namespace Framework::Networking {
         PacketCallback _onPlayerConnectCallback;
         std::string _sessionConfig;
         DisconnectPacketCallback _onPlayerDisconnectCallback;
-        ClientGuidCallback _onClientAuthenticatedCallback;
-        ConnectionReadyCallback _onConnectionReadyCallback;
 
         SessionRequestCallback _onSessionRequestCallback;
         ClientGuidCallback _onSessionAbandonedCallback;
@@ -74,22 +72,9 @@ namespace Framework::Networking {
         // last and never held across a call out of this class.
         mutable std::mutex _clientsMutex;
 
-        // Guids whose build challenge passed — the gate keeping unverified peers out of replication.
-        std::unordered_set<uint64_t> _authenticatedClients;
-
         // Identities from the session request, kept for the connection's lifetime.
         std::unordered_map<uint64_t, RPC::ClientIdentity> _peerIdentities;
 
-        // Ready events of connections that were kicked, for the thread that handles packets to
-        // delete before its next one: ReadyEvent belongs to that thread.
-        std::vector<int> _staleReadyEvents;
-        std::atomic<bool> _anyStaleReadyEvents {false};
-        void DeleteStaleReadyEvents();
-        void BeforeReceive() override {
-            DeleteStaleReadyEvents();
-        }
-
-        bool _replicationRPCsRegistered = false;
         // Set when a packet thread starts on this server: the handler table and the world's
         // registered states are read there without a lock, so nothing is added to them afterwards.
         std::atomic<bool> _registrationsClosed {false};
@@ -108,6 +93,8 @@ namespace Framework::Networking {
         void NoteShortPayload(RPC::Identifier identifier, MafiaNet::RakNetGUID guid);
 
         void ClearClientState(MafiaNet::RakNetGUID guid);
+        // Whether a session payload carries this server's build token.
+        bool BuildTokenMatches(std::string_view sessionPayload) const;
 
       public:
         NetworkServer(): NetworkPeer() {}
@@ -115,8 +102,7 @@ namespace Framework::Networking {
         [[nodiscard]] Utils::Result<void, Error> Init(const std::string &host, int32_t port, int32_t maxPlayers, const std::string &password = "", const AdmissionSettings &admission = {});
         void Shutdown() override;
 
-        // The tick's share of networking: interest, delegation, the state-bag flush and the
-        // replication pass. It receives nothing: packets are handled by whoever calls DrainPackets,
+        // The tick's share of networking: one pass of the replicated world (ReplicationManager::Update). It receives nothing: packets are handled by whoever calls DrainPackets,
         // a PacketThread on a running server.
         void Update() override;
 
@@ -157,44 +143,37 @@ namespace Framework::Networking {
         // or hostile one decodes to: every BitStream read says whether it got its bits.
         void RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, Sender, Replication::World &)> handler);
 
-        // Signal an RPC to every connected system except one (typically the originator) — the
-        // server-authoritative relay primitive, since RPC4::Signal has no exclusion parameter. The
-        // bitstream holds the already-written RPC arguments.
-        void SignalExcept(RPC::Identifier identifier, MafiaNet::BitStream &bs, MafiaNet::RakNetGUID excludeGUID, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered, Channel channel = Channel::Events);
-
         int GetPing(MafiaNet::RakNetGUID guid) const override;
         std::string GetAddress(MafiaNet::RakNetGUID guid) const override;
 
-        bool IsAuthenticated(MafiaNet::RakNetGUID guid) const {
-            const std::lock_guard guard(_clientsMutex);
-            return _authenticatedClients.contains(guid.g);
-        }
-
         // Answer a connection request. Accepting sends the session payload (SetSessionConfig) and
         // makes the connection real on both sides; refusing ends the attempt, and the client reads
-        // the reason as written. Either is ignored for a request that is no longer waiting.
-        void AcceptSession(MafiaNet::RakNetGUID guid);
+        // the reason as written. Either is ignored for a request that is no longer waiting. Accepting
+        // claims a slot at once: Full leaves the request waiting (for a status, a retry or a refusal),
+        // Expired means it is gone. Reserved may take any free slot.
+        MafiaNet::SessionAcceptResult AcceptSession(MafiaNet::RakNetGUID guid, MafiaNet::ConnectionSlot slot = MafiaNet::ConnectionSlot::Public);
         void RejectSession(MafiaNet::RakNetGUID guid, const std::string &reason);
 
         // A line for a client whose request is still waiting; restarts its session timeout on both
         // ends. Ignored once the request is decided or gone.
         void SendSessionStatus(MafiaNet::RakNetGUID guid, const std::string &status);
 
-        // Connected players, which is what maxPlayers bounds. Waiting requests are not among them.
+        // Connections, which is what the peer's slots bound: joined players and those still
+        // downloading. Waiting requests are not among them.
         uint32_t GetPlayerCount() const;
 
-        // Start replicating to an authenticated peer (idempotent). Replication begins for no peer
-        // until this is called — connections are not auto-managed (see Init).
-        void PushReplicationConnection(MafiaNet::RakNetGUID guid);
+        // MafiaNet's roster of game joins (RakPeerInterface::AcceptPlayer): a connection becomes a
+        // player when it joins the world, and stops being one when it disconnects. maxPlayers bounds
+        // the roster. AcceptPlayer returns the existing id for a connection already on it, and
+        // nullopt for one that is gone or closing.
+        std::optional<MafiaNet::PlayerId> AcceptPlayer(MafiaNet::RakNetGUID guid);
+        bool IsPlayer(MafiaNet::RakNetGUID guid) const;
+        uint32_t GetJoinedPlayerCount() const;
 
         // Payload MafiaNet answers every connection request with, before either side reports a
         // connection. Opaque bytes; set it before the first client connects. False (and unpublished)
         // if it exceeds MAXIMUM_SESSION_CONFIG_SIZE.
         bool SetSessionConfig(std::string payload);
-
-        const std::string &GetSessionConfig() const noexcept {
-            return _sessionConfig;
-        }
 
         // Send a Kick RPC then close the connection.
         void KickPlayer(MafiaNet::RakNetGUID guid, DisconnectionReason reason, const std::string &customReason = "") override;
@@ -210,12 +189,8 @@ namespace Framework::Networking {
             return it != _peerIdentities.end() ? std::optional<RPC::ClientIdentity>(it->second) : std::nullopt;
         }
 
-        // Per-connection ReadyEvent id, derived from the slot so both ends agree without coordination.
-        static int ReadyEventId(MafiaNet::RakNetGUID guid) {
-            return static_cast<int>(guid.systemIndex);
-        }
-
-        // A client asked to join. The request waits, holding no player slot, until AcceptSession or
+        // A client whose build token matched asked to join (a mismatch is refused with
+        // kWrongVersionRefusal before this). The request waits, holding no player slot, until AcceptSession or
         // RejectSession answers it -- or until it is abandoned.
         void SetOnSessionRequestCallback(SessionRequestCallback callback) {
             _onSessionRequestCallback = std::move(callback);
@@ -226,6 +201,7 @@ namespace Framework::Networking {
             _onSessionAbandonedCallback = std::move(callback);
         }
 
+        // An admitted connection is up: its build token matched and the session was accepted.
         void SetOnPlayerConnectCallback(PacketCallback callback) {
             _onPlayerConnectCallback = std::move(callback);
         }
@@ -234,14 +210,6 @@ namespace Framework::Networking {
             _onPlayerDisconnectCallback = std::move(callback);
         }
 
-        // Fired when a peer's build challenge succeeds (integration responds with ServerResources).
-        void SetOnClientAuthenticatedCallback(ClientGuidCallback callback) {
-            _onClientAuthenticatedCallback = std::move(callback);
-        }
-
-        void SetOnConnectionReadyCallback(ConnectionReadyCallback callback) {
-            _onConnectionReadyCallback = std::move(callback);
-        }
     };
 
     template <RPC::Payload T>

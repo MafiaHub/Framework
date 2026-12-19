@@ -19,18 +19,10 @@
 #include <string>
 
 MODULE(gui_resources, {
-    using Framework::GUI::Resources::DirectoryProvider;
-    using Framework::GUI::Resources::MemoryProvider;
-    using Framework::GUI::Resources::MemoryStream;
-    using Framework::GUI::Resources::MimeTypeForPath;
-    using Framework::GUI::Resources::MimeTypeIsTextual;
-    using Framework::GUI::Resources::NormalizeResourcePath;
-    using Framework::GUI::Resources::ResourceStat;
-
     // Returns the normalized path, or "!" when it was rejected.
     auto normalize = [](const std::string &urlPath) -> std::string {
         std::string out;
-        return NormalizeResourcePath(urlPath, out) ? out : "!";
+        return Framework::GUI::Resources::NormalizeResourcePath(urlPath, out) ? out : "!";
     };
 
     // Under the working directory, which is the build tree. Removed again by the
@@ -118,47 +110,47 @@ MODULE(gui_resources, {
     // --- MIME types ---
 
     IT("types the things a page is actually made of", {
-        STREQUALS(MimeTypeForPath("index.html").c_str(), "text/html");
-        STREQUALS(MimeTypeForPath("menu/app.js").c_str(), "text/javascript");
-        STREQUALS(MimeTypeForPath("menu/app.mjs").c_str(), "text/javascript");
-        STREQUALS(MimeTypeForPath("menu.css").c_str(), "text/css");
-        STREQUALS(MimeTypeForPath("app.wasm").c_str(), "application/wasm");
-        STREQUALS(MimeTypeForPath("site.webmanifest").c_str(), "application/manifest+json");
-        STREQUALS(MimeTypeForPath("font.woff2").c_str(), "font/woff2");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("index.html").c_str(), "text/html");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("menu/app.js").c_str(), "text/javascript");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("menu/app.mjs").c_str(), "text/javascript");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("menu.css").c_str(), "text/css");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("app.wasm").c_str(), "application/wasm");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("site.webmanifest").c_str(), "application/manifest+json");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("font.woff2").c_str(), "font/woff2");
     });
 
     IT("is case insensitive about the extension", {
-        STREQUALS(MimeTypeForPath("LOGO.PNG").c_str(), "image/png");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("LOGO.PNG").c_str(), "image/png");
     });
 
     IT("falls back to octet-stream without a usable extension", {
-        STREQUALS(MimeTypeForPath("LICENSE").c_str(), "application/octet-stream");
-        STREQUALS(MimeTypeForPath("archive.7z").c_str(), "application/octet-stream");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("LICENSE").c_str(), "application/octet-stream");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("archive.7z").c_str(), "application/octet-stream");
         // The dot belongs to a directory, so the file itself has no extension.
-        STREQUALS(MimeTypeForPath("v1.2/README").c_str(), "application/octet-stream");
+        STREQUALS(Framework::GUI::Resources::MimeTypeForPath("v1.2/README").c_str(), "application/octet-stream");
     });
 
     IT("recognizes which types need a charset", {
-        EQUALS(MimeTypeIsTextual("text/html"), true);
-        EQUALS(MimeTypeIsTextual("text/html; v=1"), true);
-        EQUALS(MimeTypeIsTextual("application/json"), true);
-        EQUALS(MimeTypeIsTextual("image/svg+xml"), true);
-        EQUALS(MimeTypeIsTextual("image/png"), false);
-        EQUALS(MimeTypeIsTextual("application/wasm"), false);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("text/html"), true);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("text/html; v=1"), true);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("application/json"), true);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("image/svg+xml"), true);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("image/png"), false);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("application/wasm"), false);
     });
 
     IT("matches a media type regardless of its case", {
         // A provider override is whatever its caller passed, and this decides
         // whether a charset is sent.
-        EQUALS(MimeTypeIsTextual("Application/JSON"), true);
-        EQUALS(MimeTypeIsTextual("TEXT/HTML; Charset=x"), true);
-        EQUALS(MimeTypeIsTextual("Image/PNG"), false);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("Application/JSON"), true);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("TEXT/HTML; Charset=x"), true);
+        EQUALS(Framework::GUI::Resources::MimeTypeIsTextual("Image/PNG"), false);
     });
 
     // --- streams ---
 
     IT("reads a memory stream to completion in chunks", {
-        MemoryStream stream("abcdefghij");
+        Framework::GUI::Resources::MemoryStream stream("abcdefghij");
         char buffer[4] = {};
         EQUALS(stream.Read(buffer, 4), 4);
         EQUALS(stream.Read(buffer, 4), 4);
@@ -168,7 +160,7 @@ MODULE(gui_resources, {
     });
 
     IT("skips within a memory stream and clamps at the end", {
-        MemoryStream stream("abcdefghij");
+        Framework::GUI::Resources::MemoryStream stream("abcdefghij");
         EQUALS(stream.Skip(4), 4);
         char buffer[2] = {};
         EQUALS(stream.Read(buffer, 2), 2);
@@ -180,17 +172,17 @@ MODULE(gui_resources, {
     // --- providers ---
 
     IT("serves bytes held in memory and reports their size", {
-        MemoryProvider provider("test");
+        Framework::GUI::Resources::MemoryProvider provider("test");
         provider.Set("index.html", "<html>hi</html>", "text/html");
 
-        ResourceStat stat;
+        Framework::GUI::Resources::ResourceStat stat;
         auto stream = provider.Open("index.html", stat);
         EQUALS(stream != nullptr, true);
         EQUALS(stat.size, 15u);
         STREQUALS(stat.mimeType.c_str(), "text/html");
         STREQUALS(drain(*stream).c_str(), "<html>hi</html>");
 
-        ResourceStat missing;
+        Framework::GUI::Resources::ResourceStat missing;
         EQUALS(provider.Open("nope.html", missing) == nullptr, true);
         EQUALS(provider.Erase("index.html"), true);
         EQUALS(provider.Open("index.html", missing) == nullptr, true);
@@ -202,17 +194,17 @@ MODULE(gui_resources, {
         writeFile(sandbox / "ui" / "assets" / "app.js", "console.log(1);");
         writeFile(sandbox / "secret.txt", "do not serve me");
 
-        DirectoryProvider provider(sandbox / "ui");
+        Framework::GUI::Resources::DirectoryProvider provider(sandbox / "ui");
         provider.MarkImmutable("assets/");
 
-        ResourceStat stat;
+        Framework::GUI::Resources::ResourceStat stat;
         auto page = provider.Open("index.html", stat);
         EQUALS(page != nullptr, true);
         EQUALS(stat.size, 17u);
         EQUALS(stat.immutable, false);
         STREQUALS(drain(*page).c_str(), "<html>menu</html>");
 
-        ResourceStat assetStat;
+        Framework::GUI::Resources::ResourceStat assetStat;
         auto asset = provider.Open("assets/app.js", assetStat);
         EQUALS(asset != nullptr, true);
         EQUALS(assetStat.immutable, true);
@@ -220,9 +212,9 @@ MODULE(gui_resources, {
     });
 
     IT("refuses to serve anything outside the directory root", {
-        DirectoryProvider provider(sandbox / "ui");
+        Framework::GUI::Resources::DirectoryProvider provider(sandbox / "ui");
 
-        ResourceStat stat;
+        Framework::GUI::Resources::ResourceStat stat;
         // Normalization refuses this shape already; the provider refuses it again
         // against the resolved path, the only guard a symlink out of the root
         // ever meets.
@@ -233,9 +225,9 @@ MODULE(gui_resources, {
     });
 
     IT("skips forward in a file and clamps at its end", {
-        DirectoryProvider provider(sandbox / "ui");
+        Framework::GUI::Resources::DirectoryProvider provider(sandbox / "ui");
 
-        ResourceStat stat;
+        Framework::GUI::Resources::ResourceStat stat;
         auto asset = provider.Open("assets/app.js", stat);
         EQUALS(asset != nullptr, true);
         EQUALS(asset->Skip(8), 8);
@@ -248,9 +240,9 @@ MODULE(gui_resources, {
     IT("releases the file once the stream is dropped", {
         // The handle is held for the life of the response, so dropping the stream
         // has to release the file. A failed cleanup here is what proves it does not.
-        DirectoryProvider provider(sandbox / "ui");
+        Framework::GUI::Resources::DirectoryProvider provider(sandbox / "ui");
 
-        ResourceStat stat;
+        Framework::GUI::Resources::ResourceStat stat;
         auto page = provider.Open("index.html", stat);
         EQUALS(page != nullptr, true);
         page.reset();

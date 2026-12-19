@@ -276,11 +276,13 @@ namespace Framework::Integrations::Client {
         // Loaded on first use; see InstanceOptions::accountKeyPath.
         std::optional<Framework::Networking::AccountKey> _accountKey;
 
-        // Handshake state carried from ServerResources until the ReadyEvent spawn barrier completes.
-        int _readyEventId {};
+        // Handshake state carried from ServerResources until the spawn barrier (ClientSpawnReady /
+        // ServerSpawnReady) completes.
         float _serverTickRate {};
-        // One-shot latch so a stray ready-event completion can't re-run the mod's finalization.
+        // One-shot latch so a stray or repeated ServerSpawnReady can't re-run the mod's finalization.
         bool _connectionFinalized {};
+        // ClientSpawnReady went out on this connection: only then is a ServerSpawnReady expected.
+        bool _spawnReadySent {};
         bool _spawnBarrierArmed {};
         bool _projectSpawnReady {};
 

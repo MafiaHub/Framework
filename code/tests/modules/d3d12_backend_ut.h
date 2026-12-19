@@ -16,13 +16,11 @@
 #include <vector>
 
 namespace D3D12BackendTests {
-    using Microsoft::WRL::ComPtr;
-
     // Stands in for the game's swapchain. After Free() it models freed memory: the game
     // destroyed it and kept ticking, and any call into it is a use-after-free.
     class FakeSwapChain final: public IDXGISwapChain3 {
-        ComPtr<ID3D12Device> _device;
-        ComPtr<ID3D12Resource> _buffer;
+        Microsoft::WRL::ComPtr<ID3D12Device> _device;
+        Microsoft::WRL::ComPtr<ID3D12Resource> _buffer;
         DXGI_SWAP_CHAIN_DESC1 _desc {};
         bool _freed = false;
 
@@ -215,12 +213,12 @@ namespace D3D12BackendTests {
     };
 
     struct Device {
-        ComPtr<ID3D12Device> device;
-        ComPtr<ID3D12CommandQueue> queue;
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
 
         bool Create() {
-            ComPtr<IDXGIFactory4> factory;
-            ComPtr<IDXGIAdapter> adapter;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+            Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
             if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)))) {
                 return false;
             }
@@ -235,7 +233,7 @@ namespace D3D12BackendTests {
     // The backend on a queue the test can hold up, like a GPU that has fallen behind.
     struct Overlay {
         Device warp;
-        ComPtr<ID3D12Fence> gate;
+        Microsoft::WRL::ComPtr<ID3D12Fence> gate;
         std::unique_ptr<FakeSwapChain> chain;
         Framework::Graphics::D3D12Backend backend;
         // Frames Begin handed out while a list it promises has finished still ran.
@@ -285,20 +283,18 @@ namespace D3D12BackendTests {
 } // namespace D3D12BackendTests
 
 MODULE(d3d12_backend, {
-    using namespace D3D12BackendTests;
-
     IT("answers back buffer queries without touching a swapchain the game already freed", {
-        Device warp;
+        D3D12BackendTests::Device warp;
         EQUALS(warp.Create(), true);
 
-        FakeSwapChain chain(warp.device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720);
+        D3D12BackendTests::FakeSwapChain chain(warp.device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720);
         Framework::Graphics::RendererConfiguration opts {};
         opts.d3d12.swapchain    = &chain;
         opts.d3d12.commandQueue = warp.queue.Get();
 
         Framework::Graphics::D3D12Backend backend;
         EQUALS(backend.Init(opts), true);
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_B8G8R8A8_UNORM, 1280, 720), true);
 
         // ResizeBuffers keeps the pointer; the next frame picks the change up.
         chain.Resize(DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080);
@@ -309,18 +305,18 @@ MODULE(d3d12_backend, {
         const bool drained = backend.WaitForGpu();
         EQUALS(acquired, true);
         EQUALS(drained, true);
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
 
         // The game frees its swapchain (exit, mode change) and keeps ticking before any Present.
         chain.Free();
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_R10G10B10A2_UNORM, 1920, 1080), true);
         EQUALS(backend.GetCurrentFrameIndex(), 1u);
         EQUALS(chain.callsAfterFree, 0);
 
         // The next Present hands over the replacement.
-        FakeSwapChain replacement(warp.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440);
+        D3D12BackendTests::FakeSwapChain replacement(warp.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440);
         backend.SetSwapChain(&replacement);
-        EQUALS(HasBackBuffer(backend, DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440), true);
+        EQUALS(D3D12BackendTests::HasBackBuffer(backend, DXGI_FORMAT_R16G16B16A16_FLOAT, 2560, 1440), true);
 
         backend.Shutdown();
         EQUALS(chain.callsAfterFree, 0);
@@ -329,7 +325,7 @@ MODULE(d3d12_backend, {
     // Each test below lets the queue run and drains it before any check can fail.
 
     IT("draws every present of 4x frame generation while the GPU is three game frames behind", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
 
         constexpr UINT64 kPresents = 60;
@@ -354,7 +350,7 @@ MODULE(d3d12_backend, {
     });
 
     IT("skips frames without waiting while the GPU is stuck, and draws again after it", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
         const int contexts = overlay.backend.NumFramesInFlight();
 
@@ -381,21 +377,21 @@ MODULE(d3d12_backend, {
     });
 
     IT("holds the command queue from Init to Shutdown, as the game may free its own first", {
-        Overlay freedFirst;
+        D3D12BackendTests::Overlay freedFirst;
         EQUALS(freedFirst.Create(), true);
         const bool held    = freedFirst.warp.queue.Reset() > 0;
         const bool drained = held && freedFirst.backend.WaitForGpu();
         EQUALS(held, true);
         EQUALS(drained, true);
 
-        Overlay freedLast;
+        D3D12BackendTests::Overlay freedLast;
         EQUALS(freedLast.Create(), true);
         freedLast.backend.Shutdown();
         EQUALS(freedLast.warp.queue.Reset(), 0ul);
     });
 
     IT("draws on a replacement swapchain with more buffers than the first", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
         const bool acquired = overlay.Frame(5);
         const bool drained  = overlay.backend.WaitForGpu();
@@ -404,7 +400,7 @@ MODULE(d3d12_backend, {
     });
 
     IT("draws again after a command list that failed to close", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
 
         overlay.backend.Begin();
@@ -432,10 +428,10 @@ MODULE(d3d12_backend, {
         desc.MipLevels        = 1;
         desc.SampleDesc.Count = 1;
         desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        ComPtr<ID3D12Resource> written;
+        Microsoft::WRL::ComPtr<ID3D12Resource> written;
         overlay.warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&written));
         overlay.backend.Begin();
-        ComPtr<ID3D12GraphicsCommandList2> list;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list;
         overlay.backend.GetGraphicsCommandList()->QueryInterface(IID_PPV_ARGS(&list));
         const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write {written->GetGPUVirtualAddress(), 42};
         list->WriteBufferImmediate(1, &write, nullptr);
@@ -453,9 +449,9 @@ MODULE(d3d12_backend, {
     });
 
     IT("stops drawing once the device is removed", {
-        Overlay overlay;
+        D3D12BackendTests::Overlay overlay;
         EQUALS(overlay.Create(), true);
-        ComPtr<ID3D12Device5> device;
+        Microsoft::WRL::ComPtr<ID3D12Device5> device;
         EQUALS(SUCCEEDED(overlay.warp.device.As(&device)), true);
 
         const bool before = overlay.Frame(0);

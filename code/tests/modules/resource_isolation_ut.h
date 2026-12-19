@@ -97,8 +97,6 @@ namespace ResourceIsolationTest {
 } // namespace ResourceIsolationTest
 
 MODULE(resource_isolation, {
-    using namespace Framework::Scripting;
-
     IT("stops a resource's worker threads when the resource stops", {
         TestManagerHelper::Cleanup();
         const auto heartbeat = std::filesystem::temp_directory_path() / "fw_resource_worker_heartbeat.txt";
@@ -107,11 +105,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("worker-owner", "const { Worker } = require('node:worker_threads');"
                                                              "globalThis.worker = new Worker(\"const fs = require('node:fs'); setInterval(() => fs.appendFileSync('" + path + "', '.'), 5);\", { eval: true });");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("worker-owner"), true);
@@ -145,11 +143,11 @@ MODULE(resource_isolation, {
             server.listen(47311, '127.0.0.1', () => __record('listening', __recorded('listening') + 1));
         )");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         TestManagerHelper::Recorded()["listening"] = 0;
         EQUALS(manager.DiscoverResources(), 1u);
@@ -189,11 +187,11 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("short-lived", "");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
 
         v8::Isolate *disposed  = nullptr;
@@ -218,11 +216,11 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("prober", "globalThis.kept = [new Probe(), new Probe(), new Probe()];");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager, ResourceIsolationTest::InstallProbe);
         engine.AddRuntimeDisposingListener([](v8::Isolate *isolate) { ResourceIsolationTest::ProbeClasses().erase(isolate); });
         ResourceIsolationTest::Probe::alive = 0;
@@ -244,11 +242,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("globals-first", "globalThis.shared = 'first';");
         ResourceIsolationTest::WriteResource("globals-second", "__record('sawShared', typeof globalThis.shared === 'undefined' ? 0 : 1);");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("globals-first"), true);
@@ -274,11 +272,11 @@ MODULE(resource_isolation, {
             });
         )");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("shop"), true);
@@ -307,11 +305,11 @@ MODULE(resource_isolation, {
             Events.emit('audit');
         )");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("bank"), true);
@@ -331,11 +329,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("echo", "Messages.handle('next', (payload, reply) => reply({ n: payload.n + 1 }));");
         ResourceIsolationTest::WriteResource("asker", "Messages.request('echo', 'next', { n: 1 }).then((answer) => __record('answer', answer.n), () => __record('answer', -100));");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("echo"), true);
@@ -353,16 +351,16 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("faulty", "setTimeout(() => { throw new Error('boom'); }, 1);");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("faulty"), true);
 
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (errors.empty() && std::chrono::steady_clock::now() < deadline) {
             engine.Tick();
@@ -392,18 +390,18 @@ MODULE(resource_isolation, {
         )");
         ResourceIsolationTest::WriteResource("bystander", "let beats = 0; setInterval(() => __record('bystanderBeats', ++beats), 1);");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("bystander"), true);
         EQUALS((bool)manager.StartResource("recovering"), true);
         EQUALS(TestManagerHelper::RecordedValue("loads"), 0);
 
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto errorDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (errors.empty() && std::chrono::steady_clock::now() < errorDeadline) {
             engine.Tick();
@@ -414,7 +412,7 @@ MODULE(resource_isolation, {
         STREQUALS(errors[0].resourceName.c_str(), "recovering");
         // The server drains native errors after the Node tick has unwound.
         manager.HandleResourceRuntimeError(errors[0].resourceName, errors[0].errorMessage);
-        EQUALS(manager.GetResourceState("recovering") == ResourceState::Error, true);
+        EQUALS(manager.GetResourceState("recovering") == Framework::Scripting::ResourceState::Error, true);
         EQUALS(engine.GetResourceRuntime("recovering") == nullptr, true);
 
         // Both entry-point and helper changes must be seen, and the next runtime
@@ -466,17 +464,17 @@ MODULE(resource_isolation, {
         )", "\"revive\"");
         TestManagerHelper::CreateTestResource("continuing", R"({"name":"continuing","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"continue"}})");
         TestManagerHelper::CreateTestScript("continuing", "main.js", "let beats = 0; setInterval(() => __record('continueBeats', ++beats), 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("continuing"), true);
         EQUALS((bool)manager.StartResource("stopping"), true);
         EQUALS(TestManagerHelper::EvalInt(engine, "globalThis.staleReviver = Exports.get('stopping', 'revive'); 1"), 1);
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (errors.empty() && std::chrono::steady_clock::now() < deadline) {
             engine.Tick();
@@ -511,11 +509,11 @@ MODULE(resource_isolation, {
     IT("does not retire a runtime recovered synchronously by an error listener", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("inline-recovery", "__record('inlineLoads', __recorded('inlineLoads') + 1); Exports.register('version', __recorded('inlineLoads'));", "\"version\"");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         bool recovered = false;
         manager.AddOnResourceError([&](const std::string &name, const std::string &) {
@@ -544,18 +542,18 @@ MODULE(resource_isolation, {
                 Events.emit('left', 2).catch((error) => __record('awaitedFailures', error instanceof AggregateError ? error.errors.length : -2));
             }, 1);
         )");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("listener"), true);
         EQUALS((bool)manager.StartResource("announcer"), true);
 
         // Settle both emissions, then give an unhandled rejection the ticks it would take to surface.
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         for (int settledTicks = 0; settledTicks < 50 && std::chrono::steady_clock::now() < deadline;) {
             engine.Tick();
@@ -592,11 +590,11 @@ MODULE(resource_isolation, {
             });
         )");
         ResourceIsolationTest::WriteResource("watcher", "Events.on('resourceStop', (name) => __record('watcherSaw_' + name, 1));");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         std::vector<std::string> stopped;
         manager.AddOnResourceStopped([&](const std::string &name) {
@@ -606,7 +604,7 @@ MODULE(resource_isolation, {
         EQUALS((bool)manager.StartResource("watcher"), true);
         EQUALS((bool)manager.StartResource("dependent"), true);
 
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (errors.empty() && std::chrono::steady_clock::now() < deadline) {
             engine.Tick();
@@ -617,9 +615,9 @@ MODULE(resource_isolation, {
         STREQUALS(errors[0].resourceName.c_str(), "base");
         manager.HandleResourceRuntimeError(errors[0].resourceName, errors[0].errorMessage);
 
-        EQUALS(manager.GetResourceState("base") == ResourceState::Error, true);
+        EQUALS(manager.GetResourceState("base") == Framework::Scripting::ResourceState::Error, true);
         EQUALS(engine.GetResourceRuntime("base") == nullptr, true);
-        EQUALS(manager.GetResourceState("dependent") == ResourceState::Stopped, true);
+        EQUALS(manager.GetResourceState("dependent") == Framework::Scripting::ResourceState::Stopped, true);
         EQUALS(manager.IsResourceRunning("watcher"), true);
         // Every resource heard both stops, so none keeps references into them; both cleaned up after themselves.
         EQUALS(TestManagerHelper::RecordedValue("watcherSaw_dependent"), 1);
@@ -643,16 +641,16 @@ MODULE(resource_isolation, {
         )");
         TestManagerHelper::CreateTestResource("rider", R"({"name":"rider","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"flaky"}]}})");
         TestManagerHelper::CreateTestScript("rider", "main.js", "__record('riderLoads', __recorded('riderLoads') + 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("rider"), true);
 
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto errorDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (errors.empty() && std::chrono::steady_clock::now() < errorDeadline) {
             engine.Tick();
@@ -686,11 +684,11 @@ MODULE(resource_isolation, {
         TestManagerHelper::CreateTestScript("twice", "main.js", "__record('twiceLoads', __recorded('twiceLoads') + 1);");
         TestManagerHelper::CreateTestResource("follower", R"({"name":"follower","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"twice"}]}})");
         TestManagerHelper::CreateTestScript("follower", "main.js", "__record('followerLoads', __recorded('followerLoads') + 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         // A client dispatches errors from inside the tick a stop pumps; this delivers one at that point.
         int twiceStops = 0;
@@ -705,7 +703,7 @@ MODULE(resource_isolation, {
 
         manager.HandleResourceRuntimeError("twice", "first error");
         EQUALS(twiceStops, 1);
-        EQUALS(manager.GetResourceState("twice") == ResourceState::Error, true);
+        EQUALS(manager.GetResourceState("twice") == Framework::Scripting::ResourceState::Error, true);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!manager.IsResourceRunning("follower") && std::chrono::steady_clock::now() < deadline) {
             manager.ProcessScheduledRestarts();
@@ -727,18 +725,18 @@ MODULE(resource_isolation, {
         TestManagerHelper::CreateTestScript("kept", "main.js", "__record('keptLoads', __recorded('keptLoads') + 1);");
         TestManagerHelper::CreateTestResource("dropped", R"({"name":"dropped","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"early"}]}})");
         TestManagerHelper::CreateTestScript("dropped", "main.js", "__record('droppedLoads', __recorded('droppedLoads') + 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 3u);
         EQUALS((bool)manager.StartResource("kept"), true);
         EQUALS((bool)manager.StartResource("dropped"), true);
 
         manager.HandleResourceRuntimeError("early", "early fixture");
-        EQUALS(manager.GetResourceState("early") == ResourceState::Error, true);
+        EQUALS(manager.GetResourceState("early") == Framework::Scripting::ResourceState::Error, true);
         // Stopped again while it is down: it stays down when what it depends on comes back.
         EQUALS((bool)manager.StopResource("dropped"), true);
         EQUALS((bool)manager.StartResource("early"), true);
@@ -766,11 +764,11 @@ MODULE(resource_isolation, {
         TestManagerHelper::CreateTestScript("relapse", "main.js", "__record('relapseLoads', __recorded('relapseLoads') + 1);");
         TestManagerHelper::CreateTestResource("patient", R"({"name":"patient","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"relapse"}]}})");
         TestManagerHelper::CreateTestScript("patient", "main.js", "__record('patientLoads', __recorded('patientLoads') + 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         bool relapse = false;
         manager.AddOnResourceStarted([&](const std::string &name) {
@@ -802,11 +800,11 @@ MODULE(resource_isolation, {
     IT("only logs an error for a resource an earlier error already stopped", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("retired", "// empty script");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         int reported = 0;
         manager.AddOnResourceError([&reported](const std::string &, const std::string &) {
@@ -818,7 +816,7 @@ MODULE(resource_isolation, {
         manager.HandleResourceRuntimeError("retired", "first error");
         manager.HandleResourceRuntimeError("retired", "queued behind the first");
         EQUALS(reported, 1);
-        EQUALS(manager.GetResourceState("retired") == ResourceState::Error, true);
+        EQUALS(manager.GetResourceState("retired") == Framework::Scripting::ResourceState::Error, true);
         STREQUALS(manager.GetResource("retired")->GetErrorMessage().c_str(), "first error");
 
         manager.StopAll();
@@ -828,16 +826,16 @@ MODULE(resource_isolation, {
     IT("tells an error from a runtime that has since been replaced from one of the runtime running now", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("replaced", "setTimeout(() => { throw new Error('old runtime fixture'); }, 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("replaced"), true);
 
-        std::vector<NodeEngine::PendingUncaughtError> errors;
+        std::vector<Framework::Scripting::NodeEngine::PendingUncaughtError> errors;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (errors.empty() && std::chrono::steady_clock::now() < deadline) {
             engine.Tick();
@@ -859,11 +857,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("revived", "__record('revivedLoads', __recorded('revivedLoads') + 1);");
         TestManagerHelper::CreateTestResource("leaner", R"({"name":"leaner","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"revived"}]}})");
         TestManagerHelper::CreateTestScript("leaner", "main.js", "__record('leanerLoads', __recorded('leanerLoads') + 1);");
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         manager.AddOnResourceError([&](const std::string &name, const std::string &) {
             manager.StartResource(name);
@@ -886,11 +884,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("quitter", "setTimeout(() => { process.exit(3); __record('afterExit', 1); }, 1);");
         ResourceIsolationTest::WriteResource("bystander", "let beats = 0; setInterval(() => __record('beats', ++beats), 1);");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("quitter"), true);
@@ -923,11 +921,11 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("early-quitter", "process.exit(0); __record('afterExit', 1);");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("early-quitter"), false);
@@ -944,11 +942,11 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("opener", "__record('fd', require('node:fs').openSync(__filename, 'r'));");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("opener"), true);
@@ -982,11 +980,11 @@ MODULE(resource_isolation, {
             });
         )");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("scheduler"), true);
@@ -1002,10 +1000,10 @@ MODULE(resource_isolation, {
     });
 
     IT("sandboxes every resource's runtime when the engine is sandboxed", {
-        NodeEngineOptions options;
+        Framework::Scripting::NodeEngineOptions options;
         options.sandboxed = true;
-        NodeEngine engine(options);
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeEngine engine(options);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         EQUALS(engine.CreateResourceRuntime("boxed"), true);
         STREQUALS(NodeTest::Eval(*engine.GetResourceRuntime("boxed"), "try { require('node:fs'); 'loaded' } catch (e) { e.message }").c_str(), "Module 'node:fs' is not available in sandbox mode");
 
@@ -1019,11 +1017,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("stopped", "Events.on('probe', () => {});");
         ResourceIsolationTest::WriteResource("prober", "Events.on('resourceStart', (name) => { if (name === 'prober') { Events.emit('probe'); __record('emitReturned', 1); } });");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         ResourceIsolationTest::StopTarget() = &manager;
         TestManagerHelper::RegisterEvents(engine, manager, ResourceIsolationTest::InstallStop);
         // Freed while the emission still ran, the snapshot would release its handle into a disposed isolate.
@@ -1054,19 +1052,19 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("hanger", "Events.on('hang', () => new Promise(() => {})); Events.emit('hang');");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
-        const size_t before = Builtins::Events::GetWaitingEmissionCount();
+        const size_t before = Framework::Scripting::Builtins::Events::GetWaitingEmissionCount();
         EQUALS((bool)manager.StartResource("hanger"), true);
-        EQUALS(Builtins::Events::GetWaitingEmissionCount(), before + 1);
+        EQUALS(Framework::Scripting::Builtins::Events::GetWaitingEmissionCount(), before + 1);
 
         EQUALS((bool)manager.StopResource("hanger"), true);
-        EQUALS(Builtins::Events::GetWaitingEmissionCount(), before);
+        EQUALS(Framework::Scripting::Builtins::Events::GetWaitingEmissionCount(), before);
 
         engine.Shutdown();
         TestManagerHelper::Cleanup();
@@ -1079,11 +1077,11 @@ MODULE(resource_isolation, {
             Events.on('resourceStop', async (name) => { if (name === 'stop-quitter') await new Promise((resolve) => setTimeout(resolve, 50)); });
         )");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("stop-quitter"), true);
@@ -1107,11 +1105,11 @@ MODULE(resource_isolation, {
         ResourceIsolationTest::WriteResource("start-quitter", "Exports.register('api', { ready: true }); Events.on('resourceStart', async (name) => { if (name === 'start-quitter') { await null; process.exit(0); } });", "\"api\"");
         ResourceIsolationTest::WriteResource("bystander", "let beats = 0; setInterval(() => __record('beats', ++beats), 1);");
 
-        NodeEngine engine;
-        EQUALS(engine.Init(), ScriptingError::SCRIPTING_NONE);
-        ResourceManagerConfig config;
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = TestManagerHelper::GetTestResourcePath();
-        ResourceManager manager(&engine, config);
+        Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("bystander"), true);

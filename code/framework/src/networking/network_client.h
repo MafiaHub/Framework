@@ -32,7 +32,6 @@ namespace Framework::Networking {
 
         PacketCallback _onPlayerConnectedCallback;
         DisconnectPacketCallback _onPlayerDisconnectedCallback;
-        fu2::function<void(int eventId) const> _onConnectionReadyCallback;
         fu2::function<void() const> _onInitialReplicationDownloadedCallback;
         fu2::function<void(const std::string &status) const> _onSessionStatusCallback;
         bool _initialReplicationDownloadComplete {};
@@ -46,7 +45,6 @@ namespace Framework::Networking {
       public:
         NetworkClient();
 
-        using NetworkPeer::GetNetworkIDManager;
         // A client's handlers take the payload and the packet. Protected in NetworkPeer so that a
         // server cannot register this form; see NetworkPeer::RegisterRPC.
         using NetworkPeer::RegisterRawRPC;
@@ -66,7 +64,9 @@ namespace Framework::Networking {
         bool HandlePacket(uint8_t packetID, MafiaNet::Packet *packet) override;
 
         // sessionPayload rides the connection request (MafiaNet's session handshake): it is what the
-        // server's admission gate decides on before either side reports a connection.
+        // server's admission gate decides on before either side reports a connection. It is an
+        // encoded RPC::ClientIdentity whose buildToken the server checks first; left empty, the
+        // client sends an identity holding only its build token (SetBuildToken), which must be set.
         [[nodiscard]] Utils::Result<void, Error> Connect(const std::string &host, int32_t port, const std::string &password = "", const std::string &sessionPayload = "");
 
         [[nodiscard]] Utils::Result<void, Error> Disconnect();
@@ -85,6 +85,10 @@ namespace Framework::Networking {
             return _initialReplicationDownloadComplete;
         }
 
+        // Called by the replication layer once the server's initial world snapshot has been applied.
+        // Fires the initial-download callback once per connection.
+        void NotifyInitialReplicationDownloaded();
+
         void SetOnPlayerConnectedCallback(PacketCallback callback) {
             _onPlayerConnectedCallback = std::move(callback);
         }
@@ -93,15 +97,10 @@ namespace Framework::Networking {
             _onPlayerDisconnectedCallback = std::move(callback);
         }
 
-        // Fired when the spawn barrier completes — the client activates replication and finalizes.
         // A line from the server's admission gate while the connection request waits for its answer.
         // Remote text, bounded by MafiaNet's session payload size and nothing else.
         void SetOnSessionStatusCallback(fu2::function<void(const std::string &status) const> callback) {
             _onSessionStatusCallback = std::move(callback);
-        }
-
-        void SetOnConnectionReadyCallback(fu2::function<void(int eventId) const> callback) {
-            _onConnectionReadyCallback = std::move(callback);
         }
 
         void SetOnInitialReplicationDownloadedCallback(fu2::function<void() const> callback) {
