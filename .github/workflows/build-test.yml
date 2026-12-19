@@ -151,11 +151,11 @@ jobs:
           cmake --build build --target FrameworkTests
           cd build/code/tests
           fails=0
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             FW_TEST_FILTER=server_packet_thread ../../bin/FrameworkTests.exe > storm.txt 2>&1 || fails=$((fails + 1))
-            echo "run $i: $(grep -E 'connect/disconnect cycles|storm client|storm server|\[FAIL\]' storm.txt | tr '\n' ' ')"
+            echo "run $i: $(grep -E 'storm client|storm server|\[FAIL\]' storm.txt | tr '\n' ' ')"
           done
-          echo "packet-thread runs failed: $fails of 30"
+          echo "packet-thread runs failed: $fails of 60"
 
       - name: Run the tests
         run: |
