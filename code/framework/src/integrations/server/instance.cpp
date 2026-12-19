@@ -299,20 +299,9 @@ namespace Framework::Integrations::Server {
             // A text label streams exactly as far as it draws. Held to its own range, labels are
             // filed apart and never widen what every other viewer queries.
             replication->SetInterestUsesEntityRange(Framework::Networking::Replication::EntityTypeId<Framework::Networking::Replication::Entities::TextLabelEntity>(), true);
-            // Replication owns connection teardown: when a peer drops, it notifies the game (avatar
-            // still resolvable) just before destroying and broadcasting the destruction of the avatar.
-            replication->SetOnClientDisconnect([this, replication](MafiaNet::PeerGuid guid) {
-                bool ready = false;
-                {
-                    const std::lock_guard guard(_connectionsMutex);
-                    ready = _readyPlayerGuids.contains(static_cast<uint64_t>(guid));
-                }
-                if (ready) {
-                    GuardOverride("OnPlayerDisconnect", static_cast<uint64_t>(guid), [&] {
-                        OnPlayerDisconnect(guid, replication->GetWorld());
-                    });
-                }
-            });
+            // The avatar of a connection that ended is destroyed by replication, in the pass that
+            // follows the handling of its disconnection packet: the mod is told there, first (see
+            // SetOnPlayerDisconnectCallback in InitNetworkingMessages).
         }
 
         // Voice relay: attaches RakVoice to the live peer, so it must come up after the networking
@@ -809,6 +798,16 @@ namespace Framework::Integrations::Server {
         net->SetOnPlayerDisconnectCallback([this, net](MafiaNet::Packet *packet, Framework::Networking::DisconnectionReason reason, const std::string &) {
             const auto guid = packet->guid;
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Disconnecting peer {}, reason: {}", guid.g, static_cast<uint32_t>(reason));
+
+            // The mod first, while everything of the player is still there: its avatar (replication
+            // keeps the connection's entity, and so the avatar, until this packet is let go of), its
+            // identity, its voice state. Whoever OnPlayerConnect was called for is told, ready or not,
+            // however the connection ended: MafiaNet names the player that left its roster with it.
+            if (packet->playerId != MafiaNet::PlayerId {}) {
+                GuardOverride("OnPlayerDisconnect", guid.g, [&] {
+                    OnPlayerDisconnect(MafiaNet::ToPeerGuid(guid), net->GetReplicationManager()->GetWorld());
+                });
+            }
             {
                 const std::lock_guard guard(_connectionsMutex);
                 _armedSpawnBarrierGuids.erase(guid.g);
@@ -820,10 +819,8 @@ namespace Framework::Integrations::Server {
             _assetFileServer.Revoke(guid.g);
             net->GetReplicationManager()->SetAdmitted(MafiaNet::ToPeerGuid(guid), false);
             _clientEventLimits.erase(guid.g);
-
-            // Player notification and avatar teardown run in the replication pass that sees the
-            // connection end (ReplicationManager's OnClientDisconnect); here we just finalise it.
-            net->GetPeer()->CloseConnection(guid, true);
+            // The connection itself is already gone, which is what this packet says: closing the guid
+            // here would close the connection the same client has made since.
         });
 
         // The client's half of the spawn barrier: its initial replication is applied and its project

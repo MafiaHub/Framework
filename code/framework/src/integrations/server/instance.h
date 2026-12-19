@@ -463,6 +463,11 @@ namespace Framework::Integrations::Server {
         // The five below are called where the packet that caused them is handled, on the packet
         // thread, with no entity held: an override reaches entities through `world`, by handle
         // (networking/replication/world.h), and anything else it touches guards itself.
+        // OnPlayerDisconnect is called once for every player OnPlayerConnect was called for, ready or
+        // not, however the connection ended (left, kicked, lost), before anything kept for it is
+        // dropped: its avatar (GetViewerId) and its identity (GetPeerIdentity) are still there, and
+        // the avatar is destroyed after the override returns. Not at shutdown, for those still
+        // connected: see PreShutdown.
         virtual void OnPlayerConnect(const PlayerConnectionData &data, Framework::Networking::Replication::World &world) {
             (void)data, (void)world;
         }

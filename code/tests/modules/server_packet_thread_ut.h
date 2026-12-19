@@ -164,6 +164,14 @@ namespace ServerPacketThreadTest {
         std::atomic<int> slowDone {0};
         std::atomic<int> connects {0};
         std::atomic<int> disconnects {0};
+        // What OnPlayerDisconnect saw of the player leaving: its avatar, and whether it was still there.
+        std::atomic<uint64_t> leftAvatar {0};
+        std::atomic<bool> leftAvatarAlive {false};
+        std::atomic<bool> leftIdentityKnown {false};
+        std::atomic<int> leftOnScripts {0};
+        // Where OnPlayerConnect and OnPlayerDisconnect ran.
+        std::vector<std::thread::id> joinThreads;
+        std::vector<std::thread::id> leftThreads;
         std::atomic<int> holds {0};
         std::atomic<int> ranOnScripts {0};
         // Where a script's native call (noteThread) ran, and how long the handler that wrote a state bag took.
@@ -316,10 +324,30 @@ namespace ServerPacketThreadTest {
             }
             Replication()->SetOwner(avatar.Entity(), data.guid);
             Replication()->SetViewer(data.guid, avatar.Id());
+            {
+                const std::lock_guard guard(mutex);
+                joinThreads.push_back(std::this_thread::get_id());
+            }
             ++connects;
         }
 
-        void OnPlayerDisconnect(MafiaNet::PeerGuid, Framework::Networking::Replication::World &) override {
+        void OnPlayerDisconnect(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &world) override {
+            const uint64_t avatar = Replication()->GetViewerId(guid);
+            leftAvatar            = avatar;
+            leftAvatarAlive       = avatar != 0 && world.Exists(avatar);
+            leftIdentityKnown     = Net()->GetPeerIdentity(MafiaNet::ToGuid(guid)).has_value();
+            {
+                const std::lock_guard guard(mutex);
+                leftThreads.push_back(std::this_thread::get_id());
+            }
+            // As a mod tears a leaving player down: where scripts run, and waited for, with the player
+            // handed to them while it can still be read.
+            RunOnScriptThread([this, avatar] {
+                Framework::Scripting::EngineScope scope(GetScriptingModule()->GetEngine());
+                std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(scope.Isolate(), avatar)};
+                GetScriptingModule()->GetResourceManager()->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), "playerLeft", args);
+                ++leftOnScripts;
+            });
             ++disconnects;
         }
 
@@ -445,6 +473,8 @@ namespace ServerPacketThreadTest {
         bool joined         = false;
         bool ready          = false;
         bool readySignalled = false;
+        // Set before connecting: the client joins and never reports its world loaded.
+        bool neverReady = false;
         std::vector<uint32_t> pongs;
         // Messages sent with an acknowledgement asked for that the server has acknowledged.
         int acknowledged            = 0;
@@ -513,7 +543,7 @@ namespace ServerPacketThreadTest {
         void Update() {
             net.Update();
             // The spawn barrier, as the client instance lowers it: the world it was sent is in.
-            if (joined && !readySignalled && net.IsInitialReplicationDownloadComplete()) {
+            if (joined && !neverReady && !readySignalled && net.IsInitialReplicationDownloadComplete()) {
                 readySignalled = true;
                 Framework::Networking::RPC::ClientSpawnReady spawnReady;
                 net.SendRPC(spawnReady, server);
@@ -829,6 +859,223 @@ MODULE(server_packet_thread, {
         EQUALS(threads[0] == threads[1], true);
         // Connecting was handled there too, by the mod's override.
         EQUALS(server.connects.load(), 1);
+        server.Stop();
+    });
+
+    // The reported regression: scripts were never told a player left, so what they kept for it stayed,
+    // and went to whoever was given its id next.
+    IT("tells the mod a player left, once, on the packet thread, with the player still whole", {
+        ServerPacketThreadTest::Server server;
+        // What a gamemode does to save a leaving player: reads who it is and what it has, from the event.
+        const bool up = server.Start("fw_packet_thread_left", R"(
+            const fs = require('node:fs');
+            Events.on('playerLeft', (player) => { fs.writeFileSync('$ROOT/left', `${player.id}:${player.accountId}:${player.position.x}`); });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client client;
+        const bool in = Join(server, client);
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        const uint64_t avatar = server.Replication()->GetViewerId(client.Guid());
+        const auto identity   = server.Net()->GetPeerIdentity(client.net.GetPeer()->GetMyGUID());
+        EQUALS(identity.has_value(), true);
+        if (!identity) {
+            break;
+        }
+        const std::string expected = std::to_string(avatar) + ":" + Framework::Networking::AccountIdOf(identity->publicKey) + ":0";
+        (void)client.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return server.disconnects.load() == 1 && !server.Replication()->GetWorld().Exists(avatar);
+        }),
+            true);
+        EQUALS(server.disconnects.load(), 1);
+        EQUALS(server.leftAvatar.load(), avatar);
+        EQUALS(server.leftAvatarAlive.load(), true);
+        EQUALS(server.leftIdentityKnown.load(), true);
+        EQUALS(server.leftOnScripts.load(), 1);
+        // The script read the player's id, proven account and pose while handling the event.
+        std::string seen;
+        std::ifstream(server.Marker("left")) >> seen;
+        STREQUALS(seen.c_str(), expected.c_str());
+        // Where the join was handled, which is not the thread that ticks.
+        std::vector<std::thread::id> joined;
+        std::vector<std::thread::id> left;
+        {
+            const std::lock_guard guard(server.mutex);
+            joined = server.joinThreads;
+            left   = server.leftThreads;
+        }
+        EQUALS(joined.size(), static_cast<size_t>(1));
+        EQUALS(left.size(), static_cast<size_t>(1));
+        if (joined.size() != 1 || left.size() != 1) {
+            break;
+        }
+        EQUALS(left[0] == joined[0], true);
+        EQUALS(left[0] != std::this_thread::get_id(), true);
+        // Not a second time, and nothing of the connection is kept.
+        PumpFor(server, {}, std::chrono::milliseconds(100));
+        EQUALS(server.disconnects.load(), 1);
+        EQUALS(server.Net()->GetPeerIdentity(client.net.GetPeer()->GetMyGUID()).has_value(), false);
+        EQUALS(server.Replication()->GetViewerId(client.Guid()), static_cast<uint64_t>(0));
+        server.Stop();
+    });
+
+    IT("tells the mod a kicked player left, with the player still whole", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_left_kicked");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client client;
+        const bool in = Join(server, client);
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        const uint64_t avatar = server.Replication()->GetViewerId(client.Guid());
+        server.Net()->KickPlayer(client.net.GetPeer()->GetMyGUID(), Framework::Networking::DisconnectionReason::KICKED_CUSTOM, "out");
+        EQUALS(Pump(server, {&client}, [&] {
+            return server.disconnects.load() == 1 && client.disconnected && !server.Replication()->GetWorld().Exists(avatar);
+        }),
+            true);
+        EQUALS(server.disconnects.load(), 1);
+        EQUALS(server.leftAvatar.load(), avatar);
+        EQUALS(server.leftAvatarAlive.load(), true);
+        EQUALS(server.leftIdentityKnown.load(), true);
+        STREQUALS(client.disconnectReason.c_str(), "out");
+        server.Stop();
+    });
+
+    IT("tells the mod a player left whose connection was lost", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_left_lost");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        // Before the connection is made: it is given up on after a second and a half of silence.
+        server.Net()->GetPeer()->SetTimeoutTime(1500, MafiaNet::UNASSIGNED_SYSTEM_ADDRESS);
+        ServerPacketThreadTest::Client client;
+        const bool in = Join(server, client);
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        const uint64_t avatar = server.Replication()->GetViewerId(client.Guid());
+        // The client goes without a word, as a crashed game or a pulled cable does.
+        client.net.GetPeer()->CloseConnection(client.server, false);
+        EQUALS(Pump(server, {}, [&] {
+            return server.disconnects.load() == 1 && !server.Replication()->GetWorld().Exists(avatar);
+        }),
+            true);
+        EQUALS(server.disconnects.load(), 1);
+        EQUALS(server.leftAvatar.load(), avatar);
+        EQUALS(server.leftAvatarAlive.load(), true);
+        EQUALS(server.leftIdentityKnown.load(), true);
+        server.Stop();
+    });
+
+    // The other half of the report: a player was given the id of one who had left, and with it whatever a
+    // script still kept under that id.
+    // A player who leaves and comes straight back is on its way in again while the packet thread, kept by a
+    // slow handler, has yet to hear that it left.
+    IT("lets a player back in whose earlier disconnection is handled after it reconnected", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_left_back");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client blocker;
+        ServerPacketThreadTest::Client leaver;
+        const bool in = Join(server, blocker) && Join(server, leaver, {&blocker});
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        blocker.Send<ServerPacketThreadTest::Block>();
+        EQUALS(Pump(server, {&blocker, &leaver}, [&] {
+            return server.blocked.load();
+        }),
+            true);
+        (void)leaver.net.Disconnect();
+        EQUALS(leaver.Connect(server.port), true);
+        // Long enough for the server's network thread to have both the closure and the new request.
+        PumpFor(server, {&blocker, &leaver}, std::chrono::milliseconds(300));
+        EQUALS(server.disconnects.load(), 0);
+        server.release = true;
+        const bool back = Pump(server, {&blocker, &leaver}, [&] {
+            return leaver.ready && server.Replication()->GetViewerId(leaver.Guid()) != 0;
+        });
+        EQUALS(back, true);
+        EQUALS(leaver.disconnected, false);
+        EQUALS(server.disconnects.load(), 1);
+        EQUALS(server.connects.load(), 3);
+        server.Stop();
+    });
+
+    // OnPlayerConnect ran for it, so scripts know the player: they are told it left as well.
+    IT("tells the mod a player left who joined and never became ready", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_left_early");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client client;
+        client.neverReady = true;
+        EQUALS(client.Connect(server.port), true);
+        const bool joined = Pump(server, {&client}, [&] {
+            return server.connects.load() == 1 && client.net.IsInitialReplicationDownloadComplete();
+        });
+        EQUALS(joined, true);
+        if (!joined) {
+            break;
+        }
+        const uint64_t avatar = server.Replication()->GetViewerId(client.Guid());
+        EQUALS(avatar != 0, true);
+        (void)client.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return server.disconnects.load() == 1 && !server.Replication()->GetWorld().Exists(avatar);
+        }),
+            true);
+        EQUALS(server.disconnects.load(), 1);
+        EQUALS(server.leftAvatar.load(), avatar);
+        EQUALS(server.leftAvatarAlive.load(), true);
+        server.Stop();
+    });
+
+    // A connection that never joined was never a player: no script heard of it.
+    IT("does not tell the mod about a connection that left before joining", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_left_unjoined");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client client;
+        // Never answers the resource list with a join.
+        client.net.RegisterRPC<Framework::Networking::RPC::ServerResources>([](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *) {});
+        EQUALS(client.Connect(server.port), true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return client.connected && server.Net()->GetPlayerCount() == 1;
+        }),
+            true);
+        (void)client.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return server.Net()->GetPlayerCount() == 0 && server.Replication()->GetWorld().WithFlecs([](flecs::world &flecs) {
+                return flecs.count<MafiaNet::ecs::ConnectedClient>();
+            }) == 0;
+        }),
+            true);
+        EQUALS(server.connects.load(), 0);
+        EQUALS(server.disconnects.load(), 0);
         server.Stop();
     });
 
@@ -1483,6 +1730,8 @@ MODULE(server_packet_thread, {
         EQUALS(cleared, true);
         EQUALS(server.Replication()->GetViewerIds().size(), static_cast<size_t>(0));
         EQUALS(server.Count(Framework::Networking::Replication::EntityTypeId<ServerPacketThreadTest::Avatar>()), static_cast<size_t>(0));
+        // Everyone the mod was told had joined, it was told had left.
+        EQUALS(server.disconnects.load(), server.connects.load());
         fprintf(stderr, "server_packet_thread: %d connect/disconnect cycles took %.0f ms over %d ticks, longest gap between ticks %.1f ms; %d joined, %d left after being ready\n", cycles.load(), stormMs, stormTicks, stormGapMs,
             server.connects.load(), server.disconnects.load());
         server.Stop();
