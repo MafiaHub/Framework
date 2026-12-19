@@ -7,6 +7,7 @@
  */
 
 #include "state_bag.h"
+#include "entity.h"
 
 #include "../callback_scope.h"
 #include "../engine_helpers.h"
@@ -88,9 +89,15 @@ namespace Framework::Scripting::Builtins {
         return self != nullptr ? self->Resolve() : Held();
     }
 
+    StateBag::StateBag(uint64_t networkId): _id(networkId), _incarnation(Entity::IncarnationOf(networkId)) {}
+
     StateBag::Held StateBag::Resolve() const {
         auto *replication = CoreModules::GetReplication();
-        return replication != nullptr ? replication->GetWorld().Write<Networking::Replication::AnyEntity>(_id) : Held();
+        Held held         = replication != nullptr ? replication->GetWorld().Write<Networking::Replication::AnyEntity>(_id) : Held();
+        if (held && !Entity::IsIncarnation(_incarnation, held.Entity())) {
+            held.Reset();
+        }
+        return held;
     }
 
     bool StateBag::ToStateValue(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> input, Networking::Replication::StateValue &out) {
@@ -533,6 +540,10 @@ namespace Framework::Scripting::Builtins {
 
     v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId) {
         return GetClass(isolate).import_external(isolate, new StateBag(networkId));
+    }
+
+    v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId, std::optional<uint64_t> incarnation) {
+        return GetClass(isolate).import_external(isolate, new StateBag(networkId, incarnation));
     }
 
     void StateBag::UnregisterIsolate(v8::Isolate *isolate) {

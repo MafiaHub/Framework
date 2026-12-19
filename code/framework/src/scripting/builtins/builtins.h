@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <optional>
 #include <vector>
 
 // Conventions every builtin here follows — namespace, throw idiom, registration
@@ -73,6 +74,14 @@ namespace Framework::Scripting::Builtins {
                 const uint64_t id = handle->GetId();
                 bytes.resize(sizeof(id));
                 std::memcpy(bytes.data(), &id, sizeof(id));
+                // And which entity it names (Entity::GetIncarnation), when it keeps one: the copy names
+                // that entity, not whatever has the id by the time the value arrives.
+                if constexpr (requires { handle->GetIncarnation(); }) {
+                    if (const std::optional<uint64_t> incarnation = handle->GetIncarnation()) {
+                        bytes.resize(sizeof(id) * 2);
+                        std::memcpy(bytes.data() + sizeof(id), &*incarnation, sizeof(id));
+                    }
+                }
                 return true;
             },
             [](v8::Isolate *isolate, v8::Local<v8::Context>, const std::vector<uint8_t> &bytes) -> v8::MaybeLocal<v8::Value> {
@@ -82,7 +91,15 @@ namespace Framework::Scripting::Builtins {
                 // A handle wraps its id whether or not the entity is still there when the value arrives;
                 // a project's own handle may still refuse in its constructor.
                 try {
-                    return v8pp::class_<T>::create_object(isolate, id);
+                    v8::Local<v8::Object> object = v8pp::class_<T>::create_object(isolate, id);
+                    if constexpr (requires(T &made) { made.SetIncarnation(std::optional<uint64_t>()); }) {
+                        if (bytes.size() >= sizeof(id) * 2) {
+                            uint64_t incarnation = 0;
+                            std::memcpy(&incarnation, bytes.data() + sizeof(id), sizeof(incarnation));
+                            v8pp::class_<T>::unwrap_object(isolate, object)->SetIncarnation(incarnation);
+                        }
+                    }
+                    return object;
                 }
                 catch (const std::exception &ex) {
                     isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8(isolate, ex.what()).ToLocalChecked()));

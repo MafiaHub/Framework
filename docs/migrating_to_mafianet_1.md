@@ -78,7 +78,11 @@ value fits in 32 bits.
 - The server knows an entity's id only while replication runs. The server
   `Instance` starts replication before any resource runs.
 - A destroyed entity's id is reused once MafiaNet's quarantine is over. Keep
-  an id only as long as its entity lives.
+  an id only as long as its entity lives. A server script handle
+  (`Scripting::Builtins::Entity` and what derives from it) keeps the flecs
+  entity too (`World::Incarnation`), so it stays stale after the reuse: a
+  derived handle reaches its entity through `Resolve()` or `ResolveAs<T>()`,
+  not `World::Write(_id)`.
 - `IdOf(entity)` reads it; `World::Find(id)` resolves it.
 
 ## Admission

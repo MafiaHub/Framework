@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -32,14 +33,24 @@ namespace Framework::Scripting::Builtins {
     // Not constructible from script: there is no bag without an entity to hang it on.
     class StateBag final {
       public:
-        explicit StateBag(uint64_t networkId): _id(networkId) {}
+        // Names the entity its id names now, as an Entity handle does (Entity::IncarnationOf).
+        explicit StateBag(uint64_t networkId);
+        StateBag(uint64_t networkId, std::optional<uint64_t> incarnation): _id(networkId), _incarnation(incarnation) {}
 
         uint64_t GetId() const {
             return _id;
         }
+        std::optional<uint64_t> GetIncarnation() const {
+            return _incarnation;
+        }
+        void SetIncarnation(std::optional<uint64_t> incarnation) {
+            _incarnation = incarnation;
+        }
 
         static v8pp::class_<StateBag> &GetClass(v8::Isolate *isolate);
         static v8::Local<v8::Object> NewInstance(v8::Isolate *isolate, uint64_t networkId);
+        // The bag of the entity a handle names: its id and incarnation (Entity::GetIncarnation).
+        static v8::Local<v8::Object> NewInstance(v8::Isolate *isolate, uint64_t networkId, std::optional<uint64_t> incarnation);
         static void UnregisterIsolate(v8::Isolate *isolate);
 
         // Drops the change subscriptions a stopping resource registered, mirroring
@@ -79,6 +90,7 @@ namespace Framework::Scripting::Builtins {
         static Held ResolveFrom(const v8::FunctionCallbackInfo<v8::Value> &info);
 
         uint64_t _id = 0;
+        std::optional<uint64_t> _incarnation;
         inline static ClassCache<StateBag> _classes;
         // Every isolate's subscriptions in one table, which scripts change on their thread while a
         // change raised on another looks its listener up: under this mutex, never held while a

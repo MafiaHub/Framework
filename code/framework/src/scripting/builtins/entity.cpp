@@ -87,15 +87,16 @@ namespace Framework::Scripting::Builtins {
         return 0;
     }
 
+    // Held while the manager takes the entity again by id, so the id cannot name another meanwhile.
     void Entity::SetVirtualWorld(uint32_t world) {
-        if (auto *replication = CoreModules::GetReplication()) {
-            replication->SetVirtualWorld(_id, world);
+        if (const auto e = Resolve()) {
+            CoreModules::GetReplication()->SetVirtualWorld(_id, world);
         }
     }
 
     void Entity::SetVisibleTo(MafiaNet::PeerGuid target) {
-        if (auto *replication = CoreModules::GetReplication()) {
-            replication->SetStreamTarget(_id, target);
+        if (const auto e = Resolve()) {
+            CoreModules::GetReplication()->SetStreamTarget(_id, target);
         }
     }
 
@@ -160,7 +161,7 @@ namespace Framework::Scripting::Builtins {
                 auto stateGetter = v8::FunctionTemplate::New(isolate, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
                     auto *self = v8pp::class_<Entity>::unwrap_object(info.GetIsolate(), info.This());
                     if (self) {
-                        info.GetReturnValue().Set(StateBag::NewInstance(info.GetIsolate(), self->GetId()));
+                        info.GetReturnValue().Set(StateBag::NewInstance(info.GetIsolate(), self->GetId(), self->GetIncarnation()));
                     }
                 });
                 cls->accessor_property("state", stateGetter, v8::Local<v8::FunctionTemplate>(),
@@ -218,9 +219,16 @@ namespace Framework::Scripting::Builtins {
         StateBag::GetClass(isolate);
     }
 
-    Entity::Held Entity::Resolve() const {
+    std::optional<uint64_t> Entity::IncarnationOf(uint64_t networkId) {
         auto *replication = CoreModules::GetReplication();
-        return replication ? replication->GetWorld().Write<Networking::Replication::AnyEntity>(_id) : Held();
+        if (replication == nullptr || !replication->IsServer()) {
+            return std::nullopt;
+        }
+        return replication->GetWorld().Incarnation(networkId);
+    }
+
+    Entity::Held Entity::Resolve() const {
+        return ResolveAs<Networking::Replication::AnyEntity>();
     }
 
     void Entity::UnregisterIsolate(v8::Isolate *isolate) {
