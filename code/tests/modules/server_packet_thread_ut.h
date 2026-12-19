@@ -1373,6 +1373,7 @@ MODULE(server_packet_thread, {
             ServerPacketThreadTest::Client client;
             int round    = 0;
             bool waiting = false;
+            ServerPacketThreadTest::Clock::time_point since {};
         };
         std::vector<std::unique_ptr<Storming>> storm;
         for (int i = 0; i < kClients; ++i) {
@@ -1398,6 +1399,7 @@ MODULE(server_packet_thread, {
                             break;
                         }
                         each.waiting = true;
+                        each.since   = ServerPacketThreadTest::Clock::now();
                         continue;
                     }
                     each.client.Update();
@@ -1419,6 +1421,21 @@ MODULE(server_packet_thread, {
             server.Update();
         }
         players.join();
+        // Where a storm that did not finish stopped: each client still on its way, and the server's side of it.
+        if (cycles.load() != kClients * kRounds) {
+            for (int i = 0; i < kClients; ++i) {
+                const Storming &each = *storm[i];
+                if (each.round >= kRounds) {
+                    continue;
+                }
+                const double waitedMs = std::chrono::duration<double, std::milli>(ServerPacketThreadTest::Clock::now() - each.since).count();
+                fprintf(stderr, "server_packet_thread: storm client %d stuck in round %d waiting for stage %d for %.0f ms: waiting %d connected %d joined %d ready %d readySignalled %d disconnected %d (%s), state %d, download %d, peer connections %u\n", i, each.round, (each.round + i) % 3,
+                    waitedMs, each.waiting, each.client.connected, each.client.joined, each.client.ready, each.client.readySignalled, each.client.disconnected, each.client.disconnectReason.c_str(), static_cast<int>(each.client.net.GetConnectionState()),
+                    each.client.net.IsInitialReplicationDownloadComplete(), each.client.net.GetPeer() ? static_cast<unsigned>(each.client.net.GetPeer()->NumberOfConnections()) : 0u);
+            }
+            fprintf(stderr, "server_packet_thread: storm server has %u connections, %u joined, %zu viewers; %d joined and %d left after being ready\n", server.Net()->GetPlayerCount(), server.Net()->GetJoinedPlayerCount(), server.Replication()->GetViewerIds().size(),
+                server.connects.load(), server.disconnects.load());
+        }
         const double stormGapMs = server.longestGapMs;
         const int stormTicks    = server.ticks - ticksAtStart;
         const double stormMs = std::chrono::duration<double, std::milli>(ServerPacketThreadTest::Clock::now() - started).count();
