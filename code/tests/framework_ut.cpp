@@ -41,6 +41,7 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/connection_admission_ut.h"
 #include "modules/account_key_ut.h"
 #include "modules/connection_gate_ut.h"
+#include "modules/entity_handle_ut.h"
 #include "modules/entity_registry_ut.h"
 #include "modules/fork_join_pool_ut.h"
 #include "modules/gui_resources_ut.h"
@@ -200,6 +201,7 @@ int main() {
     UNIT_MODULE(cef_runtime_files);
     UNIT_MODULE(connection_admission);
     UNIT_MODULE(nametag);
+    UNIT_MODULE(entity_handle);
     UNIT_MODULE(packet_drain);
     UNIT_MODULE(server_threading);
     UNIT_MODULE(server_script_thread);

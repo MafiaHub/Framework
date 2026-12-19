@@ -983,6 +983,10 @@ namespace Framework::Scripting::Builtins {
         else {
             held.entity = replication->GetWorld().Write<LabelEntity>(_id);
         }
+        if (held.entity && !IsIncarnation(_incarnation, held.entity.Entity())) {
+            held.entity.Reset();
+            held.target.Reset();
+        }
         held.label = held.entity ? held.entity.Entity().try_get_mut<LabelEntity>() : nullptr;
         if (held.label != nullptr) {
             held._before = *held.label;
@@ -1224,12 +1228,10 @@ namespace Framework::Scripting::Builtins {
     }
 
     void TextLabel::Destroy() {
-        // Let go of before it is destroyed, or it would outlive this call.
-        if (!ResolveLabel()) {
-            return;
-        }
-        if (auto *replication = CoreModules::GetReplication()) {
-            replication->GetWorld().Destroy(_id);
+        // Not the label (its edits are flushed when it lets go, after the entity is gone): the entity,
+        // held so that the id still names it when it is destroyed.
+        if (const auto held = ResolveAs<LabelEntity>()) {
+            CoreModules::GetReplication()->GetWorld().Destroy(_id);
         }
     }
 
