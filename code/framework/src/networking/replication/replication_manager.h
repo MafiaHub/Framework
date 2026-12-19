@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -109,7 +110,8 @@ namespace Framework::Networking::Replication {
         bool HasConnection(MafiaNet::PeerGuid guid);
         // Server, with ecs::ServerConfig::requireAdmission: nothing replicates to a connection until it
         // is admitted (ecs::Admitted, the player joined), and withdrawing it despawns everything there.
-        // False if the connection has not reached the world.
+        // A connection replication has not seen yet (its first receive phase is still to come) is
+        // admitted when it arrives. False on a peer that is not a server.
         bool SetAdmitted(MafiaNet::PeerGuid guid, bool admitted);
 
         // --- Authority (server) ---
@@ -224,6 +226,9 @@ namespace Framework::Networking::Replication {
 
         mutable std::mutex _viewersMutex;
         std::unordered_map<MafiaNet::PeerGuid, EntityId> _viewers;
+
+        // Admitted before replication saw the connection; fw::Replication::Admissions admits them. Under the world hold.
+        std::unordered_set<MafiaNet::PeerGuid> _awaitingAdmission;
 
         std::mutex _handlersMutex;
         struct Handler {

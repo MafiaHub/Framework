@@ -487,4 +487,42 @@ MODULE(replication, {
             EQUALS(onClient(outOfRange), false);
         }
     });
+
+    // A join is handled on the packet thread as soon as it arrives, which can be before the pass whose
+    // receive phase brings the connection into the world: the admission waits for it, and is not lost.
+    IT("admits a connection admitted before replication saw it", {
+        ConnectionAdmissionRig rig;
+        EQUALS(rig.StartServer(false), true);
+        Framework::Networking::Replication::ReplicationManager *replication = rig.server->GetReplicationManager();
+        replication->ConfigureServer([](MafiaNet::ecs::ServerConfig &config) {
+            config.requireAdmission = true;
+        });
+        replication->Start();
+        EQUALS(rig.Connect(""), true);
+        const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(rig.client->GetPeer()->GetMyGUID());
+
+        // Packets only, no pass: connected as far as the network goes, not yet in the world.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!rig.seen.clientConnected && std::chrono::steady_clock::now() < deadline) {
+            rig.server->DrainPackets();
+            rig.client->Update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EQUALS(rig.seen.clientConnected, true);
+        const bool inWorld = replication->GetWorld().WithFlecs([&](flecs::world &) {
+            return static_cast<bool>(replication->FindClient(guid));
+        });
+        EQUALS(inWorld, false);
+        EQUALS(replication->SetAdmitted(guid, true), true);
+
+        EQUALS(rig.PumpUntil([&] {
+            return rig.client->IsInitialReplicationDownloadComplete();
+        }),
+            true);
+        const bool admitted = replication->GetWorld().WithFlecs([&](flecs::world &) {
+            const flecs::entity client = replication->FindClient(guid);
+            return client && client.has<MafiaNet::ecs::Admitted>();
+        });
+        EQUALS(admitted, true);
+    });
 });

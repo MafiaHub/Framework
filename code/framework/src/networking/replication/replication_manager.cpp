@@ -108,10 +108,16 @@ namespace Framework::Networking::Replication {
 
     void ReplicationManager::Stop() {
         if (!_started) {
+            // An admission made before Start is dropped all the same; before Init there is none.
+            if (_world) {
+                Detail::WorldHold hold(_world.get(), true);
+                _awaitingAdmission.clear();
+            }
             return;
         }
         Detail::WorldHold hold(_world.get(), true);
         _started = false;
+        _awaitingAdmission.clear();
         if (_isServer) {
             _flecs->remove<MafiaNet::ecs::Server>();
         }
@@ -177,17 +183,25 @@ namespace Framework::Networking::Replication {
     }
 
     bool ReplicationManager::SetAdmitted(MafiaNet::PeerGuid guid, bool admitted) {
-        Detail::WorldHold hold(_world.get(), true);
-        const flecs::entity client = FindClient(guid);
-        if (!client) {
+        if (!_isServer || guid == MafiaNet::UNASSIGNED_PEER_GUID) {
             return false;
         }
-        if (admitted) {
-            client.add<MafiaNet::ecs::Admitted>();
+        Detail::WorldHold hold(_world.get(), true);
+        const flecs::entity client = FindClient(guid);
+        if (!admitted) {
+            _awaitingAdmission.erase(guid);
+            if (client) {
+                client.remove<MafiaNet::ecs::Admitted>();
+            }
+            return true;
         }
-        else {
-            client.remove<MafiaNet::ecs::Admitted>();
+        // A join is handled on the packet thread as soon as it arrives; the connection reaches the world
+        // only in the next pass's receive phase, which may not have run yet.
+        if (!client) {
+            _awaitingAdmission.insert(guid);
+            return true;
         }
+        client.add<MafiaNet::ecs::Admitted>();
         return true;
     }
 
@@ -559,6 +573,17 @@ namespace Framework::Networking::Replication {
                 observer.leaveRadius = leave;
                 observer.dimension   = streaming.dimension;
                 client.set<MafiaNet::ecs::InterestObserver>(observer);
+            });
+
+        // A connection admitted before it reached the world, admitted now that it has. Before SendPhase,
+        // so the pass that sees it starts replicating to it.
+        world.system<const MafiaNet::ecs::ConnectedClient>("fw::Replication::Admissions")
+            .kind(flecs::OnStore)
+            .without<MafiaNet::ecs::Admitted>()
+            .each([this](flecs::entity entity, const MafiaNet::ecs::ConnectedClient &connected) {
+                if (_awaitingAdmission.erase(connected.guid) != 0) {
+                    entity.add<MafiaNet::ecs::Admitted>();
+                }
             });
 
         // Ownership mirrors (OwnedBy, client), which SetOwner, delegation and disconnects change.

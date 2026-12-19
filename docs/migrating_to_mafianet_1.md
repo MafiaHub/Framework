@@ -90,7 +90,9 @@ value fits in 32 bits.
 The server `Instance` sets `ServerConfig::requireAdmission`. A connection is
 sent nothing until its player joins; `ClientJoin` adds `ecs::Admitted`
 (`ReplicationManager::SetAdmitted`). A project with its own join flow must
-admit the connection itself.
+admit the connection itself. It may do so from the packet thread as soon as
+the connection is reported, before replication's next pass has brought the
+connection into the world: the admission is kept until it arrives.
 
 ## Message ids
 
