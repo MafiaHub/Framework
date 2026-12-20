@@ -24,6 +24,7 @@
 
 #include "modules/fonts_ut.h"
 // For its loopback of a server and a client; its tests are FrameworkTests'.
+#define FW_REPLICATION_RIGS_ONLY
 #include "modules/replication_ut.h"
 // The Node half of that file belongs to FrameworkTests: the two engines cannot share a process.
 #define FW_VALUE_CLASSES_NO_NODE
@@ -383,6 +384,17 @@ MODULE(client_scripting, {
         EQUALS(engine.Execute("if (log.join('') !== 'aici') throw Error('ran: ' + log.join(''));"), true);
         engine.Shutdown();
     });
+    IT("stops a client interval cancelled later in the pass it ran in", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.log = []; const i = setInterval(() => log.push('i'), 1); setTimeout(() => { log.push('c'); clearInterval(i); }, 0);"), true);
+        for (int pass = 0; pass < 3; ++pass) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            engine.Tick();
+        }
+        EQUALS(engine.Execute("if (log.join('') !== 'ic') throw Error('ran: ' + log.join(''));"), true);
+        engine.Shutdown();
+    });
     IT("leaves a client timer added by a callback for the next pass", {
         Framework::Scripting::V8Engine engine;
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
@@ -695,8 +707,9 @@ MODULE(client_scripting, {
 
         // The microtask is C++ and writes here, so asking whether it ran calls nothing of V8's.
         bool ran = false;
-        bool afterRead = true, afterTransfer = true, afterInstance = true, afterRefused = true, afterCall = false;
-        bool read = false, transferred = false, instance = false, kind = false, refused = false;
+        bool afterRead = true, afterTransfer = true, afterInstance = true, afterRefused = true, afterAccessor = true, afterCall = false;
+        bool read = false, transferred = false, instance = false, kind = false, refused = false, accessor = false;
+        int getterRuns = 0;
         ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
             const v8::Local<v8::Object> vector = Framework::Scripting::Builtins::Vector3::NewInstance(isolate, glm::vec3(1.0f, 2.0f, 3.0f));
             const v8::Local<v8::Value> broken  = v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, "(() => { const v = new Vector3(1, 2, 3); v.y = 'up'; return v; })()")).ToLocalChecked()->Run(context).ToLocalChecked();
@@ -724,6 +737,19 @@ MODULE(client_scripting, {
             }
             afterRefused = ran;
 
+            // A component a script made an accessor of is script, run by the read at no depth.
+            const v8::Local<v8::Value> watched = v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, "globalThis.gets = 0; (() => { const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'y', {get() { ++gets; return 5; }, enumerable: true, configurable: true}); return v; })()")).ToLocalChecked()->Run(context).ToLocalChecked();
+            // That call of script ran the microtask, as the last check below expects of one: asked again.
+            ran = false;
+            isolate->EnqueueMicrotask(
+                [](void *data) {
+                    *static_cast<bool *>(data) = true;
+                },
+                &ran);
+            accessor      = Framework::Scripting::Builtins::ValueClasses::ReadForTransfer(isolate, watched.As<v8::Object>(), Framework::Scripting::Builtins::ValueClasses::Kind::Vector3, components) && components[1] == 5.0;
+            afterAccessor = ran;
+            getterRuns    = static_cast<int>(context->Global()->Get(context, v8::String::NewFromUtf8Literal(isolate, "gets")).ToLocalChecked()->Int32Value(context).FromMaybe(-1));
+
             // And a call of script that ends here does run it: the checks above could have seen it.
             static_cast<void>(v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, "0")).ToLocalChecked()->Run(context));
             afterCall = ran;
@@ -737,6 +763,9 @@ MODULE(client_scripting, {
         EQUALS(afterTransfer, false);
         EQUALS(afterInstance, false);
         EQUALS(afterRefused, false);
+        EQUALS(accessor, true);
+        EQUALS(getterRuns > 0, true);
+        EQUALS(afterAccessor, false);
         EQUALS(afterCall, true);
         engine.Shutdown();
     });
