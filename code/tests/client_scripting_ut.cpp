@@ -538,6 +538,33 @@ MODULE(client_scripting, {
         STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kVector3, ClientValueClasses::Eval(next)).c_str(), "");
         next.Shutdown();
     });
+    IT("runs no microtask of the script's while C++ builds a value outside any call", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+        STREQUALS(eval("globalThis.ran = 0; 0").c_str(), "0");
+
+        std::string during;
+        bool built = false;
+        ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            // Queued from here, so no call of a script ends between the queueing and the build.
+            v8::Local<v8::Value> task = v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, "(() => { ++ran; })")).ToLocalChecked()->Run(context).ToLocalChecked();
+            isolate->EnqueueMicrotask(task.As<v8::Function>());
+            const bool vector     = !Framework::Scripting::Builtins::Vector3::NewInstance(isolate, glm::vec3(1.0f, 2.0f, 3.0f)).IsEmpty();
+            const bool quaternion = !Framework::Scripting::Builtins::Quaternion::NewInstance(isolate, glm::quat(1.0f, 0.0f, 0.0f, 0.0f)).IsEmpty();
+            const bool color      = !Framework::Scripting::Builtins::Color::NewInstance(isolate, glm::vec4(1.0f)).IsEmpty();
+            built                 = vector && quaternion && color;
+            v8::String::Utf8Value ran(isolate, context->Global()->Get(context, v8::String::NewFromUtf8Literal(isolate, "ran")).ToLocalChecked());
+            during = *ran;
+        });
+        EQUALS(built, true);
+        STREQUALS(during.c_str(), "0");
+        // Held back, not lost: the next pass runs it.
+        engine.Tick();
+        STREQUALS(eval("ran").c_str(), "1");
+        engine.Shutdown();
+    });
 
 });
 

@@ -46,14 +46,17 @@ const notOptional = (value) => new Error('expected Optional, typeof=' + typeof v
 const notObject = (value, name) =>
     value === null || (typeof value !== 'object' && typeof value !== 'function') ? new Error('expected Object, typeof=' + typeof value) : new Error('expected ' + name);
 
-// Members of a class are not enumerable, as those of a `class` are not.
+// Members and statics are enumerable, as those of the classes v8pp bound were: a for...in over a vector goes on
+// to its methods, and Object.keys of a class lists its statics.
 const define = (target, members) => {
     for (const key of Object.getOwnPropertyNames(members)) {
-        const descriptor = Object.getOwnPropertyDescriptor(members, key);
-        descriptor.enumerable = false;
-        Object.defineProperty(target, key, descriptor);
+        Object.defineProperty(target, key, Object.getOwnPropertyDescriptor(members, key));
     }
 };
+
+// `prototype` stays writable, as a function's is and as that of the classes v8pp bound was. Made read-only here
+// (defineProperty), V8 no longer folds `other instanceof Vector3` in the methods below to a constant: a.add(b) was
+// measured at 7.5 ns against 1.9. A script that replaces it gets what it asked for: C++ goes by the first one.
 
 // A component as a C++ stream prints a float: six significant digits, an exponent of at least two digits
 // outside 1e-5..1e6.
@@ -994,17 +997,7 @@ return [
             if (classes == nullptr || value.IsEmpty() || !value->IsObject() || !Inherits(value.As<v8::Object>(), classes->prototypes[index])) {
                 return ReadResult::NotInstance;
             }
-            const ReadResult result = ReadComponents(isolate, *classes, value.As<v8::Object>(), index, components, failed);
-            if (result != ReadResult::Read) {
-                return result;
-            }
-            for (size_t component = 0; component < kInfo[index].count; ++component) {
-                if (std::isnan(components[component])) {
-                    failed = component;
-                    return ReadResult::NotNumber;
-                }
-            }
-            return ReadResult::Read;
+            return ReadComponents(isolate, *classes, value.As<v8::Object>(), index, components, failed);
         }
 
         v8::Local<v8::Value> TypeError(v8::Isolate *isolate, const std::string &message) {
@@ -1052,6 +1045,10 @@ return [
 
     v8::Local<v8::Object> New(v8::Isolate *isolate, Kind kind, const double *components) {
         v8::EscapableHandleScope scope(isolate);
+        // A call that ends outside any other is where V8 runs the microtasks of an isolate left to its own policy
+        // (the client's), and host code building a vector between two passes is such a call. They wait for the
+        // next checkpoint, as they did when a vector was built without script.
+        const v8::Isolate::SuppressMicrotaskExecutionScope noMicrotasks(isolate);
         const Classes *classes = CurrentClasses(isolate);
         if (classes == nullptr) {
             return {};

@@ -101,8 +101,8 @@ returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
   non-number field as its default.
 - **Components are validated where the value reaches C++**, not where they are
   assigned: `v.x = "5"` is an ordinary assignment, and passing `v` afterwards is
-  a `TypeError` (`Vector3.x must be a number`; `NaN` is refused too). C++
-  receives floats.
+  a `TypeError` (`Vector3.x must be a number`). `NaN` and the infinities are
+  numbers and pass. C++ receives floats.
 - **From a raw callback**, ask with `ValueClasses::IsInstance` and
   `ValueClasses::Read` (which throws that `TypeError` itself and returns false),
   and build with `Vector3::NewInstance(isolate, glm)`. `v8pp::from_v8<Vector3>`

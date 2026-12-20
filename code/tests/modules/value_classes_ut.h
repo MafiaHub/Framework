@@ -42,6 +42,7 @@ namespace ValueClassesTest {
     // properties (Object.keys listed none), the methods are the prototype's own, a subclass instance is an instance
     // of the subclass, an object of the wrong class is refused as "expected Vector3" (was "failed to unwrap C++
     // object"), `v.x = 0.1` reads back 0.1 and `v.x = '5'` is not refused at the assignment.
+    // Kept: members and statics are enumerable, in the order they were bound in.
     inline const Case kVector2[] = {
         {R"js(typeof Vector2)js", R"js(function)js"},
         {R"js(Vector2.name)js", R"js(Vector2)js"},
@@ -167,7 +168,14 @@ namespace ValueClassesTest {
         {R"js(new Vector3(1, 2, 3).distance())js", R"js(<threw> Error: Argument count does not match function definition. Expected 1 but got 0)js"},
         {R"js(Object.getOwnPropertyNames(Vector3.prototype).sort().join())js", R"js(add,clone,constructor,cross,distance,div,dot,length,lengthSquared,lerp,mul,normalize,set,sub,toJSON,toString)js"},
         {R"js(Object.getOwnPropertyNames(Vector3).sort().join())js", R"js(forward,length,name,one,prototype,right,up,zero)js"},
-        {R"js(Object.keys(Vector3.prototype).join() + '|' + Object.keys(Vector3).join())js", R"js(|)js"},
+        // Statics and members are enumerable, as v8pp's were: a for...in over a vector goes on to its methods.
+        {R"js(Object.keys(Vector3).join())js", R"js(zero,one,up,forward,right)js"},
+        {R"js((() => { const names = []; for (const name in Vector3) names.push(name); return names.join(); })())js", R"js(zero,one,up,forward,right)js"},
+        {R"js((() => { const names = []; for (const name in new Vector3(1, 2, 3)) names.push(name); return names.sort().join(); })())js", R"js(add,clone,cross,distance,div,dot,length,lengthSquared,lerp,mul,normalize,set,sub,toJSON,toString,x,y,z)js"},
+        {R"js(Object.getOwnPropertyNames(new Vector3(1, 2, 3)).join() + '|' + new Vector3(1, 2, 3).hasOwnProperty('x'))js", R"js(x,y,z|true)js"},
+        {R"js(j({ ...new Vector3(1, 2, 3) }))js", R"js({"x":1,"y":2,"z":3})js"},
+        // `prototype` can be replaced, as it could: C++ goes on knowing a vector by the first one.
+        {R"js([Vector2, Vector3, Vector4, Quaternion, Color].map((c) => { const d = Object.getOwnPropertyDescriptor(c, 'prototype'); return d.writable && !d.configurable && !d.enumerable; }).join())js", R"js(true,true,true,true,true)js"},
         {R"js((() => { Vector3.prototype.doubled = function () { return this.x * 2; }; const d = new Vector3(4, 0, 0).doubled(); delete Vector3.prototype.doubled; return d; })())js", R"js(8)js"},
         {R"js((() => { class P extends Vector3 { constructor() { super(1, 2, 3); this.tag = 'p'; } } const p = new P(); return j(p.add(new P())) + p.tag + (p.add(p) === p); })())js", R"js({"x":2,"y":4,"z":6}ptrue)js"},
         {R"js((() => { class P extends Vector3 {} const p = new P(1, 2, 3); return (p instanceof Vector3) + ',' + (p instanceof P) + ',' + j(p) + ',' + (p.clone() instanceof P); })())js", R"js(true,true,{"x":1,"y":2,"z":3},false)js"},
@@ -219,6 +227,9 @@ namespace ValueClassesTest {
         {R"js(Object.getOwnPropertyNames(Vector4).sort().join())js", R"js(length,name,one,prototype,zero)js"},
         {R"js(Object.getOwnPropertyNames(Vector2.prototype).sort().join())js", R"js(add,clone,constructor,distance,div,dot,length,lengthSquared,lerp,mul,normalize,set,sub,toJSON,toString)js"},
         {R"js(Object.getOwnPropertyNames(Vector2).sort().join())js", R"js(length,name,one,prototype,zero)js"},
+        {R"js(Object.keys(Vector2).join() + '|' + Object.keys(Vector4).join())js", R"js(zero,one|zero,one)js"},
+        {R"js((() => { const names = []; for (const name in new Vector2(1, 2)) names.push(name); return names.sort().join(); })())js", R"js(add,clone,distance,div,dot,length,lengthSquared,lerp,mul,normalize,set,sub,toJSON,toString,x,y)js"},
+        {R"js((() => { const names = []; for (const name in new Vector4(1, 2, 3, 4)) names.push(name); return names.sort().join(); })())js", R"js(add,clone,distance,div,dot,length,lengthSquared,lerp,mul,normalize,set,sub,toJSON,toString,w,x,y,z)js"},
     };
 
     inline const Case kQuaternion[] = {
@@ -282,6 +293,8 @@ namespace ValueClassesTest {
         {R"js(new Quaternion(1, 0, 0, 0).conjugate(1))js", R"js(<threw> Error: Argument count does not match function definition. Expected 0 but got 1)js"},
         {R"js(Object.getOwnPropertyNames(Quaternion.prototype).sort().join())js", R"js(clone,conjugate,constructor,dot,inverse,length,lengthSquared,mul,normalize,rotateVector,set,slerp,toEuler,toJSON,toString)js"},
         {R"js(Object.getOwnPropertyNames(Quaternion).sort().join())js", R"js(fromAxisAngle,fromEuler,identity,length,name,prototype)js"},
+        {R"js(Object.keys(Quaternion).join())js", R"js(identity,fromEuler,fromAxisAngle)js"},
+        {R"js((() => { const names = []; for (const name in Quaternion.identity()) names.push(name); return names.sort().join(); })())js", R"js(clone,conjugate,dot,inverse,length,lengthSquared,mul,normalize,rotateVector,set,slerp,toEuler,toJSON,toString,w,x,y,z)js"},
     };
 
     inline const Case kColor[] = {
@@ -374,6 +387,8 @@ namespace ValueClassesTest {
         {R"js(new Color(1, 1, 1).clone(1))js", R"js(<threw> Error: Argument count does not match function definition. Expected 0 but got 1)js"},
         {R"js(Object.getOwnPropertyNames(Color.prototype).sort().join())js", R"js(clone,constructor,lerp,set,toHex,toJSON,toString)js"},
         {R"js(Object.getOwnPropertyNames(Color).sort().join())js", R"js(black,blue,cyan,fromHex,fromRGB,green,length,magenta,name,prototype,red,transparent,white,yellow)js"},
+        {R"js(Object.keys(Color).join())js", R"js(fromHex,fromRGB,white,black,red,green,blue,yellow,cyan,magenta,transparent)js"},
+        {R"js((() => { const names = []; for (const name in Color.white()) names.push(name); return names.sort().join(); })())js", R"js(a,b,clone,g,lerp,r,set,toHex,toJSON,toString)js"},
     };
 
     // The first case that does not answer as expected, or "".
@@ -484,7 +499,9 @@ namespace ValueClassesTest {
         // A component that is not a number is refused where the vector reaches C++, not where it was assigned.
         {"(() => { const v = new Vector3(1, 2, 3); v.x = '5'; return Native.byValue(v); })()", "<threw> TypeError: Vector3.x must be a number"},
         {"(() => { const v = new Vector3(1, 2, 3); v.z = '5'; return Native.byReference(v); })()", "<threw> TypeError: Vector3.z must be a number"},
-        {"(() => { const v = new Vector3(1, 2, 3); v.y = NaN; return Native.byValue(v); })()", "<threw> TypeError: Vector3.y must be a number"},
+        // NaN is a number: it reaches C++ as it is, and so do the infinities.
+        {"(() => { const v = new Vector3(1, 2, 3); v.y = NaN; return Native.byValue(v); })()", "NaN"},
+        {"(() => { const v = new Vector3(1, 2, 3); v.y = Infinity; return Native.byReference(v); })()", "Infinity"},
         {"(() => { const v = new Vector3(1, 2, 3); delete v.y; return Native.byValue(v); })()", "<threw> TypeError: Vector3.y must be a number"},
         {"(() => { const v = new Vector3(1, 2, 3); v.y = undefined; return Native.byValue(v); })()", "<threw> TypeError: Vector3.y must be a number"},
         {"(() => { const c = new Color(1, 1, 1); c.a = null; return Native.pack(c); })()", "<threw> TypeError: Color.a must be a number"},
@@ -661,8 +678,9 @@ MODULE(value_classes, {
         STREQUALS(eval("(() => { e.rotation = new Vector3(0, 90, 0); const q = e.rotation; return [q.w, q.x, q.y, q.z].map((c) => Math.round(c * 1e4) / 1e4).join(); })()").c_str(), "0.7071,0,0.7071,0");
         STREQUALS(eval("e.rotation = { w: 1, x: 0, y: 0, z: 0 }").c_str(), "<threw> TypeError: rotation must be a Vector3 (euler degrees) or Quaternion");
         STREQUALS(eval("(() => { const q = Quaternion.identity(); q.w = '1'; e.rotation = q; })()").c_str(), "<threw> TypeError: Quaternion.w must be a number");
-        STREQUALS(eval("(() => { const v = new Vector3(0, 0, 0); v.z = NaN; e.rotation = v; })()").c_str(), "<threw> TypeError: Vector3.z must be a number");
         STREQUALS(eval("(() => { const q = e.rotation; return [q.w, q.x, q.y, q.z].map((c) => Math.round(c * 1e4) / 1e4).join(); })()").c_str(), "0.7071,0,0.7071,0");
+        // NaN is a number: a rotation that holds one can be read and given back.
+        STREQUALS(eval("(() => { const q = new Quaternion(NaN, 0, 0, 1); e.rotation = q; e.rotation = e.rotation; return Number.isNaN(e.rotation.w) + ',' + e.rotation.z; })()").c_str(), "true,1");
     });
 })
 

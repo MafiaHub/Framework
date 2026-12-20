@@ -54,7 +54,7 @@ namespace Framework::Scripting::Builtins::ValueClasses {
     v8::Local<v8::Object> New(v8::Isolate *isolate, Kind kind, const double *components);
 
     // False when `value` is not an instance of the class. Throws TypeError and returns false when a component is
-    // not a number (NaN is not one). Runs no script, unless the script gave its vector a getter.
+    // not a number; NaN and the infinities are numbers. Runs no script, unless the script gave its vector a getter.
     bool Read(v8::Isolate *isolate, v8::Local<v8::Value> value, Kind kind, double *components);
 
     // An instance of the class or of a class a script derived from it.
