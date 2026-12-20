@@ -251,6 +251,175 @@ MODULE(client_scripting, {
         engine.Shutdown();
         vfs.Unmount("spinner.zip");
     });
+    IT("fires client timers due in one pass in the order they were created", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        // Created a, b, c, d; due b, d, c, a.
+        EQUALS(engine.Execute("globalThis.order = []; setTimeout(() => order.push('a'), 10); setTimeout(() => order.push('b'), 0); setInterval(() => order.push('c'), 5); setTimeout(() => order.push('d'), 1);"), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        engine.Tick();
+        EQUALS(engine.Execute("if (order.join('') !== 'abcd') throw Error('first pass: ' + order.join(''));"), true);
+
+        // A re-armed interval keeps its place: e is due before c's next turn and still runs after it.
+        EQUALS(engine.Execute("setTimeout(() => order.push('e'), 0);"), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        engine.Tick();
+        EQUALS(engine.Execute("if (order.join('') !== 'abcdce') throw Error('second pass: ' + order.join(''));"), true);
+        engine.Shutdown();
+    });
+    IT("skips a client timer cancelled earlier in the pass and stops an interval that cancels itself", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.log = []; let turns = 0;"
+                              "const a = setTimeout(() => { log.push('a'); clearTimeout(b); clearTimeout(a); clearTimeout(0); clearTimeout(123456); }, 0);"
+                              "const b = setTimeout(() => log.push('b'), 0);"
+                              "const i = setInterval(() => { log.push('i'); if (++turns === 2) clearInterval(i); }, 1);"
+                              "const c = setTimeout(() => log.push('c'), 0);"),
+            true);
+        for (int pass = 0; pass < 4; ++pass) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            engine.Tick();
+        }
+        EQUALS(engine.Execute("if (log.join('') !== 'aici') throw Error('ran: ' + log.join(''));"), true);
+        engine.Shutdown();
+    });
+    IT("leaves a client timer added by a callback for the next pass", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.log = []; setTimeout(() => { log.push('outer'); setTimeout(() => log.push('inner'), 0); setInterval(() => log.push('tick'), 1); }, 0); setTimeout(() => log.push('last'), 0);"), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        engine.Tick();
+        EQUALS(engine.Execute("if (log.join() !== 'outer,last') throw Error('first pass: ' + log.join());"), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        engine.Tick();
+        EQUALS(engine.Execute("if (log.join() !== 'outer,last,inner,tick') throw Error('second pass: ' + log.join());"), true);
+        engine.Shutdown();
+    });
+    IT("re-arms a client interval from the end of its callback, once however late it ran", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.fired = 0; setInterval(() => ++fired, 300);"), true);
+        // One period and most of a second have gone by.
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const auto firstPass = std::chrono::steady_clock::now();
+        engine.Tick();
+        EQUALS(engine.Execute("if (fired !== 1) throw Error('first pass: ' + fired);"), true);
+        engine.Tick();
+        // Counted from its scheduled time, the second fire would be due 100 ms after the first pass.
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        engine.Tick();
+        if (std::chrono::steady_clock::now() - firstPass < std::chrono::milliseconds(300)) {
+            EQUALS(engine.Execute("if (fired !== 1) throw Error('before the period ended: ' + fired);"), true);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        engine.Tick();
+        EQUALS(engine.Execute("if (fired !== 2) throw Error('after the period: ' + fired);"), true);
+        engine.Shutdown();
+    });
+    IT("runs the rest of a pass after a client timer throws, and re-arms a throwing interval", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.log = []; setTimeout(() => log.push(1), 0); setTimeout(() => { log.push(2); throw Error('once'); }, 0); setInterval(() => { log.push('i'); throw Error('each time'); }, 1); setTimeout(() => log.push(3), 0);"), true);
+        for (int pass = 0; pass < 2; ++pass) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            engine.Tick();
+        }
+        EQUALS(engine.Execute("if (log.join('') !== '12i3i') throw Error('ran: ' + log.join(''));"), true);
+        engine.Shutdown();
+    });
+    IT("stops a resource's client timers when one of them clears or stops the resource", {
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.Init(nullptr), true);
+        const auto mount = [&](const std::string &name, const std::string &script) {
+            Framework::Utils::Package::Writer writer;
+            writer.Add("package.json", "{\"name\":\"" + name + "\",\"version\":\"1.0.0\",\"mafiahub\":{\"clientScripts\":[\"client.js\"]}}");
+            writer.Add("client.js", script);
+            std::string blob, zip, error;
+            if (!writer.Build(nullptr, blob) || !Framework::Utils::Package::Open(blob, nullptr, zip, error)) return false;
+            return vfs.MountMemory(std::move(zip), name + ".zip", Framework::Utils::Vfs::ResourcePath(name), error);
+        };
+        // Started in name order, so the pass runs a-clearer, b-stopper, c-bystander.
+        EQUALS(mount("a-clearer", "globalThis.cleared = []; setInterval(() => { cleared.push('interval'); endResource('a-clearer', false); }, 1); setTimeout(() => cleared.push('timeout'), 0);"), true);
+        EQUALS(mount("b-stopper", "globalThis.stopped = []; setInterval(() => { stopped.push('interval'); endResource('b-stopper', true); }, 1); setTimeout(() => stopped.push('timeout'), 0);"), true);
+        EQUALS(mount("c-bystander", "globalThis.bystander = 0; setInterval(() => ++bystander, 1);"), true);
+
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::ResourceManagerConfig config;
+            config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
+            config.isClient      = true;
+            Framework::Scripting::ResourceManager manager(&engine, config);
+            struct Hosts {
+                Framework::Scripting::V8Engine *engine;
+                Framework::Scripting::ResourceManager *manager;
+            } hosts {&engine, &manager};
+            {
+                v8::Locker locker(engine.GetIsolate());
+                v8::Isolate::Scope isolateScope(engine.GetIsolate());
+                v8::HandleScope handleScope(engine.GetIsolate());
+                v8::Local<v8::Context> context = engine.GetContext();
+                v8::Context::Scope contextScope(context);
+                const auto endResource = [](const v8::FunctionCallbackInfo<v8::Value> &args) {
+                    auto *hosts = static_cast<Hosts *>(args.Data().As<v8::External>()->Value());
+                    v8::String::Utf8Value name(args.GetIsolate(), args[0]);
+                    if (args[1]->IsTrue()) {
+                        (void)hosts->manager->StopResource(*name);
+                    }
+                    else {
+                        hosts->engine->ClearResourceTimers(*name);
+                    }
+                };
+                v8::Local<v8::Function> function = v8::Function::New(context, endResource, v8::External::New(engine.GetIsolate(), &hosts)).ToLocalChecked();
+                context->Global()->Set(context, v8::String::NewFromUtf8Literal(engine.GetIsolate(), "endResource"), function).Check();
+            }
+            EQUALS(manager.DiscoverResources(), 3u);
+            EQUALS(static_cast<bool>(manager.StartAll()), true);
+            for (int pass = 0; pass < 3; ++pass) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                engine.Tick();
+            }
+            EQUALS(engine.Execute("if (cleared.join() !== 'interval') throw Error('cleared: ' + cleared.join());"), true);
+            EQUALS(engine.Execute("if (stopped.join() !== 'interval') throw Error('stopped: ' + stopped.join());"), true);
+            EQUALS(engine.Execute("if (bystander !== 3) throw Error('bystander: ' + bystander);"), true);
+            manager.StopAll();
+        }
+        engine.Shutdown();
+        vfs.Unmount("a-clearer.zip");
+        vfs.Unmount("b-stopper.zip");
+        vfs.Unmount("c-bystander.zip");
+    });
+    IT("refuses client timers past the limit until a pass has dropped the cancelled ones", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.ids = []; for (let i = 0; i < " + std::to_string(Framework::Scripting::V8Engine::kMaxTimers) + "; ++i) ids.push(setTimeout(() => {}, 1e6));"
+                              "if (ids[0] !== 1 || ids.at(-1) !== ids.length) throw Error('ids: ' + ids[0] + ' to ' + ids.at(-1));"
+                              "if (setTimeout(() => {}, 0) !== 0 || setInterval(() => {}, 1) !== 0) throw Error('accepted past the limit');"),
+            true);
+        // A cancelled timer holds its place until the next pass.
+        EQUALS(engine.Execute("clearTimeout(ids[0]); clearTimeout(ids[1]); if (setTimeout(() => {}, 1e6) !== 0) throw Error('accepted before the pass');"), true);
+        engine.Tick();
+        // Ids go on from the last one given: a refused timer took none, and a freed one is not given again.
+        EQUALS(engine.Execute("const next = setTimeout(() => {}, 1e6); if (next !== ids.length + 1) throw Error('after the pass: ' + next);"), true);
+        EQUALS(engine.Execute("const second = setTimeout(() => {}, 1e6), third = setTimeout(() => {}, 1e6); if (second !== ids.length + 2 || third !== 0) throw Error('room for two: ' + second + ', ' + third);"), true);
+
+        EQUALS(engine.ResetContext(), true);
+        EQUALS(engine.Execute("const first = setTimeout(() => {}, 1e6); if (first !== 1) throw Error('after a reset: ' + first);"), true);
+        engine.Shutdown();
+    });
+    IT("finds the due client timer without visiting the pending ones", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        EQUALS(engine.Execute("globalThis.fired = 0; for (let i = 0; i < 4000; ++i) setTimeout(() => {}, 1e6); setTimeout(() => ++fired, 0);"), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        engine.Tick();
+        EQUALS(engine.Execute("if (fired !== 1) throw Error('fired: ' + fired);"), true);
+        EQUALS(engine.GetLastTimerVisits() <= 2, true);
+        engine.Tick();
+        EQUALS(engine.GetLastTimerVisits() <= 1, true);
+        engine.Shutdown();
+    });
 
 });
 

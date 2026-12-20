@@ -92,6 +92,8 @@ namespace Framework::Scripting {
         _runtimeErrors.clear();
         _resourceGenerations.clear();
         _timers.clear();
+        _pendingTimers.clear();
+        _retiredTimers.clear();
         _nextTimerId = 1;
         ClearModuleCache();
 
@@ -168,9 +170,9 @@ namespace Framework::Scripting {
         std::erase_if(_runtimeErrors, [&](const RuntimeError &error) {
             return error.resource == resourceName;
         });
-        for (auto &timer : _timers) {
-            if (timer && timer->ownerResource == resourceName) {
-                timer->cancelled = true;
+        for (auto &[id, timer] : _timers) {
+            if (timer->ownerResource == resourceName) {
+                RetireTimer(*timer);
             }
         }
     }
@@ -194,6 +196,8 @@ namespace Framework::Scripting {
         _runtimeErrors.clear();
         _resourceGenerations.clear();
         _timers.clear();
+        _pendingTimers.clear();
+        _retiredTimers.clear();
 
         ClearModuleCache();
 
@@ -344,45 +348,64 @@ namespace Framework::Scripting {
         if (_nextTimerId == 0) {
             _nextTimerId = 1;
         }
-        entry->id = id;
-        _timers.push_back(std::move(entry));
+        // Only once the counter has wrapped can an id still be in use.
+        while (_timers.contains(id)) {
+            id = _nextTimerId++;
+            if (_nextTimerId == 0) {
+                _nextTimerId = 1;
+            }
+        }
+        entry->id       = id;
+        entry->sequence = _nextTimerSequence++;
+        if (!entry->cancelled) {
+            _pendingTimers.emplace(entry->fireTime, entry->sequence, id);
+        }
+        else {
+            _retiredTimers.push_back(id);
+        }
+        _timers.emplace(id, std::move(entry));
         return id;
     }
 
     void V8Engine::CancelTimer(uint32_t id) {
-        for (auto &timer : _timers) {
-            if (timer->id == id) {
-                timer->cancelled = true;
-                return;
-            }
+        if (auto found = _timers.find(id); found != _timers.end()) {
+            RetireTimer(*found->second);
         }
+    }
+
+    void V8Engine::RetireTimer(TimerEntry &timer) {
+        if (timer.cancelled) {
+            return;
+        }
+        timer.cancelled = true;
+        _pendingTimers.erase({timer.fireTime, timer.sequence, timer.id});
+        _retiredTimers.push_back(timer.id);
     }
 
     void V8Engine::ProcessTimers() {
         auto now = std::chrono::steady_clock::now();
 
-        // Collect IDs of due timers (not raw pointers, which would dangle
-        // if a callback calls AddTimer and _timers reallocates).
-        std::vector<uint32_t> dueIds;
-        for (auto &timer : _timers) {
-            if (!timer->cancelled && timer->fireTime <= now) {
-                dueIds.push_back(timer->id);
+        // Collect the due timers first: one a callback adds waits for the next pass.
+        std::vector<std::pair<uint64_t, uint32_t>> due;
+        _lastTimerVisits = 0;
+        for (const auto &[fireTime, sequence, id] : _pendingTimers) {
+            ++_lastTimerVisits;
+            if (fireTime > now) {
+                break;
             }
+            due.emplace_back(sequence, id);
         }
+        // They run in the order they were created, whichever was due first.
+        std::sort(due.begin(), due.end());
 
         v8::Local<v8::Context> context = _context.Get(_isolate);
 
-        for (uint32_t id : dueIds) {
-            // Look up the timer by ID each iteration (safe across reallocations).
-            TimerEntry *timer = nullptr;
-            for (auto &t : _timers) {
-                if (t->id == id) {
-                    timer = t.get();
-                    break;
-                }
-            }
-            if (!timer || timer->cancelled)
+        for (const auto &[sequence, id] : due) {
+            // Looked up each time: an earlier callback may have cancelled it, or dropped every timer.
+            auto found = _timers.find(id);
+            if (found == _timers.end() || found->second->sequence != sequence || found->second->cancelled)
                 continue;
+            TimerEntry *timer = found->second.get();
 
             const std::string owner = timer->ownerResource;
             const auto generation   = GetResourceGeneration(owner);
@@ -407,29 +430,27 @@ namespace Framework::Scripting {
             }
 
             // Re-lookup: callback may have mutated _timers.
-            timer = nullptr;
-            for (auto &t : _timers) {
-                if (t->id == id) {
-                    timer = t.get();
-                    break;
-                }
-            }
-            if (!timer)
+            found = _timers.find(id);
+            if (found == _timers.end() || found->second->sequence != sequence)
                 continue;
+            timer = found->second.get();
 
             // Re-queue intervals
             if (timer->intervalMs > 0 && !timer->cancelled) {
+                _pendingTimers.erase({timer->fireTime, sequence, id});
                 timer->fireTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(timer->intervalMs);
+                _pendingTimers.emplace(timer->fireTime, sequence, id);
             }
             else {
-                timer->cancelled = true;
+                RetireTimer(*timer);
             }
         }
 
         // Remove cancelled timers
-        std::erase_if(_timers, [](const std::unique_ptr<TimerEntry> &t) {
-            return t->cancelled;
-        });
+        for (uint32_t id : _retiredTimers) {
+            _timers.erase(id);
+        }
+        _retiredTimers.clear();
     }
 
     std::string V8Engine::ResolveModulePath(std::string_view requested, std::string_view fromDir) {
