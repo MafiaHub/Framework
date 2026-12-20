@@ -565,6 +565,58 @@ MODULE(client_scripting, {
         STREQUALS(eval("ran").c_str(), "1");
         engine.Shutdown();
     });
+    IT("runs no microtask of the script's while C++ reads a value outside any call", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+
+        // The microtask is C++ and writes here, so asking whether it ran calls nothing of V8's.
+        bool ran = false;
+        bool afterRead = true, afterTransfer = true, afterInstance = true, afterRefused = true, afterCall = false;
+        bool read = false, transferred = false, instance = false, kind = false, refused = false;
+        ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            const v8::Local<v8::Object> vector = Framework::Scripting::Builtins::Vector3::NewInstance(isolate, glm::vec3(1.0f, 2.0f, 3.0f));
+            const v8::Local<v8::Value> broken  = v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, "(() => { const v = new Vector3(1, 2, 3); v.y = 'up'; return v; })()")).ToLocalChecked()->Run(context).ToLocalChecked();
+            isolate->EnqueueMicrotask(
+                [](void *data) {
+                    *static_cast<bool *>(data) = true;
+                },
+                &ran);
+
+            double components[Framework::Scripting::Builtins::ValueClasses::kMaxComponents] = {};
+            read      = Framework::Scripting::Builtins::ValueClasses::Read(isolate, vector, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3, components) && components[2] == 3.0;
+            afterRead = ran;
+
+            transferred   = Framework::Scripting::Builtins::ValueClasses::ReadForTransfer(isolate, vector, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3, components);
+            afterTransfer = ran;
+
+            instance      = Framework::Scripting::Builtins::ValueClasses::IsInstance(isolate, vector, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3);
+            kind          = Framework::Scripting::Builtins::ValueClasses::KindOf(isolate, vector) == Framework::Scripting::Builtins::ValueClasses::Kind::Vector3;
+            afterInstance = ran;
+
+            // The refusal throws, which is one more way out of V8.
+            {
+                v8::TryCatch thrown(isolate);
+                refused = !Framework::Scripting::Builtins::ValueClasses::Read(isolate, broken, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3, components) && thrown.HasCaught();
+            }
+            afterRefused = ran;
+
+            // And a call of script that ends here does run it: the checks above could have seen it.
+            static_cast<void>(v8::Script::Compile(context, v8::String::NewFromUtf8Literal(isolate, "0")).ToLocalChecked()->Run(context));
+            afterCall = ran;
+        });
+        EQUALS(read, true);
+        EQUALS(transferred, true);
+        EQUALS(instance, true);
+        EQUALS(kind, true);
+        EQUALS(refused, true);
+        EQUALS(afterRead, false);
+        EQUALS(afterTransfer, false);
+        EQUALS(afterInstance, false);
+        EQUALS(afterRefused, false);
+        EQUALS(afterCall, true);
+        engine.Shutdown();
+    });
 
 });
 
