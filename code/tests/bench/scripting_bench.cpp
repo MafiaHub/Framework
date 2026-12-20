@@ -17,6 +17,10 @@
 // or taking a vector, one wrapping an entity) is bound here, on `Bench`. The entity is a real one, in
 // a server world with no network behind it, so wrapping it asks the world what a server asks it. Build
 // it in RelWithDebInfo or Release; a Debug number says little.
+//
+// Beside each time is the number of instructions the process ran per iteration, where the system counts
+// them (macOS): every thread's, so V8's helpers are in it, but it repeats to about half a percent on a
+// machine whose clock does not.
 
 #include "../replication_test_world.h"
 #include "core_modules.h"
@@ -50,6 +54,11 @@
 #include <fstream>
 #include <limits>
 #include <string>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#include <unistd.h>
+#endif
 
 namespace {
     using Clock = std::chrono::steady_clock;
@@ -211,8 +220,24 @@ namespace {
         global->Set(context, v8::String::NewFromUtf8Literal(isolate, "Bench"), bench).Check();
     }
 
-    void Print(const char *name, double value, const char *unit) {
-        std::printf("%-44s %10.2f %s\n", name, value, unit);
+    // Instructions the process has run so far, or 0 where the system does not say.
+    uint64_t Instructions() {
+#ifdef __APPLE__
+        rusage_info_v4 usage {};
+        if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&usage)) == 0) {
+            return usage.ri_instructions;
+        }
+#endif
+        return 0;
+    }
+
+    void Print(const char *name, double value, const char *unit, double instructions = 0) {
+        if (instructions > 0) {
+            std::printf("%-44s %10.2f %s %12.0f instructions\n", name, value, unit, instructions);
+        }
+        else {
+            std::printf("%-44s %10.2f %s\n", name, value, unit);
+        }
         std::fflush(stdout);
     }
 
@@ -252,15 +277,19 @@ namespace {
     }
 
     // Calls one of the caller's `__bench` functions; the caller's scopes are open.
-    double CallBench(v8::Isolate *isolate, v8::Local<v8::Context> context, const Row &row, const char *function, int argument, double *elapsedNs = nullptr) {
+    double CallBench(v8::Isolate *isolate, v8::Local<v8::Context> context, const Row &row, const char *function, int argument, double *elapsedNs = nullptr, uint64_t *instructions = nullptr) {
         v8::TryCatch tryCatch(isolate);
         v8::Local<v8::Object> bench  = context->Global()->Get(context, v8::String::NewFromUtf8Literal(isolate, "__bench")).ToLocalChecked().As<v8::Object>();
         v8::Local<v8::Function> call = bench->Get(context, v8::String::NewFromUtf8(isolate, function).ToLocalChecked()).ToLocalChecked().As<v8::Function>();
         v8::Local<v8::Value> value   = v8::Integer::New(isolate, argument);
 
+        const uint64_t ranBefore          = instructions != nullptr ? Instructions() : 0;
         const auto start                  = Clock::now();
         v8::MaybeLocal<v8::Value> outcome = call->Call(context, bench, 1, &value);
         const auto end                    = Clock::now();
+        if (instructions != nullptr) {
+            *instructions = Instructions() - ranBefore;
+        }
         v8::Local<v8::Value> result;
         if (!outcome.ToLocal(&result)) {
             v8::String::Utf8Value message(isolate, tryCatch.Exception());
@@ -274,7 +303,7 @@ namespace {
     }
 
     // One round of a row: the caller's loop, entered the way the engine enters a resource. Nanoseconds.
-    double RunRound(Framework::Scripting::NodeEngine &engine, const Row &row) {
+    double RunRound(Framework::Scripting::NodeEngine &engine, const Row &row, uint64_t &instructions) {
         v8::Isolate *isolate = engine.GetResourceRuntime(kCaller)->GetIsolate();
         v8::Locker locker(isolate);
         v8::Isolate::Scope isolateScope(isolate);
@@ -285,7 +314,7 @@ namespace {
         // The counter is read around the timed call, not inside it.
         const double before = row.counter != nullptr ? CallBench(isolate, context, row, row.counter, 0) : 0;
         double elapsed      = 0;
-        const double result = CallBench(isolate, context, row, row.function, row.iterations, &elapsed);
+        const double result = CallBench(isolate, context, row, row.function, row.iterations, &elapsed, &instructions);
         const double after  = row.counter != nullptr ? CallBench(isolate, context, row, row.counter, 0) : row.iterations;
 
         const double expected = row.expected(row.iterations);
@@ -301,16 +330,19 @@ namespace {
     }
 
     void Measure(Framework::Scripting::NodeEngine &engine, const Row &row, const char *suffix = "") {
-        double best = std::numeric_limits<double>::max();
+        double best              = std::numeric_limits<double>::max();
+        uint64_t fewest          = std::numeric_limits<uint64_t>::max();
         for (int round = 0; round < kWarmupRounds + kTimedRounds; ++round) {
-            const double elapsed = RunRound(engine, row);
+            uint64_t instructions = 0;
+            const double elapsed  = RunRound(engine, row, instructions);
             if (round >= kWarmupRounds) {
-                best = std::min(best, elapsed);
+                best   = std::min(best, elapsed);
+                fewest = std::min(fewest, instructions);
             }
             // Outside the timing, as between two server ticks: what the round left queued runs here.
             engine.Tick();
         }
-        Print((std::string(row.name) + suffix).c_str(), best / row.iterations, "ns");
+        Print((std::string(row.name) + suffix).c_str(), best / row.iterations, "ns", static_cast<double>(fewest) / row.iterations);
     }
 } // namespace
 
