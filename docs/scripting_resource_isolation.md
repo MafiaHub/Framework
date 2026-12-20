@@ -154,7 +154,7 @@ is copied out of one isolate and rebuilt in the other:
 | `undefined`, `null`, booleans, numbers, bigints, strings | the same value |
 | arrays, plain objects | copies, with cycles rejected |
 | `Date`, `Map`, `Set`, `ArrayBuffer`, typed arrays | copies |
-| framework value types (`Vector3`, `Quaternion`, `Color`, ...) | the receiving resource's class of the same name, by value; the components cross as doubles, and an instance of a script's subclass arrives as the base class |
+| framework value types (`Vector3`, `Quaternion`, `Color`, ...) | the receiving resource's class of the same name, by value; the components cross as doubles, and an instance of a script's subclass arrives as the base class. One holding a component that is not a number crosses as a plain object |
 | framework entities (`Player`, ...) | the same entity, wrapped again: a new object each time, not the one the receiving resource is otherwise given for that entity |
 | functions | a callable reference into the owning resource |
 | instances of a resource's own classes | plain objects; the prototype does not cross |
@@ -245,7 +245,10 @@ rules.
 How runtimes start, how an entity reaches a script and how the value types are
 bound are all built for speed (figures under "Cost per runtime" below and in
 `code/tests/bench/scripting_bench.cpp`). Little of it shows. What does, for a
-resource, on the server unless said otherwise:
+resource, on the server unless said otherwise. The client, out of scope for
+the rest of this document, shares the items on entity objects, on the value
+types and what a script can tell of them, on natives that take a vector and on
+client timers; the others are Node's and the server's alone.
 
 - **An entity is one object.** Whatever hands a script an entity (an event
   argument, `Players`, a query, `entityStateChange`, `entity.state`) hands it
@@ -266,6 +269,18 @@ resource, on the server unless said otherwise:
   component that is not a number is refused with a `TypeError` when the value
   reaches the native, not when it is assigned. `NaN` and the infinities are
   numbers and pass.
+- **What else a script can tell of the value types.** An error a vector's
+  method throws has frames of `framework:value_classes` in its stack, above
+  the script's own. `console.log(v)` and `util.inspect(v)` on the server show
+  the fields (`Vector3 { x: 1, y: 2, z: 3 }`). The methods and `length`
+  compute in doubles, so results differ from the float ones in the last
+  digits. A frozen vector's mutating methods (`add`, `normalize`, ...) throw
+  a `TypeError`, as assigning to its fields does in strict code. Own
+  properties a script added to a vector do not cross to another resource:
+  only the components do.
+- **`process.cwd()`** in a resource is the process's working directory at the
+  time of the call, not the one the resource started in. `process.chdir()`
+  stays refused there.
 - **`UV_THREADPOOL_SIZE`** is set to twice the hardware threads, no fewer than
   8 and no more than 64, unless the server's environment has the variable
   already, whatever its value. It shows in `process.env` and child processes
@@ -293,18 +308,27 @@ And for a project's C++:
   first, it is asked once, for that player and runtime, to compare classes. An
   override whose class differs from the one the collection wraps replaces the
   kept object each time one follows the other; have both wrap the same class.
-- **The value types are not v8pp classes.** `Vector3::GetClass`,
-  `v8pp::class_<Vector3>::unwrap_object` and `import_external` on the five
-  types are gone, and a bound function cannot take a `Vector3 *` or a
-  non-const `Vector3 &`. Take and return the types by value (or `const &`), or
-  from a raw callback use `ValueClasses::Read` and `Vector3::NewInstance`
-  (`scripting/builtins/README.md`, "Value types").
-- **Per-isolate lookups take no lock.** `Scripting::IsolateTable`
+- **The value types are not v8pp classes.** This is a source break:
+  `Vector3::GetClass` is gone, and `v8pp::class_<Vector3>` (its
+  `unwrap_object`, `import_external` and the rest) no longer compiles for the
+  five types, with a message naming what to use instead. A bound function
+  cannot take a `Vector3 *` or a non-const `Vector3 &`. Take and return the
+  types by value (or `const &`), or from a raw callback use
+  `ValueClasses::Read` and `Vector3::NewInstance`
+  (`scripting/builtins/README.md`, "Value types"). `NewInstance` never
+  returns an empty handle: where script cannot run (the stack at its limit,
+  an isolate being terminated) it builds the instance without.
+- **A repeated per-isolate lookup takes no lock.** `Scripting::IsolateTable`
   (`scripting/isolate_table.h`) is what the Framework keys its own
-  per-isolate state with, and `Scripting::CallbackScopeGuard`
-  (`scripting/callback_scope.h`), an object on the stack, is how a Node
-  callback scope is opened where `EngineScope` is not used.
-  `OpenCallbackScope` is gone.
+  per-isolate state with: a thread that asks for the isolate it asked for
+  last, with no entry changed in between, is answered without the mutex;
+  any other lookup takes it. The caller is inside that isolate, or on the
+  thread that removes its entry.
+- **Open a Node callback scope with `Scripting::CallbackScopeGuard`**
+  (`scripting/callback_scope.h`), an object on the stack, where `EngineScope`
+  is not used. `OpenCallbackScope(isolate)` still compiles and does the same
+  through an allocation; it now returns a
+  `std::unique_ptr<CallbackScopeGuard>`, under the old name `CallbackScope`.
 
 ### Monitoring resources
 
@@ -380,8 +404,9 @@ It runs on the main thread only.
   `build/bin/FrameworkScriptingBench`, on a machine doing other work):
   creating and destroying a runtime takes 2.65 ms, and 3.10 ms from the
   snapshot without an environment made ahead. Fully bootstrapped it took
-  14.37 ms, which is what Windows still pays, less what the environment made
-  ahead saves there, which is not measured. Memory per resource has not been
+  14.37 ms on that machine. Windows still runs the full bootstrap, since
+  libnode.dll does not export the snapshot; what a runtime costs there, with
+  its environment made ahead, is not measured. Memory per resource has not been
   measured since environments start from the snapshot. Idle, a resource costs
   nothing: on Windows (RelWithDebInfo),
   60 resources holding a timer or nothing add under 3 ms of scripting-thread
@@ -407,8 +432,10 @@ It runs on the main thread only.
   | a native returning a `Vector3` | ~165 ns | 44 ns |
   | a native taking a `Vector3` | 57 ns | 85 ns |
 
-  A native taking a vector is slower: it reads three fields where it used to
-  unwrap a pointer. Not measured on Windows or Linux.
+  The figures come from several runs on a machine whose runs differ by about
+  10%, so only the larger differences mean anything. A native taking a vector
+  is slower: it reads three fields where it used to unwrap a pointer. Not
+  measured on Windows or Linux.
 - **Worker permission.** FiveM refuses workers unless the operator names the
   resource. Whether to do the same is a security decision; adding it later
   breaks servers that already rely on workers.

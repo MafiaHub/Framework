@@ -128,8 +128,9 @@ returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
   `const &`, return one by value, or use the `glm` types. A `Vector3 *` or a
   non-const `Vector3 &` parameter does not build: there is no C++ object
   behind the script's vector to point at. For the same reason the types have
-  no `GetClass`, and `v8pp::class_<Vector3>::unwrap_object` and
-  `import_external` do not apply to them.
+  no `GetClass`, and `v8pp::class_<Vector3>` does not compile for them
+  (`unwrap_object`, `import_external`): the error names `ValueClasses::Read`
+  and `NewInstance`.
 - **A `Vector3` parameter accepts instances of the class** (a script's subclass
   included) and refuses anything else with a `TypeError`. A **`glm::vec3`
   parameter accepts any object** with the fields, and reads a missing or
@@ -140,7 +141,10 @@ returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
   numbers and pass. C++ receives floats.
 - **From a raw callback**, ask with `ValueClasses::IsInstance` and
   `ValueClasses::Read` (which throws that `TypeError` itself and returns false),
-  and build with `Vector3::NewInstance(isolate, glm)`. `v8pp::from_v8<Vector3>`
+  and build with `Vector3::NewInstance(isolate, glm)`, which never returns an
+  empty handle: at the stack's limit or in an isolate being terminated, where
+  the class's script cannot run, the instance is built without it, and a
+  termination stays pending. `v8pp::from_v8<Vector3>`
   is for v8pp's own use: it throws a C++ exception that leaves a `TypeError`
   behind (see `ValueClasses::Refused`).
 - **Changing a class** means changing three things together: the script, the
@@ -150,7 +154,8 @@ returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
   surface.
 - **Between resources** a value crosses as its kind and its components, as
   doubles (`RegisterTransferTypes`), and arrives as the receiving runtime's
-  class.
+  class. One holding a component that is not a number crosses as a plain
+  object, and own properties a script added do not cross.
 
 ## Color representations
 
