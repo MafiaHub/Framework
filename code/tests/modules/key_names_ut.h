@@ -48,6 +48,36 @@ MODULE(key_names, {
 
     KEY_NAMES_DIRECTINPUT_TESTS
 
+    IT("names the punctuation and numpad symbol keys, the character itself working too", {
+        const std::pair<const char *, int> keys[] = {
+            {"minus", FW_KEY_OEM_MINUS},
+            {"equals", FW_KEY_OEM_PLUS},
+            {"leftbracket", FW_KEY_OEM_4},
+            {"rightbracket", FW_KEY_OEM_6},
+            {"backslash", FW_KEY_OEM_5},
+            {"semicolon", FW_KEY_OEM_1},
+            {"quote", FW_KEY_OEM_7},
+            {"backquote", FW_KEY_OEM_3},
+            {"comma", FW_KEY_OEM_COMMA},
+            {"period", FW_KEY_OEM_PERIOD},
+            {"slash", FW_KEY_OEM_2},
+            {"intlbackslash", FW_KEY_OEM_102},
+            {"numpadadd", FW_KEY_ADD},
+            {"numpadsubtract", FW_KEY_SUBTRACT},
+            {"numpadmultiply", FW_KEY_MULTIPLY},
+            {"numpaddivide", FW_KEY_DIVIDE},
+            {"numpaddecimal", FW_KEY_DECIMAL},
+        };
+        for (const auto &[name, key] : keys) {
+            UEQUALS(Framework::Utils::KeyNames::ToVirtualKey(name), key);
+            UEQUALS(Framework::Utils::KeyNames::FromVirtualKey(key), std::string(name));
+            UEQUALS(Framework::Utils::KeyNames::GetLabel(key).empty(), false);
+        }
+        UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("-"), FW_KEY_OEM_MINUS);
+        UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("="), FW_KEY_OEM_PLUS);
+        UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("/"), FW_KEY_OEM_2);
+    });
+
     IT("names the side mouse buttons", {
         UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("mouse4"), FW_KEY_XBUTTON1);
         UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("mouse5"), FW_KEY_XBUTTON2);

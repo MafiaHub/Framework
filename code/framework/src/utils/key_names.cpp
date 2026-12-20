@@ -57,6 +57,11 @@ namespace Framework::Utils::KeyNames {
             case FW_KEY_DOWN: return "Down";
             case FW_KEY_INSERT: return "Insert";
             case FW_KEY_DELETE: return "Delete";
+            case FW_KEY_ADD: return "Numpad +";
+            case FW_KEY_SUBTRACT: return "Numpad -";
+            case FW_KEY_MULTIPLY: return "Numpad *";
+            case FW_KEY_DIVIDE: return "Numpad /";
+            case FW_KEY_DECIMAL: return "Numpad .";
             }
             if (key >= FW_KEY_F1 && key <= FW_KEY_F12) {
                 return "F" + std::to_string(key - FW_KEY_F1 + 1);
@@ -136,6 +141,34 @@ namespace Framework::Utils::KeyNames {
                     t.emplace_back("numpad" + std::to_string(i), vk);
                     t.emplace_back("num" + std::to_string(i), vk);
                 }
+                t.emplace_back("numpadadd", FW_KEY_ADD);
+                t.emplace_back("numpadsubtract", FW_KEY_SUBTRACT);
+                t.emplace_back("numpadmultiply", FW_KEY_MULTIPLY);
+                t.emplace_back("numpaddivide", FW_KEY_DIVIDE);
+                t.emplace_back("numpaddecimal", FW_KEY_DECIMAL);
+                t.emplace_back("minus", FW_KEY_OEM_MINUS);
+                t.emplace_back("-", FW_KEY_OEM_MINUS);
+                t.emplace_back("equals", FW_KEY_OEM_PLUS);
+                t.emplace_back("=", FW_KEY_OEM_PLUS);
+                t.emplace_back("leftbracket", FW_KEY_OEM_4);
+                t.emplace_back("[", FW_KEY_OEM_4);
+                t.emplace_back("rightbracket", FW_KEY_OEM_6);
+                t.emplace_back("]", FW_KEY_OEM_6);
+                t.emplace_back("backslash", FW_KEY_OEM_5);
+                t.emplace_back("\\", FW_KEY_OEM_5);
+                t.emplace_back("semicolon", FW_KEY_OEM_1);
+                t.emplace_back(";", FW_KEY_OEM_1);
+                t.emplace_back("quote", FW_KEY_OEM_7);
+                t.emplace_back("'", FW_KEY_OEM_7);
+                t.emplace_back("backquote", FW_KEY_OEM_3);
+                t.emplace_back("`", FW_KEY_OEM_3);
+                t.emplace_back("comma", FW_KEY_OEM_COMMA);
+                t.emplace_back(",", FW_KEY_OEM_COMMA);
+                t.emplace_back("period", FW_KEY_OEM_PERIOD);
+                t.emplace_back(".", FW_KEY_OEM_PERIOD);
+                t.emplace_back("slash", FW_KEY_OEM_2);
+                t.emplace_back("/", FW_KEY_OEM_2);
+                t.emplace_back("intlbackslash", FW_KEY_OEM_102); // beside the left shift on ISO keyboards
                 t.emplace_back("space", FW_KEY_SPACE);
                 t.emplace_back("enter", FW_KEY_RETURN);
                 t.emplace_back("return", FW_KEY_RETURN);

@@ -65,7 +65,7 @@ Key.unbind("space", "down", onJump);
 
 Names are **case-insensitive**. The recognised set:
 
-Letters and digits name physical positions on a US keyboard. For example,
+Letters, digits and punctuation name physical positions on a US keyboard. For example,
 `Key.bind("w", ...)` follows the same key with English, Russian (Ц), or
 French AZERTY (Z) active. Switching layouts does not change the binding.
 Text typed into chat or web views still follows the active layout.
@@ -78,7 +78,8 @@ Text typed into chat or web views still follows the active layout.
 | Arrows     | `up` `down` `left` `right` |
 | Modifiers  | `shift` `lshift` `rshift`, `ctrl`/`control` `lctrl` `rctrl`, `alt` `lalt` `ralt` |
 | Editing    | `space` `enter`/`return` `escape`/`esc` `tab` `backspace` `insert` `delete` `home` `end` `pageup` `pagedown` `capslock` |
-| Numpad     | `numpad0`–`numpad9` (aliases `num0`–`num9`) |
+| Punctuation | `minus` `equals` `leftbracket` `rightbracket` `backslash` `semicolon` `quote` `backquote` `comma` `period` `slash`, or the character itself (`-` `=` `[` `]` `\` `;` `'` `` ` `` `,` `.` `/`), and `intlbackslash` (beside the left shift on ISO keyboards) |
+| Numpad     | `numpad0`–`numpad9` (aliases `num0`–`num9`) `numpadadd` `numpadsubtract` `numpadmultiply` `numpaddivide` `numpaddecimal` |
 | Mouse      | `mouse1` (left) `mouse2` (right) `mouse3` (middle) `mouse4` `mouse5` |
 | Wheel      | `wheelup` `wheeldown` |
 
