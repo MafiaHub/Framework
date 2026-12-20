@@ -2112,7 +2112,6 @@ namespace Framework::Integrations::Server {
         const TimerResolutionScope timerResolution;
         while (_initialized && !_stopRequested) {
             Update();
-            std::this_thread::yield();
         }
 
         if (_stopRequested) {
