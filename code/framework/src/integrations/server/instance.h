@@ -189,6 +189,10 @@ namespace Framework::Integrations::Server {
         double connectionAttemptRate  = Framework::Networking::AccountProofVerifier::kSourceRate;
         double connectionAttemptBurst = Framework::Networking::AccountProofVerifier::kSourceBurst;
 
+        // How voice travels: RakVoice inside the game connection (the default), or Mumble, embedded
+        // or an external murmurd (server.json "voice"; see docs/voice_mumble.md).
+        Framework::Voice::VoiceBackendConfig voice;
+
         // MafiaHub Services
         struct Services {
             std::string apiUrl        = "https://api.mafiahub.dev";
@@ -225,6 +229,11 @@ namespace Framework::Integrations::Server {
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);
+    // server.json "voice", applied over `voice`. Throws std::invalid_argument, naming the key, for a
+    // value it cannot use.
+    void ApplyVoiceConfig(const nlohmann::json &document, Framework::Voice::VoiceBackendConfig &voice);
+    // The "voice" object a generated server.json documents.
+    nlohmann::json DescribeVoiceConfig(const Framework::Voice::VoiceBackendConfig &voice);
 
     // Connection metadata handed to the player-connect callback so the game can create and fully
     // populate the player's avatar (nickname, slot index, identity ids) instead of leaving spawn-time

@@ -229,6 +229,9 @@ namespace Framework::Integrations::Server {
         if (_opts.pendingConnectionsPerAddress < 0 || _opts.pendingConnectionsPerAddress > kMaxPendingConnections) {
             return Error("pending-connections-per-address must be in the range 0-65535 (got " + std::to_string(_opts.pendingConnectionsPerAddress) + ")");
         }
+        if (const std::string voiceError = _opts.voice.Validate(); !voiceError.empty()) {
+            return Error(voiceError);
+        }
         if (_opts.bindPassword.size() > 255) {
             return Error("password must be at most 255 bytes (got " + std::to_string(_opts.bindPassword.size()) + ")");
         }
@@ -306,6 +309,11 @@ namespace Framework::Integrations::Server {
 
         // Voice relay: attaches RakVoice to the live peer, so it must come up after the networking
         // engine. Failure is not fatal — the server simply runs without voice.
+        Framework::Voice::VoiceBackendConfig voice = _opts.voice;
+        if (voice.bindHost.empty()) {
+            voice.bindHost = _opts.bindHost;
+        }
+        _voiceServer.Configure(voice);
         if (_voiceServer.Init(_networkingEngine->GetNetworkServer())) {
             CoreModules::SetVoiceServer(&_voiceServer);
         }
@@ -602,6 +610,100 @@ namespace Framework::Integrations::Server {
         read("slow-packet-handler-ms", opts.slowPacketHandlerWarnMs);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
+        if (document.contains("voice")) {
+            ApplyVoiceConfig(document.at("voice"), opts.voice);
+        }
+    }
+
+    void ApplyVoiceConfig(const nlohmann::json &document, Framework::Voice::VoiceBackendConfig &voice) {
+        if (!document.is_object()) {
+            throw std::invalid_argument("voice must be an object");
+        }
+        const auto text = [](const nlohmann::json &object, const char *key, const std::string &path, std::string &field) {
+            if (!object.contains(key)) {
+                return;
+            }
+            if (!object.at(key).is_string()) {
+                throw std::invalid_argument(path + " must be a string");
+            }
+            field = object.at(key).get<std::string>();
+        };
+        const auto number = [](const nlohmann::json &object, const char *key, const std::string &path, uint64_t max, uint64_t &field) {
+            if (!object.contains(key)) {
+                return false;
+            }
+            const nlohmann::json &value = object.at(key);
+            if (!value.is_number_integer() || (value.is_number_unsigned() ? value.get<uint64_t>() > max : (value.get<int64_t>() < 0 || static_cast<uint64_t>(value.get<int64_t>()) > max))) {
+                throw std::invalid_argument(path + " must be an integer in the range 0-" + std::to_string(max) + " (got " + value.dump() + ")");
+            }
+            field = value.get<uint64_t>();
+            return true;
+        };
+
+        std::string backend;
+        text(document, "backend", "voice.backend", backend);
+        if (backend == "rakvoice") {
+            voice.backend = Framework::Voice::VoiceBackend::RakVoice;
+        }
+        else if (backend == "mumble") {
+            voice.backend = Framework::Voice::VoiceBackend::Mumble;
+        }
+        else if (!backend.empty()) {
+            throw std::invalid_argument("voice.backend must be \"rakvoice\" or \"mumble\" (got \"" + backend + "\")");
+        }
+
+        if (!document.contains("mumble")) {
+            return;
+        }
+        const nlohmann::json &mumble = document.at("mumble");
+        if (!mumble.is_object()) {
+            throw std::invalid_argument("voice.mumble must be an object");
+        }
+
+        std::string mode;
+        text(mumble, "mode", "voice.mumble.mode", mode);
+        if (mode == "embedded") {
+            voice.mode = Framework::Voice::MumbleMode::Embedded;
+        }
+        else if (mode == "external") {
+            voice.mode = Framework::Voice::MumbleMode::External;
+        }
+        else if (!mode.empty()) {
+            throw std::invalid_argument("voice.mumble.mode must be \"embedded\" or \"external\" (got \"" + mode + "\")");
+        }
+
+        text(mumble, "host", "voice.mumble.host", voice.host);
+        text(mumble, "bind-host", "voice.mumble.bind-host", voice.bindHost);
+        text(mumble, "certificate-file", "voice.mumble.certificate-file", voice.certificateFile);
+        text(mumble, "key-file", "voice.mumble.key-file", voice.keyFile);
+        text(mumble, "password", "voice.mumble.password", voice.password);
+        text(mumble, "certificate-sha256", "voice.mumble.certificate-sha256", voice.certificateSha256);
+
+        uint64_t value = 0;
+        if (number(mumble, "port", "voice.mumble.port", 65535, value)) {
+            voice.port = static_cast<uint16_t>(value);
+        }
+        if (number(mumble, "max-talkers", "voice.mumble.max-talkers", 4096, value)) {
+            voice.maxTalkersPerListener = static_cast<uint32_t>(value);
+        }
+    }
+
+    nlohmann::json DescribeVoiceConfig(const Framework::Voice::VoiceBackendConfig &voice) {
+        nlohmann::json mumble;
+        mumble["mode"]               = voice.mode == Framework::Voice::MumbleMode::External ? "external" : "embedded";
+        mumble["host"]               = voice.host;
+        mumble["port"]               = voice.port;
+        mumble["bind-host"]          = voice.bindHost;
+        mumble["certificate-file"]   = voice.certificateFile;
+        mumble["key-file"]           = voice.keyFile;
+        mumble["max-talkers"]        = voice.maxTalkersPerListener;
+        mumble["password"]           = voice.password;
+        mumble["certificate-sha256"] = voice.certificateSha256;
+
+        nlohmann::json out;
+        out["backend"] = voice.IsMumble() ? "mumble" : "rakvoice";
+        out["mumble"]  = std::move(mumble);
+        return out;
     }
 
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts) {
@@ -719,6 +821,7 @@ namespace Framework::Integrations::Server {
         frameworkKeys["slow-packet-handler-ms"] = _opts.slowPacketHandlerWarnMs;
         frameworkKeys["replication-threads"] = _opts.replicationThreads;
         frameworkKeys["background-threads"]  = _opts.backgroundThreads;
+        frameworkKeys["voice"]                           = DescribeVoiceConfig(_opts.voice);
         return Framework::Utils::BuildDefaultConfigDocument(_opts.modConfigSchema, frameworkKeys);
     }
 
@@ -780,18 +883,19 @@ namespace Framework::Integrations::Server {
             Framework::Networking::RPC::ServerResources resources;
             resources.tickRate = _opts.worldConfig.tickInterval;
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
-            resources.downloadToken = _assetFileServer.Grant(guid.g);
-            resources.downloadUrl   = _opts.assetDownloadUrl;
+            resources.downloadToken        = _assetFileServer.Grant(guid.g);
+            resources.downloadUrl          = _opts.assetDownloadUrl;
+            const uint64_t voiceGeneration = _voiceServer.OnPlayerConnect(guid.g);
             // The list is read off the resources, which start, stop and are republished where scripts
             // run and in the tick: it is put together there.
-            PostToScripts([this, net, guid, resources = std::move(resources)]() mutable {
+            PostToScripts([this, net, guid, voiceGeneration, resources = std::move(resources)]() mutable {
                 resources.packageKey = _packageKeyHex;
                 resources.resources  = DescribeClientResources();
                 net->SendRPC(resources, guid);
 
                 // Travels with the resource list: a client that learns the ranges only when
                 // someone speaks would misjudge the first words it hears.
-                _voiceServer.SendSettingsTo(guid);
+                _voiceServer.SendSettingsTo(guid, voiceGeneration);
             });
         });
 
@@ -956,6 +1060,12 @@ namespace Framework::Integrations::Server {
         // A player switching how far their voice carries. Same rule: the packet's GUID only.
         net->RegisterRPC<Framework::Networking::RPC::VoiceTierRequest>([this](const Framework::Networking::RPC::VoiceTierRequest &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
             _voiceServer.OnTierRequest(static_cast<uint64_t>(sender.Guid()), payload.tier);
+        });
+
+        // A client on an external Mumble server saying it started or stopped sending voice, which
+        // the server cannot see. Same rule: the packet's GUID only.
+        net->RegisterRPC<Framework::Networking::RPC::VoiceTalkingState>([this](const Framework::Networking::RPC::VoiceTalkingState &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
+            _voiceServer.OnPlayerTalking(static_cast<uint64_t>(sender.Guid()), payload.talking);
         });
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Networking messages registered");

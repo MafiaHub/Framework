@@ -299,6 +299,7 @@ namespace Framework::Voice {
     void VoiceClient::Shutdown() {
         CutGates();
         CloseSession();
+        _mumble.reset();
 
         // CloseSession stops the devices only when a session was open, and the installed source
         // is not necessarily the built-in one. Null is the destructor on a client Init never ran.
@@ -328,6 +329,15 @@ namespace Framework::Voice {
 
         _self = peer->GetMyGUID();
         if (_self == MafiaNet::UNASSIGNED_RAKNET_GUID) {
+            return;
+        }
+
+        // RakVoice stays down: the server relays nothing to us over it once we use Mumble.
+        if (_mumble != nullptr) {
+            _sessionMumble = true;
+            _sessionOpen   = true;
+            StartDevices();
+            Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Voice session open over Mumble (self {}, microphone {}, playback {})", _self.g, _capture.IsRunning(), _localSink.IsRunning());
             return;
         }
 
@@ -373,10 +383,23 @@ namespace Framework::Voice {
         CutGates();
         _denoiser.Reset();
 
-        _voice.SetNetworkThreadCodec(false);
-        _voice.Deinit();
-        _voice.SetRelayMode(false);
-        _voice.SetRelayTarget(MafiaNet::UNASSIGNED_RAKNET_GUID);
+        if (_sessionMumble) {
+            // Publish the final false edge before tearing down, so external mode clears our
+            // talking state while voice is off.
+            PublishTalking();
+            // Settings and whisper list kept: reopening reconnects.
+            if (_mumble != nullptr) {
+                _mumble->Disconnect();
+            }
+            _sessionMumble = false;
+            _talkingSent   = false;
+        }
+        else {
+            _voice.SetNetworkThreadCodec(false);
+            _voice.Deinit();
+            _voice.SetRelayMode(false);
+            _voice.SetRelayTarget(MafiaNet::UNASSIGNED_RAKNET_GUID);
+        }
 
         // The same peer GUID may be a different player on the next server.
         _placements.clear();
@@ -419,6 +442,7 @@ namespace Framework::Voice {
             }
 
             // The next server inherits nothing from this one.
+            _mumble.reset();
             _server              = MafiaNet::UNASSIGNED_RAKNET_GUID;
             _preferenceSent      = false;
             _tierSent            = false;
@@ -595,9 +619,69 @@ namespace Framework::Voice {
         _envelopeMs         = nowMs;
 
         UpdateSession();
+        if (_sessionMumble && _mumble != nullptr) {
+            _mumble->Update(nowMs);
+        }
         PumpCapture();
+        PublishTalking();
         PumpSpeakers();
         PublishWorld();
+    }
+
+    void VoiceClient::UseMumble(const Mumble::VoiceLink::Settings &settings) {
+        if (_client == nullptr || _client->GetPeer() == nullptr) {
+            return;
+        }
+
+        Mumble::VoiceLink::Settings resolved = settings;
+        const MafiaNet::RakNetGUID server    = _client->GetPeer()->GetGUIDFromIndex(0);
+        resolved.gameHost                    = _client->GetPeer()->GetSystemAddressFromGuid(server).ToString(false);
+        resolved.self                        = static_cast<uint64_t>(MafiaNet::ToPeerGuid(_client->GetPeer()->GetMyGUID()));
+
+        // A RakVoice session open since the connection settled closes here, and the next Update opens
+        // the Mumble one in its place.
+        if (_sessionOpen && !_sessionMumble) {
+            CloseSession();
+        }
+        if (_mumble == nullptr) {
+            _mumble = std::make_unique<Mumble::VoiceLink>();
+        }
+        _mumble->Configure(resolved);
+        Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->info("Voice: this server uses Mumble ({}, {}:{})", resolved.mode == MumbleMode::External ? "external" : "embedded", resolved.host.empty() ? resolved.gameHost : resolved.host, resolved.port);
+    }
+
+    void VoiceClient::ApplyWhisperTargets(bool reset, const std::vector<uint64_t> &added, const std::vector<uint64_t> &removed) {
+        if (_mumble != nullptr) {
+            _mumble->ApplyTargets(reset, added, removed);
+        }
+    }
+
+    void VoiceClient::PublishTalking() {
+        if (!_sessionMumble || _client == nullptr || _client->GetConnectionState() != Networking::PeerState::CONNECTED || _mumble == nullptr || !_mumble->IsExternal() || _localTalking == _talkingSent || _server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
+            return;
+        }
+
+        Networking::RPC::VoiceTalkingState payload;
+        payload.talking = _localTalking;
+        _client->SendRPC(payload, _server);
+        _talkingSent = _localTalking;
+    }
+
+    void VoiceClient::SendCaptured(int16_t *frame) {
+        if (_sessionMumble) {
+            if (_mumble != nullptr) {
+                _mumble->SendFrame(frame);
+            }
+            return;
+        }
+        _voice.SendFrame(_self, frame);
+    }
+
+    bool VoiceClient::ReceiveDecoded(MafiaNet::RakNetGUID guid, uint64_t speaker) {
+        if (_sessionMumble) {
+            return _mumble != nullptr && _mumble->ReceiveFrameFrom(speaker, _frame.data());
+        }
+        return _voice.ReceiveFrameFrom(guid, _frame.data());
     }
 
     void VoiceClient::PumpCapture() {
@@ -658,7 +742,7 @@ namespace Framework::Voice {
             }
             _gateWasOpen = true;
 
-            _voice.SendFrame(_self, _frame.data());
+            SendCaptured(_frame.data());
             loudest = std::max(loudest, level);
             sent    = true;
         }
@@ -694,7 +778,7 @@ namespace Framework::Voice {
         // Oldest first: once the ring is full, the next write position is the oldest entry.
         const uint32_t first = (_preRollNext + kVoiceActivationPreRollFrames - _preRollCount) % kVoiceActivationPreRollFrames;
         for (uint32_t i = 0; i < _preRollCount; i++) {
-            _voice.SendFrame(_self, _preRoll[(first + i) % kVoiceActivationPreRollFrames].data());
+            SendCaptured(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data());
         }
         _preRollCount = 0;
         _preRollNext  = 0;
@@ -714,7 +798,18 @@ namespace Framework::Voice {
             }
         }
 
-        _voice.GetActiveSpeakers(_activeSpeakers);
+        if (_sessionMumble) {
+            _activeSpeakers.clear();
+            if (_mumble != nullptr) {
+                _mumble->GetActiveSpeakers(_mumbleSpeakers);
+                for (const uint64_t speaker : _mumbleSpeakers) {
+                    _activeSpeakers.push_back(MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(speaker)));
+                }
+            }
+        }
+        else {
+            _voice.GetActiveSpeakers(_activeSpeakers);
+        }
 
         for (size_t i = 0; i < _activeSpeakers.size(); i++) {
             const MafiaNet::RakNetGUID guid = _activeSpeakers[i];
@@ -732,7 +827,7 @@ namespace Framework::Voice {
             bool received     = false;
             float loudest     = 0.0f;
             int64_t submitted = 0;
-            while (_voice.ReceiveFrameFrom(guid, _frame.data())) {
+            while (ReceiveDecoded(guid, speaker)) {
                 if (!admissionTried) {
                     admissionTried = true;
                     slot           = AdmitSpeaker(speaker, nowMs);

@@ -26,6 +26,11 @@
 #include <vector>
 
 namespace Framework::Voice {
+    void VoiceServer::Configure(const VoiceBackendConfig &config) {
+        const std::lock_guard lock(_mutex);
+        _backendConfig = config;
+    }
+
     bool VoiceServer::Init(Networking::NetworkServer *server) {
         if (server == nullptr || server->GetPeer() == nullptr) {
             return false;
@@ -51,7 +56,42 @@ namespace Framework::Voice {
         // Debug, not info: no client on any platform can produce or consume a frame until the
         // client half lands, so announcing this on every server would only mislead operators.
         Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Voice relay attached");
+
+        if (_backendConfig.IsMumble()) {
+            StartMumble();
+        }
         return true;
+    }
+
+    void VoiceServer::StartMumble() {
+        const std::lock_guard lock(_mutex);
+        auto host = std::make_unique<MumbleVoiceHost>(_backendConfig);
+
+        // Both run on the embedded server's thread, so they take the relay's lock and nothing else,
+        // as the RakVoice relay on the network thread does.
+        MumbleVoiceHost::Hooks hooks;
+        hooks.relayTable = [this] {
+            std::lock_guard<std::mutex> lock(_relayMutex);
+            return RelayTablePtr(_relayTable);
+        };
+        hooks.onVoice = [this](uint64_t talker) {
+            std::lock_guard<std::mutex> lock(_relayMutex);
+            _arrivals[talker] = Utils::Time::GetTime();
+        };
+
+        if (!host->Start({}, std::move(hooks))) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("Mumble voice server could not start ({}); voice stays on RakVoice", host->GetError());
+            return;
+        }
+
+        // A Mumble client decodes every stream it is sent, so by default every speaker in range is
+        // relayed; a cap is the operator's call (voice.mumble.max-talkers).
+        _router.SetMaxTalkersPerListener(_backendConfig.maxTalkersPerListener);
+        InvalidateRecipients();
+        _mumble = std::move(host);
+        if (_mumble->IsExternal()) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->info("Voice runs over the Mumble server at {}:{}", _backendConfig.host.empty() ? std::string("the game server's address") : _backendConfig.host, _backendConfig.port);
+        }
     }
 
     VoiceServer::~VoiceServer() {
@@ -65,6 +105,13 @@ namespace Framework::Voice {
 
     void VoiceServer::Shutdown() {
         const std::lock_guard lock(_mutex);
+        // First, and joined: the embedded server's thread reads the relay table and notes arrivals.
+        if (_mumble != nullptr) {
+            _mumble->Stop();
+            _mumble.reset();
+        }
+        _remoteTalkers.clear();
+        _connectionGenerations.clear();
         // Idempotent: the explicit shutdown path and the destructor both land here. DetachPlugin
         // waits for a relay in flight, so nothing below races one.
         if (_attached && _server != nullptr && _server->GetPeer() != nullptr) {
@@ -96,6 +143,9 @@ namespace Framework::Voice {
         // The tier switches that were waiting on the floor, and retiring talkers who went quiet,
         // since silence produces no packet to notice.
         const int64_t nowMs = Utils::Time::GetTime();
+        for (const uint64_t talker : _remoteTalkers) {
+            MarkTalking(talker, nowMs);
+        }
         for (auto it = _pendingTiers.begin(); it != _pendingTiers.end();) {
             it = ApplyTierRequest(it->first, it->second, nowMs) ? _pendingTiers.erase(it) : std::next(it);
         }
@@ -177,8 +227,15 @@ namespace Framework::Voice {
             }
         }
 
-        std::lock_guard<std::mutex> lock(_relayMutex);
-        _relayTable = std::move(table);
+        {
+            std::lock_guard<std::mutex> lock(_relayMutex);
+            _relayTable = table;
+        }
+
+        // External Mumble: murmurd routes nothing, so each client is told whom to whisper to.
+        if (_mumble != nullptr && _mumble->IsExternal()) {
+            _mumble->PublishTargets(*table, _server);
+        }
     }
 
     void VoiceServer::SyncAvatars(Networking::Replication::ReplicationManager &replication) {
@@ -235,8 +292,16 @@ namespace Framework::Voice {
         out.swap(_talkingChanges);
     }
 
+    uint64_t VoiceServer::OnPlayerConnect(uint64_t guid) {
+        const std::lock_guard lock(_mutex);
+        const uint64_t generation    = _nextConnectionGeneration++;
+        _connectionGenerations[guid] = generation;
+        return generation;
+    }
+
     void VoiceServer::OnPlayerDisconnect(uint64_t guid) {
         const std::lock_guard lock(_mutex);
+        _connectionGenerations.erase(guid);
         _router.RemovePlayer(guid);
         // No stop edge: the avatar is torn down by the replication pass that sees the connection close,
         // which RakNet fires before this runs, so the event could not name the player.
@@ -248,7 +313,26 @@ namespace Framework::Voice {
         _speakers.erase(guid);
         _tierAppliedAtMs.erase(guid);
         _pendingTiers.erase(guid);
+        _remoteTalkers.erase(guid);
+        if (_mumble != nullptr) {
+            _mumble->Remove(guid);
+        }
         InvalidateRecipients();
+    }
+
+    void VoiceServer::OnPlayerTalking(uint64_t guid, bool talking) {
+        const std::lock_guard lock(_mutex);
+        // The embedded server and the RakVoice relay see the voice itself; a client's word is only
+        // taken where nothing else can tell.
+        if (_mumble == nullptr || !_mumble->IsExternal()) {
+            return;
+        }
+        if (talking && !_router.IsPlayerVoiceDisabled(guid)) {
+            _remoteTalkers.insert(guid);
+        }
+        else {
+            _remoteTalkers.erase(guid);
+        }
     }
 
     void VoiceServer::InvalidateRecipients() {
@@ -337,10 +421,28 @@ namespace Framework::Voice {
         }
     }
 
-    void VoiceServer::SendSettingsTo(MafiaNet::RakNetGUID guid) {
+    void VoiceServer::SendSettingsTo(MafiaNet::RakNetGUID guid, uint64_t generation) {
         const std::lock_guard lock(_mutex);
         if (_server == nullptr) {
             return;
+        }
+        const uint64_t player = static_cast<uint64_t>(MafiaNet::ToPeerGuid(guid));
+        if (generation != 0) {
+            const auto it = _connectionGenerations.find(player);
+            if (it == _connectionGenerations.end() || it->second != generation) {
+                return;
+            }
+        }
+
+        // Ahead of the ranges: it decides how the client carries voice at all.
+        if (_mumble != nullptr) {
+            Networking::RPC::VoiceBackendSettings transport = _mumble->Admit(player);
+            _server->SendRPC(transport, guid);
+            // Under murmurd anyone may speak next, and their whisper list has to be in place before
+            // their first word: everyone is a speaker from the start.
+            if (_mumble->IsExternal()) {
+                _relayTableDirty |= _speakers.insert(player).second;
+            }
         }
 
         Networking::RPC::VoiceSettings settings = BuildSettings();
@@ -395,6 +497,9 @@ namespace Framework::Voice {
 
     void VoiceServer::OnPlayerPreference(uint64_t guid, bool enabled) {
         const std::lock_guard lock(_mutex);
+        if (!enabled) {
+            _remoteTalkers.erase(guid);
+        }
         if (_router.IsPlayerVoiceDisabled(guid) == !enabled) {
             return;
         }

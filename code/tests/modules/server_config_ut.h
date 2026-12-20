@@ -252,4 +252,66 @@ MODULE(server_config, {
         EQUALS(fromLine.replicationThreads, 2);
         EQUALS(fromLine.backgroundThreads, 3);
     });
+
+    IT("stays on RakVoice unless the document picks Mumble", {
+        const auto defaults = resolve(nlohmann::json::object(), {});
+        EQUALS(defaults.voice.backend == Framework::Voice::VoiceBackend::RakVoice, true);
+        EQUALS(defaults.voice.Validate().empty(), true);
+
+        const auto explicitRakVoice = resolve(nlohmann::json::parse(R"({"voice": {"backend": "rakvoice", "mumble": {"mode": "external"}}})"), {});
+        EQUALS(explicitRakVoice.voice.IsMumble(), false);
+    });
+
+    IT("reads an embedded Mumble server from the voice object", {
+        const auto opts = resolve(nlohmann::json::parse(R"({"voice": {"backend": "mumble", "mumble": {"port": 0, "host": "voice.example.org", "bind-host": "10.0.0.2", "max-talkers": 24}}})"), {});
+        EQUALS(opts.voice.IsMumble(), true);
+        EQUALS(opts.voice.mode == Framework::Voice::MumbleMode::Embedded, true);
+        EQUALS(opts.voice.port, static_cast<uint16_t>(0));
+        STREQUALS(opts.voice.host.c_str(), "voice.example.org");
+        STREQUALS(opts.voice.bindHost.c_str(), "10.0.0.2");
+        EQUALS(opts.voice.maxTalkersPerListener, static_cast<uint32_t>(24));
+        EQUALS(opts.voice.Validate().empty(), true);
+    });
+
+    IT("reads an external murmurd from the voice object", {
+        const std::string pin(64, 'a');
+        nlohmann::json document                           = nlohmann::json::parse(R"({"voice": {"backend": "mumble", "mumble": {"mode": "external", "host": "127.0.0.1", "port": 64739, "password": "hunter2"}}})");
+        document["voice"]["mumble"]["certificate-sha256"] = pin;
+        const auto opts                                   = resolve(document, {});
+        EQUALS(opts.voice.mode == Framework::Voice::MumbleMode::External, true);
+        EQUALS(opts.voice.port, static_cast<uint16_t>(64739));
+        STREQUALS(opts.voice.password.c_str(), "hunter2");
+        STREQUALS(opts.voice.certificateSha256.c_str(), pin.c_str());
+        EQUALS(opts.voice.Validate().empty(), true);
+        // The defaults a generated server.json documents read back as what they describe.
+        const auto described = resolve(nlohmann::json {{"voice", Framework::Integrations::Server::DescribeVoiceConfig(opts.voice)}}, {});
+        EQUALS(described.voice.mode == Framework::Voice::MumbleMode::External, true);
+        EQUALS(described.voice.port, static_cast<uint16_t>(64739));
+        STREQUALS(described.voice.password.c_str(), "hunter2");
+    });
+
+    IT("refuses voice settings it cannot use, naming the key", {
+        const auto refusal = [&resolve](const char *document) -> std::string {
+            try {
+                resolve(nlohmann::json::parse(document), {});
+            }
+            catch (const std::invalid_argument &error) {
+                return error.what();
+            }
+            return {};
+        };
+        EQUALS(refusal(R"({"voice": {"backend": "teamspeak"}})").find("voice.backend"), static_cast<size_t>(0));
+        EQUALS(refusal(R"({"voice": {"mumble": {"mode": "both"}}})").find("voice.mumble.mode"), static_cast<size_t>(0));
+        EQUALS(refusal(R"({"voice": {"mumble": {"port": 70000}}})").find("voice.mumble.port"), static_cast<size_t>(0));
+        EQUALS(refusal(R"({"voice": {"mumble": {"port": -1}}})").find("voice.mumble.port"), static_cast<size_t>(0));
+        EQUALS(refusal(R"({"voice": {"mumble": {"host": 5}}})").find("voice.mumble.host"), static_cast<size_t>(0));
+        EQUALS(refusal(R"({"voice": "mumble"})").find("voice"), static_cast<size_t>(0));
+
+        const auto external = resolve(nlohmann::json::parse(R"({"voice": {"backend": "mumble", "mumble": {"mode": "external", "port": 0}}})"), {});
+        EQUALS(external.voice.Validate().find("voice.mumble.port"), static_cast<size_t>(0));
+        const auto halfCertificate = resolve(nlohmann::json::parse(R"({"voice": {"backend": "mumble", "mumble": {"certificate-file": "voice.pem"}}})"), {});
+        EQUALS(halfCertificate.voice.Validate().find("voice.mumble.certificate-file"), static_cast<size_t>(0));
+        const auto badPin = resolve(nlohmann::json::parse(R"({"voice": {"backend": "mumble", "mumble": {"certificate-sha256": "abc"}}})"), {});
+        EQUALS(badPin.voice.Validate().find("voice.mumble.certificate-sha256"), static_cast<size_t>(0));
+    });
 });
