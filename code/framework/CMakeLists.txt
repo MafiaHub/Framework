@@ -563,6 +563,14 @@ if(WIN32)
         set_property(TARGET FrameworkServer APPEND PROPERTY INTERFACE_LINK_DEPENDS "$<BUILD_INTERFACE:${LIBNODE_NODE_API_DEF}>")
         install(FILES "${LIBNODE_NODE_API_DEF}" DESTINATION "${FW_SDK_SHARE_ARCH_DIR}")
     endif()
+
+    # A server's tick thread is its main thread, and script runs there too, in that thread's own runtime. V8 lets a
+    # script go 984 KB down its thread's stack, and the linker gives the main thread 1 MB: every executable linking
+    # FrameworkServer reserves what the script threads are given instead (Utils::StackThread::kScriptStackBytes).
+    # Reserved, not committed, and also what a thread created without a size reserves.
+    if(TARGET FrameworkServer AND MSVC)
+        target_link_options(FrameworkServer INTERFACE "/STACK:4194304")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
