@@ -13,8 +13,6 @@
 
 namespace Framework::Scripting::Builtins {
 
-    ClassCache<Vector4> Vector4::_classes;
-
     Vector4 &Vector4::normalize() {
         float len = glm::length(_vec);
         if (len > 0.0f)
@@ -28,99 +26,62 @@ namespace Framework::Scripting::Builtins {
         return ss.str();
     }
 
-    v8pp::class_<Vector4> &Vector4::GetClass(v8::Isolate *isolate) {
-        if (auto *found = _classes.Find(isolate)) {
-            return *found;
-        }
-        const CatalogWriteLock building;
-
-        auto cls = std::make_unique<v8pp::class_<Vector4>>(isolate, GetScriptingCatalog(isolate), "Vector4", "Mutable four-dimensional vector.");
-        cls->auto_wrap_objects(true); // Enable auto-wrapping for return values
-        cls->ctor<float, float, float, float>(v8pp::metadata::docs("void",
-                                                  {
-                                                      v8pp::metadata::param("x", "number", false, "Initial X component."),
-                                                      v8pp::metadata::param("y", "number", false, "Initial Y component."),
-                                                      v8pp::metadata::param("z", "number", false, "Initial Z component."),
-                                                      v8pp::metadata::param("w", "number", false, "Initial W component."),
-                                                  },
-                                                  "Creates a vector from four numeric components."))
-            // Instance methods
-            .function("add", &Vector4::add, v8pp::metadata::docs("this", {v8pp::metadata::param("other", "Vector4", false, "Vector to add component-wise.")}, "Adds another vector to this vector in place.", "This mutated vector for chaining."))
-            .function("sub", &Vector4::sub, v8pp::metadata::docs("this", {v8pp::metadata::param("other", "Vector4", false, "Vector to subtract component-wise.")}, "Subtracts another vector from this vector in place.", "This mutated vector for chaining."))
-            .function("mul", &Vector4::mul, v8pp::metadata::docs("this", {v8pp::metadata::param("scalar", "number", false, "Multiplier applied to every component.")}, "Multiplies this vector by a scalar in place.", "This mutated vector for chaining."))
-            .function("div", &Vector4::div, v8pp::metadata::docs("this", {v8pp::metadata::param("scalar", "number", false, "Divisor applied to every component; must be non-zero.")}, "Divides this vector by a scalar in place.", "This mutated vector for chaining."))
-            .function("dot", &Vector4::dot, v8pp::metadata::docs("number", {v8pp::metadata::param("other", "Vector4", false, "Vector used for the dot product.")}, "Computes the dot product without changing either vector.", "Scalar dot product."))
-            .function("distance", &Vector4::distance, v8pp::metadata::docs("number", {v8pp::metadata::param("other", "Vector4", false, "Vector to measure from this vector.")}, "Computes Euclidean distance to another vector.", "Distance between the two vectors."))
-            .function("normalize", &Vector4::normalize, v8pp::metadata::docs("this", {}, "Normalizes this vector in place; a zero vector remains unchanged.", "This mutated vector for chaining."))
-            .function("lerp", &Vector4::lerp,
-                v8pp::metadata::docs("this",
-                    {
-                        v8pp::metadata::param("target", "Vector4", false, "Destination vector."),
-                        v8pp::metadata::param("t", "number", false, "Interpolation factor; 0 keeps the current value and 1 reaches target."),
-                    },
-                    "Linearly interpolates this vector toward a target in place.", "This mutated vector for chaining."))
-            .function("set", &Vector4::set,
-                v8pp::metadata::docs("this",
-                    {
-                        v8pp::metadata::param("x", "number", false, "Replacement X component."),
-                        v8pp::metadata::param("y", "number", false, "Replacement Y component."),
-                        v8pp::metadata::param("z", "number", false, "Replacement Z component."),
-                        v8pp::metadata::param("w", "number", false, "Replacement W component."),
-                    },
-                    "Replaces all components in place.", "This mutated vector for chaining."))
-            .function("clone", &Vector4::clone, v8pp::metadata::docs("Vector4", {}, "Creates an independent copy of this vector.", "New vector with the same components."))
-            .function("toString", &Vector4::toString, v8pp::metadata::docs("string", {}, "Formats this vector for logging and debugging.", "Text in Vector4(x, y, z, w) form."));
-
-        auto protoTemplate = cls->class_function_template()->PrototypeTemplate();
-
-        cls->property("x", &Vector4::getX, &Vector4::setX, v8pp::metadata::property_docs("number", "Mutable X component."));
-        cls->property("y", &Vector4::getY, &Vector4::setY, v8pp::metadata::property_docs("number", "Mutable Y component."));
-        cls->property("z", &Vector4::getZ, &Vector4::setZ, v8pp::metadata::property_docs("number", "Mutable Z component."));
-        cls->property("w", &Vector4::getW, &Vector4::setW, v8pp::metadata::property_docs("number", "Mutable W component."));
-        cls->property("length", &Vector4::getLength, v8pp::metadata::property_options {"Read-only Euclidean magnitude of this vector.", "number", true, false});
-        cls->property("lengthSquared", &Vector4::getLengthSquared, v8pp::metadata::property_options {"Read-only squared magnitude, avoiding a square-root calculation.", "number", true, false});
-
-        // toJSON method for JSON.stringify support - returns plain JS object
-        protoTemplate->Set(v8pp::to_v8(isolate, "toJSON"), v8::FunctionTemplate::New(isolate, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
-            auto *self = v8pp::class_<Vector4>::unwrap_object(info.GetIsolate(), info.This());
-            if (!self)
-                return;
-
-            auto iso = info.GetIsolate();
-            auto ctx = iso->GetCurrentContext();
-            auto obj = v8::Object::New(iso);
-            obj->Set(ctx, v8pp::to_v8(iso, "x"), v8::Number::New(iso, self->getX())).Check();
-            obj->Set(ctx, v8pp::to_v8(iso, "y"), v8::Number::New(iso, self->getY())).Check();
-            obj->Set(ctx, v8pp::to_v8(iso, "z"), v8::Number::New(iso, self->getZ())).Check();
-            obj->Set(ctx, v8pp::to_v8(iso, "w"), v8::Number::New(iso, self->getW())).Check();
-            info.GetReturnValue().Set(obj);
-        }));
-
-        // Static methods need to be added to the js_function_template
-        auto func = cls->js_function_template();
-        func->Set(isolate, "zero", v8pp::wrap_function_template(isolate, &Vector4::zero));
-        func->Set(isolate, "one", v8pp::wrap_function_template(isolate, &Vector4::one));
-        auto &metadata = GetScriptingCatalog(isolate).constructor("Vector4");
-        metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("toJSON", v8pp::metadata::docs("{ x: number; y: number; z: number; w: number }", {}, "Converts this vector to a plain object for JSON.stringify.", "Object containing the current components.")));
-        metadata.record(v8pp::metadata::function_of<decltype(&Vector4::zero)>("zero", v8pp::metadata::docs("Vector4", {}, "Creates a zero vector.", "New Vector4(0, 0, 0, 0)."), true));
-        metadata.record(v8pp::metadata::function_of<decltype(&Vector4::one)>("one", v8pp::metadata::docs("Vector4", {}, "Creates a vector whose components are one.", "New Vector4(1, 1, 1, 1)."), true));
-
-        return _classes.Add(isolate, std::move(cls));
+    void Vector4::Declare(v8pp::metadata::registry &catalog) {
+        v8pp::metadata::symbol &symbol = catalog.constructor("Vector4", "Mutable four-dimensional vector.");
+        symbol.constructor             = v8pp::metadata::function_of<void (*)(float, float, float, float)>("constructor", v8pp::metadata::docs("void",
+                                                                                                                              {
+                                                                                                                                  v8pp::metadata::param("x", "number", false, "Initial X component."),
+                                                                                                                                  v8pp::metadata::param("y", "number", false, "Initial Y component."),
+                                                                                                                                  v8pp::metadata::param("z", "number", false, "Initial Z component."),
+                                                                                                                                  v8pp::metadata::param("w", "number", false, "Initial W component."),
+                                                                                                                              },
+                                                                                                                              "Creates a vector from four numeric components."));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("add", v8pp::metadata::docs("this", {v8pp::metadata::param("other", "Vector4", false, "Vector to add component-wise.")}, "Adds another vector to this vector in place.", "This mutated vector for chaining.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("sub",
+            v8pp::metadata::docs("this", {v8pp::metadata::param("other", "Vector4", false, "Vector to subtract component-wise.")}, "Subtracts another vector from this vector in place.", "This mutated vector for chaining.")));
+        symbol.record(
+            v8pp::metadata::function_of<v8::FunctionCallback>("mul", v8pp::metadata::docs("this", {v8pp::metadata::param("scalar", "number", false, "Multiplier applied to every component.")}, "Multiplies this vector by a scalar in place.", "This mutated vector for chaining.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("div",
+            v8pp::metadata::docs("this", {v8pp::metadata::param("scalar", "number", false, "Divisor applied to every component; must be non-zero.")}, "Divides this vector by a scalar in place.", "This mutated vector for chaining.")));
+        symbol.record(
+            v8pp::metadata::function_of<v8::FunctionCallback>("dot", v8pp::metadata::docs("number", {v8pp::metadata::param("other", "Vector4", false, "Vector used for the dot product.")}, "Computes the dot product without changing either vector.", "Scalar dot product.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("distance",
+            v8pp::metadata::docs("number", {v8pp::metadata::param("other", "Vector4", false, "Vector to measure from this vector.")}, "Computes Euclidean distance to another vector.", "Distance between the two vectors.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("normalize", v8pp::metadata::docs("this", {}, "Normalizes this vector in place; a zero vector remains unchanged.", "This mutated vector for chaining.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("lerp", v8pp::metadata::docs("this",
+                                                                                    {
+                                                                                        v8pp::metadata::param("target", "Vector4", false, "Destination vector."),
+                                                                                        v8pp::metadata::param("t", "number", false, "Interpolation factor; 0 keeps the current value and 1 reaches target."),
+                                                                                    },
+                                                                                    "Linearly interpolates this vector toward a target in place.", "This mutated vector for chaining.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("set", v8pp::metadata::docs("this",
+                                                                                   {
+                                                                                       v8pp::metadata::param("x", "number", false, "Replacement X component."),
+                                                                                       v8pp::metadata::param("y", "number", false, "Replacement Y component."),
+                                                                                       v8pp::metadata::param("z", "number", false, "Replacement Z component."),
+                                                                                       v8pp::metadata::param("w", "number", false, "Replacement W component."),
+                                                                                   },
+                                                                                   "Replaces all components in place.", "This mutated vector for chaining.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("clone", v8pp::metadata::docs("Vector4", {}, "Creates an independent copy of this vector.", "New vector with the same components.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("toString", v8pp::metadata::docs("string", {}, "Formats this vector for logging and debugging.", "Text in Vector4(x, y, z, w) form.")));
+        symbol.add_property("x", std::string("number"), "Mutable X component.", false);
+        symbol.add_property("y", std::string("number"), "Mutable Y component.", false);
+        symbol.add_property("z", std::string("number"), "Mutable Z component.", false);
+        symbol.add_property("w", std::string("number"), "Mutable W component.", false);
+        symbol.add_property("length", std::string("number"), "Read-only Euclidean magnitude of this vector.", true);
+        symbol.add_property("lengthSquared", std::string("number"), "Read-only squared magnitude, avoiding a square-root calculation.", true);
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("toJSON", v8pp::metadata::docs("{ x: number; y: number; z: number; w: number }", {}, "Converts this vector to a plain object for JSON.stringify.", "Object containing the current components.")));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("zero", v8pp::metadata::docs("Vector4", {}, "Creates a zero vector.", "New Vector4(0, 0, 0, 0)."), true));
+        symbol.record(v8pp::metadata::function_of<v8::FunctionCallback>("one", v8pp::metadata::docs("Vector4", {}, "Creates a vector whose components are one.", "New Vector4(1, 1, 1, 1)."), true));
     }
 
     void Vector4::Register(v8::Isolate *isolate, v8::Local<v8::Object> global) {
-        v8pp::class_<Vector4> &cls = GetClass(isolate);
-        auto ctx                   = isolate->GetCurrentContext();
-        global->Set(ctx, v8pp::to_v8(isolate, "Vector4"), cls.js_function_template()->GetFunction(ctx).ToLocalChecked()).Check();
+        ValueClasses::Publish(isolate, global, ValueClasses::Kind::Vector4);
     }
 
     v8::Local<v8::Object> Vector4::NewInstance(v8::Isolate *isolate, const glm::vec4 &value) {
-        v8pp::class_<Vector4> &cls = GetClass(isolate);
-        return cls.import_external(isolate, new Vector4(value));
-    }
-
-    void Vector4::UnregisterIsolate(v8::Isolate *isolate) {
-        _classes.Unregister(isolate);
+        const double components[] = {value.x, value.y, value.z, value.w};
+        return ValueClasses::New(isolate, ValueClasses::Kind::Vector4, components);
     }
 
 } // namespace Framework::Scripting::Builtins

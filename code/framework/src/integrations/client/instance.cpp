@@ -832,6 +832,7 @@ namespace Framework::Integrations::Client {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Connection ready, finalizing");
             if (auto *replication = net->GetReplicationManager()) {
                 CoreModules::SetReplication(replication);
+                Framework::Scripting::Builtins::Entity::ForgetStreamedOut(replication->Flecs());
                 // Scripting starts before this, with no replication to subscribe to: the subscription is made here.
                 Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
                 _stateBagEvents = Integrations::Shared::Scripting::InstallStateBagEvents([this](v8::Isolate *isolate, uint64_t networkId) {

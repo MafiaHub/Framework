@@ -15,6 +15,7 @@
 
 #include "engine.h"
 #include "function_references.h"
+#include "isolate_data.h"
 #include "node_runtime.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
@@ -25,9 +26,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
-#include <shared_mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace Framework::Scripting {
@@ -116,6 +115,15 @@ namespace Framework::Scripting {
         void RunUntil(std::chrono::steady_clock::time_point deadline);
 
         /**
+         * The threads libuv's pool gets (file system, DNS, crypto and zlib work of every runtime) on a machine with
+         * `hardwareThreads` of them, 0 when that is unknown: twice as many, between 8 and 64. Init() sets
+         * UV_THREADPOOL_SIZE to it unless the variable is already in the environment, whatever its value.
+         * The variable it sets is the process's: scripts see it as process.env.UV_THREADPOOL_SIZE and child processes
+         * inherit it.
+         */
+        static int IoThreadsFor(unsigned hardwareThreads) noexcept;
+
+        /**
          * Pending uncaught error from process.on('uncaughtException') or
          * process.on('unhandledRejection'), queued while script runs in
          * Tick() or RunUntil() for deferred processing outside of V8/libuv
@@ -198,6 +206,11 @@ namespace Framework::Scripting {
          * @return The runtime, or null with the reason in `error`.
          */
         std::unique_ptr<NodeRuntime> CreateRuntime(std::string &error) const;
+
+        // Where the process's environments come from, for tests. After the first Init() in the process.
+        NodeSetupSource &GetSetupSource() const {
+            return *_setupSource;
+        }
 
         /**
          * Get the Node.js environment.
@@ -322,6 +335,8 @@ namespace Framework::Scripting {
 
         static std::unique_ptr<node::MultiIsolatePlatform> _platform;
         static std::shared_ptr<node::InitializationResult> _initResult;
+        // What every environment in the process is made from, the engine's own first: they all start the same way.
+        static std::unique_ptr<NodeSetupSource> _setupSource;
         static bool _platformInitialized;
 
         // Before the runtimes, which report to it until they are destroyed.
@@ -352,9 +367,12 @@ namespace Framework::Scripting {
 
         // One runtime per running resource, and the isolate each one owns.
         std::map<std::string, std::unique_ptr<ResourceRuntime>, std::less<>> _resourceRuntimes;
-        // Changed where resources start and stop, and asked by every thread that opens a scope on the engine
-        // (GetIsolate, GetContext): under this mutex, held for the table only.
-        mutable std::shared_mutex _runtimeByIsolateMutex;
+        // The resource runtime an isolate is, kept in the isolate: asked by every thread that opens a scope on the
+        // engine (GetIsolate, GetContext) about the isolate it is inside. Null for another engine's.
+        ResourceRuntime *EnteredRuntime(v8::Isolate *isolate) const;
+        static IsolateLocal<ResourceRuntime> &RuntimesByIsolate();
+        // The same by address, for an isolate the asker is not inside and that may have gone.
+        mutable std::mutex _runtimeByIsolateMutex;
         std::unordered_map<v8::Isolate *, ResourceRuntime *> _runtimeByIsolate;
 
         // Runtimes stopped while script was running; destroyed at the next tick.

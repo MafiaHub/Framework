@@ -32,8 +32,15 @@
 namespace Framework::Integrations::Shared::Scripting {
     // What WrapScriptEntity answers unless a game overrides it.
     inline v8::Local<v8::Value> WrapEntityDefault(v8::Isolate *isolate, uint64_t networkId) {
-        Framework::Scripting::Builtins::Entity::GetClass(isolate);
-        return v8pp::class_<Framework::Scripting::Builtins::Entity>::create_object(isolate, networkId);
+        return Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, networkId);
+    }
+
+    // What a game's WrapScriptEntity answers, as the entity's one object in the isolate: its answer is asked for
+    // when no Entity handle is cached for the entity, and cached (Entity::WrapWith).
+    inline v8::Local<v8::Value> WrapEntityCached(v8::Isolate *isolate, uint64_t networkId, const fu2::function<v8::Local<v8::Value>(v8::Isolate *, uint64_t) const> &wrap) {
+        return Framework::Scripting::Builtins::Entity::WrapWith(isolate, networkId, [&]() {
+            return wrap(isolate, networkId);
+        });
     }
 
     // The arguments an entityStateChange handler receives: (entity, key, value, previous).
@@ -92,7 +99,7 @@ namespace Framework::Integrations::Shared::Scripting {
             }
             v8::Context::Scope contextScope(context);
 
-            std::vector<v8::Local<v8::Value>> args = StateChangeArgs(isolate, context, change, wrap(isolate, change.entity));
+            std::vector<v8::Local<v8::Value>> args = StateChangeArgs(isolate, context, change, WrapEntityCached(isolate, change.entity, wrap));
             resources->GetEvents().EmitReserved(isolate, context, "entityStateChange", args);
         });
     }

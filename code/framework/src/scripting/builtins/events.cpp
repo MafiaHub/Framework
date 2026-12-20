@@ -489,14 +489,22 @@ namespace Framework::Scripting::Builtins {
         }
     }
 
-    v8::MaybeLocal<v8::Value> Events::InvokeHandler(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandler &handler, const std::vector<v8::Local<v8::Value>> &args, std::optional<std::vector<TransferredValue>> &copied, std::string_view eventName) {
-        auto *monitor        = ResourceMonitor::Current();
-        const double charged = monitor ? monitor->ChargedMs(handler.isolate, ResourceMonitor::Clock::now()) : 0.0;
+    v8::MaybeLocal<v8::Value> Events::InvokeHandler(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandler &handler, std::span<const v8::Local<v8::Value>> args, std::optional<std::vector<TransferredValue>> &copied, std::string_view eventName) {
+        auto *monitor = ResourceMonitor::Current();
+        // The clock is read once on each side of the handler, for the monitor's charge and for the handler's own time.
+        auto now             = monitor ? ResourceMonitor::Clock::now() : ResourceMonitor::Clock::time_point {};
+        const double charged = monitor ? monitor->ChargedMs(handler.isolate, now) : 0.0;
         v8::MaybeLocal<v8::Value> result;
         if (handler.isolate == isolate) {
-            ResourceMonitor::Scope scope(isolate);
-            std::vector<v8::Local<v8::Value>> argv(args.begin(), args.end());
-            result = handler.callback.Get(isolate)->Call(context, context->Global(), static_cast<int>(argv.size()), argv.empty() ? nullptr : argv.data());
+            if (monitor) {
+                monitor->Enter(isolate, now);
+            }
+            // V8 takes the arguments as a mutable array and leaves them alone.
+            result = handler.callback.Get(isolate)->Call(context, context->Global(), static_cast<int>(args.size()), args.empty() ? nullptr : const_cast<v8::Local<v8::Value> *>(args.data()));
+            if (monitor) {
+                now = ResourceMonitor::Clock::now();
+                monitor->Leave(now);
+            }
         }
         else {
             // The handler's resource runs in a runtime of its own: call it there with the arguments copied across. What
@@ -507,30 +515,40 @@ namespace Framework::Scripting::Builtins {
                 return {};
             }
             if (!copied) {
-                copied = references->CopyArguments(isolate, args);
+                copied = references->CopyArguments(isolate, args.data(), args.size());
                 if (!copied) {
                     return {};
                 }
             }
             result = references->Call(isolate, handler.isolate, handler.callback, *copied, FunctionReferences::Returned::Outcome);
+            if (monitor) {
+                now = ResourceMonitor::Clock::now();
+            }
         }
         // Its own time only: copying the arguments was the emitter's, and resources it called into are theirs.
         if (monitor) {
-            monitor->ReportOwnTime(handler.isolate, "handler for", eventName, charged, ResourceMonitor::Clock::now());
+            monitor->ReportOwnTime(handler.isolate, "handler for", eventName, charged, now);
         }
         return result;
     }
 
-    void Events::DispatchHandlers(v8::Isolate *isolate, v8::Local<v8::Context> context, std::vector<CollectedHandler> &handlers, const std::vector<v8::Local<v8::Value>> &args, const std::string &eventName, v8::Local<v8::Promise::Resolver> resolver,
-        const char *aggregateErrorMessage) {
+    void Events::DispatchHandlers(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandlers &handlers, std::span<const v8::Local<v8::Value>> args, const std::string &eventName, v8::Local<v8::Promise::Resolver> resolver, const char *aggregateErrorMessage) {
         // Each failure is logged under its handler's resource; an emitter that does not await must not have it raised again as its own unhandled rejection.
         resolver->GetPromise()->MarkAsHandled();
 
-        auto emission          = std::make_shared<PendingEmission>();
-        emission->isolate      = isolate;
-        emission->owner        = this;
-        emission->errorMessage = aggregateErrorMessage;
-        emission->resolver.Reset(isolate, resolver);
+        // Made for the first handler that fails or returns a promise: an emission whose handlers all returned has
+        // nothing to aggregate and nothing to wait on.
+        std::shared_ptr<PendingEmission> emission;
+        const auto pending = [&]() -> const std::shared_ptr<PendingEmission> & {
+            if (!emission) {
+                emission               = std::make_shared<PendingEmission>();
+                emission->isolate      = isolate;
+                emission->owner        = this;
+                emission->errorMessage = aggregateErrorMessage;
+                emission->resolver.Reset(isolate, resolver);
+            }
+            return emission;
+        };
         uint64_t key = 0;
         std::optional<std::vector<TransferredValue>> copied;
 
@@ -548,17 +566,21 @@ namespace Framework::Scripting::Builtins {
                 // "<message>\n    at <file>:<line>:<col>", so the script author sees where the throw happened.
                 std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Event '{}' handler error: {}", logContext, eventName, errorStr);
-                emission->failures.emplace_back(i, v8::Global<v8::Value>(isolate, tryCatch.Exception()));
+                pending()->failures.emplace_back(i, v8::Global<v8::Value>(isolate, tryCatch.Exception()));
                 tryCatch.Reset();
                 continue;
             }
 
             v8::Local<v8::Value> result;
             if (maybeResult.ToLocal(&result) && result->IsPromise()) {
-                WatchHandler(isolate, context, emission, key, i, logContext, eventName, result.As<v8::Promise>());
+                WatchHandler(isolate, context, pending(), key, i, logContext, eventName, result.As<v8::Promise>());
             }
         }
 
+        if (!emission) {
+            resolver->Resolve(context, v8::Undefined(isolate)).Check();
+            return;
+        }
         ReleaseEmission(isolate, context, emission, key);
     }
 
@@ -716,15 +738,14 @@ namespace Framework::Scripting::Builtins {
         }
     }
 
-    std::vector<CollectedHandler> Events::CollectHandlers(const std::string &eventName, const std::string &targetResource, HandlerScope scope) {
-        std::vector<CollectedHandler> handlersToCall;
+    void Events::CollectHandlers(const std::string &eventName, const std::string &targetResource, HandlerScope scope, CollectedHandlers &handlersToCall) {
         std::vector<size_t> indicesToRemove;
 
         std::scoped_lock lock(_handlersMutex);
         auto &table = HandlerTable(scope);
         auto it     = table.find(eventName);
         if (it == table.end()) {
-            return handlersToCall;
+            return;
         }
 
         for (size_t idx = 0; idx < it->second.size(); ++idx) {
@@ -736,7 +757,7 @@ namespace Framework::Scripting::Builtins {
             }
 
             // Copy the callback for calling outside the lock, in the isolate it belongs to
-            handlersToCall.emplace_back(handler);
+            handlersToCall.Add(handler);
 
             if (handler.once) {
                 indicesToRemove.push_back(idx);
@@ -747,8 +768,6 @@ namespace Framework::Scripting::Builtins {
         for (auto rit = indicesToRemove.rbegin(); rit != indicesToRemove.rend(); ++rit) {
             it->second.erase(it->second.begin() + static_cast<std::ptrdiff_t>(*rit));
         }
-
-        return handlersToCall;
     }
 
     namespace {
@@ -757,9 +776,42 @@ namespace Framework::Scripting::Builtins {
             ScriptGate *gate = ScriptGate::Get();
             return gate != nullptr && !gate->OnScriptThread();
         }
+
+        // An event or resource name a script passed, which the caller has checked is a string: the bytes v8pp's
+        // conversion gives, which is what registering a handler reads the name with, in one pass over the string.
+        std::string ReadName(v8::Isolate *isolate, v8::Local<v8::Value> name) {
+            std::string text;
+            WriteUtf8(isolate, name.As<v8::String>(), text, v8::String::WriteFlags::kNone);
+            return text;
+        }
+
+        // What a script passed after the first `skip` arguments, on the stack while there are few.
+        class CallArguments final {
+          public:
+            CallArguments(const v8::FunctionCallbackInfo<v8::Value> &info, int skip): _count(static_cast<size_t>(std::max(info.Length() - skip, 0))) {
+                v8::Local<v8::Value> *arguments = _fixed.data();
+                if (_count > kInline) {
+                    _more.resize(_count);
+                    arguments = _more.data();
+                }
+                for (size_t i = 0; i < _count; ++i) {
+                    arguments[i] = info[skip + static_cast<int>(i)];
+                }
+            }
+
+            std::span<const v8::Local<v8::Value>> Get() const {
+                return {_count > kInline ? _more.data() : _fixed.data(), _count};
+            }
+
+          private:
+            static constexpr size_t kInline = 8;
+            size_t _count;
+            std::array<v8::Local<v8::Value>, kInline> _fixed;
+            std::vector<v8::Local<v8::Value>> _more;
+        };
     } // namespace
 
-    bool Events::EmitFromOtherThread(v8::Isolate *isolate, const std::string &eventName, const std::vector<v8::Local<v8::Value>> &args, const std::string &targetResource, HandlerScope scope, bool sync) {
+    bool Events::EmitFromOtherThread(v8::Isolate *isolate, const std::string &eventName, std::span<const v8::Local<v8::Value>> args, const std::string &targetResource, HandlerScope scope, bool sync) {
         ResourceManager *manager       = _callbackContext ? _callbackContext->resourceManager : nullptr;
         FunctionReferences *references = manager != nullptr ? manager->GetFunctionReferences() : nullptr;
         Engine *engine                 = manager != nullptr ? manager->GetEngine() : nullptr;
@@ -772,7 +824,7 @@ namespace Framework::Scripting::Builtins {
         std::optional<std::vector<TransferredValue>> copied;
         {
             v8::TryCatch tryCatch(isolate);
-            copied = references->CopyArguments(isolate, args);
+            copied = references->CopyArguments(isolate, args.data(), args.size());
             if (!copied) {
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("Event '{}' was not raised: {}", eventName, FormatV8Exception(isolate, tryCatch, "its arguments cannot be copied to the script thread"));
                 tryCatch.Reset();
@@ -833,7 +885,7 @@ namespace Framework::Scripting::Builtins {
         return true;
     }
 
-    v8::Local<v8::Promise> Events::EmitInternal(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &eventName, const std::vector<v8::Local<v8::Value>> &args, const std::string &targetResource, HandlerScope scope) {
+    v8::Local<v8::Promise> Events::EmitInternal(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &eventName, std::span<const v8::Local<v8::Value>> args, const std::string &targetResource, HandlerScope scope) {
         v8::EscapableHandleScope handleScope(isolate);
 
         // Create Promise resolver
@@ -848,7 +900,8 @@ namespace Framework::Scripting::Builtins {
             return handleScope.Escape(promise);
         }
 
-        auto handlersToCall = CollectHandlers(eventName, targetResource, scope);
+        CollectedHandlers handlersToCall;
+        CollectHandlers(eventName, targetResource, scope, handlersToCall);
 
         if (handlersToCall.empty()) {
             resolver->Resolve(context, v8::Undefined(isolate)).Check();
@@ -877,15 +930,15 @@ namespace Framework::Scripting::Builtins {
             return EmitFromOtherThread(isolate, eventName, args, "", HandlerScope::Global, true);
         }
 
-        auto handlersToCall = CollectHandlers(eventName, "", HandlerScope::Global);
-        bool proceed        = true;
+        CollectedHandlers handlersToCall;
+        CollectHandlers(eventName, "", HandlerScope::Global, handlersToCall);
+        bool proceed = true;
         std::optional<std::vector<TransferredValue>> copied;
 
         // Nothing waits on an async handler here, so the emission has no resolver: it only logs their failures.
-        auto emission     = std::make_shared<PendingEmission>();
-        emission->isolate = isolate;
-        emission->owner   = this;
-        uint64_t key      = 0;
+        // Made for the first handler that returns a promise.
+        std::shared_ptr<PendingEmission> emission;
+        uint64_t key = 0;
 
         for (size_t i = 0; i < handlersToCall.size(); ++i) {
             auto &handler                 = handlersToCall[i];
@@ -910,11 +963,18 @@ namespace Framework::Scripting::Builtins {
                 proceed = false;
             }
             else if (!result.IsEmpty() && result->IsPromise()) {
+                if (!emission) {
+                    emission          = std::make_shared<PendingEmission>();
+                    emission->isolate = isolate;
+                    emission->owner   = this;
+                }
                 WatchHandler(isolate, context, emission, key, i, logContext, eventName, result.As<v8::Promise>());
             }
         }
 
-        ReleaseEmission(isolate, context, emission, key);
+        if (emission) {
+            ReleaseEmission(isolate, context, emission, key);
+        }
         return proceed;
     }
 
@@ -947,14 +1007,10 @@ namespace Framework::Scripting::Builtins {
             return;
         }
 
-        std::string eventName = v8pp::from_v8<std::string>(isolate, args[0]);
+        const std::string eventName = ReadName(isolate, args[0]);
+        const CallArguments eventArgs(args, 1);
 
-        std::vector<v8::Local<v8::Value>> eventArgs;
-        for (int i = 1; i < args.Length(); ++i) {
-            eventArgs.push_back(args[i]);
-        }
-
-        v8::Local<v8::Promise> promise = ctx->events->EmitInternal(isolate, context, eventName, eventArgs);
+        v8::Local<v8::Promise> promise = ctx->events->EmitInternal(isolate, context, eventName, eventArgs.Get());
         args.GetReturnValue().Set(promise);
     }
 
@@ -979,15 +1035,11 @@ namespace Framework::Scripting::Builtins {
             return;
         }
 
-        std::string resourceName = v8pp::from_v8<std::string>(isolate, args[0]);
-        std::string eventName    = v8pp::from_v8<std::string>(isolate, args[1]);
+        const std::string resourceName = ReadName(isolate, args[0]);
+        const std::string eventName    = ReadName(isolate, args[1]);
+        const CallArguments eventArgs(args, 2);
 
-        std::vector<v8::Local<v8::Value>> eventArgs;
-        for (int i = 2; i < args.Length(); ++i) {
-            eventArgs.push_back(args[i]);
-        }
-
-        v8::Local<v8::Promise> promise = ctx->events->EmitInternal(isolate, context, eventName, eventArgs, resourceName);
+        v8::Local<v8::Promise> promise = ctx->events->EmitInternal(isolate, context, eventName, eventArgs.Get(), resourceName);
         args.GetReturnValue().Set(promise);
     }
 
@@ -1045,8 +1097,8 @@ namespace Framework::Scripting::Builtins {
         Events *events           = ctx->events;
         ResourceManager *manager = ctx->resourceManager;
 
-        std::string eventName    = v8pp::from_v8<std::string>(isolate, args[0]);
-        std::string resourceName = GetResourceContextWithFallback(isolate, manager);
+        const std::string eventName = ReadName(isolate, args[0]);
+        std::string resourceName    = GetResourceContextWithFallback(isolate, manager);
 
         if (resourceName.empty()) {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "Events.emitLocal: must be called from within a resource")));
@@ -1054,7 +1106,7 @@ namespace Framework::Scripting::Builtins {
         }
 
         // Collect local handlers (convert to pairs with resource name as log context)
-        std::vector<CollectedHandler> handlersToCall;
+        CollectedHandlers handlersToCall;
         {
             std::scoped_lock lock(events->_handlersMutex);
             auto resIt = events->_localHandlers.find(resourceName);
@@ -1062,7 +1114,7 @@ namespace Framework::Scripting::Builtins {
                 auto evtIt = resIt->second.find(eventName);
                 if (evtIt != resIt->second.end()) {
                     for (const auto &handler : evtIt->second) {
-                        handlersToCall.emplace_back(handler);
+                        handlersToCall.Add(handler);
                     }
                 }
             }
@@ -1077,13 +1129,9 @@ namespace Framework::Scripting::Builtins {
             return;
         }
 
-        // Collect args
-        std::vector<v8::Local<v8::Value>> eventArgs;
-        for (int i = 1; i < args.Length(); ++i) {
-            eventArgs.push_back(args[i]);
-        }
+        const CallArguments eventArgs(args, 1);
 
-        events->DispatchHandlers(isolate, context, handlersToCall, eventArgs, eventName, resolver, "One or more local event handlers failed");
+        events->DispatchHandlers(isolate, context, handlersToCall, eventArgs.Get(), eventName, resolver, "One or more local event handlers failed");
 
         args.GetReturnValue().Set(resolver->GetPromise());
     }

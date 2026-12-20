@@ -732,6 +732,64 @@ MODULE(js_features, {
         EventsTestHelper::Cleanup();
     });
 
+    IT("emit reaches more handlers and passes more arguments than it keeps on the stack, in order", {
+        EventsTestHelper::Setup();
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = EventsTestHelper::GetTestPath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        registerEvents(engine, manager);
+
+        EQUALS(RunJS(engine, R"(
+            globalThis.__order = '';
+            globalThis.__seen = [];
+            for (let i = 0; i < 7; ++i) {
+                Events.on('many', (...args) => { __order += i; __seen.push(args.length + ':' + args.join('')); });
+                Events.onLocal('manyLocal', (...args) => { __order += i; __seen.push(args.length + ':' + args.join('')); });
+            }
+            Events.emit('many', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 'a', 'b');
+            Events.emitLocal('manyLocal', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 'a', 'b');
+            (__order === '01234560123456' && __seen.length === 14 && __seen.every((seen) => seen === '12:0123456789ab')) ? 1 : 0
+        )"),
+            1);
+
+        cleanupResource(engine, manager);
+        engine.Shutdown();
+        EventsTestHelper::Cleanup();
+    });
+
+    IT("emit finds the handlers of a name that is not ASCII or not well-formed, as it was registered", {
+        EventsTestHelper::Setup();
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = EventsTestHelper::GetTestPath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        registerEvents(engine, manager);
+
+        // Registering reads the name through v8pp, emitting in one pass: the two must give the same bytes, for a
+        // lone surrogate too, and tell two of those apart.
+        EQUALS(RunJS(engine, R"(
+            globalThis.__hits = 0;
+            const names = ['caf\u00e9', '\u65e5\u672c', 'smile \u{1F600}', 'lone \ud800', 'lone \udc00', 'x'.repeat(100) + '\u00e9', 'y'.repeat(5000) + '\ud801'];
+            names.forEach((name, index) => {
+                Events.on(name, () => { __hits += 10 ** index; });
+                Events.onLocal(name, () => { __hits += 10 ** index; });
+            });
+            for (const name of names) {
+                Events.emit(name);
+                Events.emitLocal(name);
+            }
+            __hits
+        )"),
+            2222222);
+
+        cleanupResource(engine, manager);
+        engine.Shutdown();
+        EventsTestHelper::Cleanup();
+    });
+
     IT("emit still rejects when a handler rejects", {
         EventsTestHelper::Setup();
         Framework::Scripting::NodeEngine engine({});

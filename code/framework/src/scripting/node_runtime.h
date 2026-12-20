@@ -16,6 +16,8 @@
 #include <node.h>
 #include <uv.h>
 
+#include "callback_scope.h"
+#include "node_setup.h"
 #include "runtime_sample.h"
 
 #include <atomic>
@@ -91,17 +93,17 @@ namespace Framework::Scripting {
      * loop is always alive: uv_run then runs whatever reaches it, the platform's tasks and their delayed timers
      * included, and a runtime with nothing due can be left alone until its loop says otherwise.
      */
-    class NodeRuntime final {
+    class NodeRuntime final: public CallbackScopeHost {
       public:
         /**
-         * Create the environment and run `bootstrap` as its main script.
+         * Create the environment from `source` and run `bootstrap` as its main script.
          *
          * Only one environment in the process may own the inspector (Node asserts on a second
          * agent) and only one should own process state such as the working directory, so every
          * environment after the first is created with flags that claim neither.
          * @return The runtime, or null with the reason in `error`.
          */
-        static std::unique_ptr<NodeRuntime> Create(node::MultiIsolatePlatform *platform, const std::vector<std::string> &args, const std::vector<std::string> &execArgs, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error);
+        static std::unique_ptr<NodeRuntime> Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error);
 
         ~NodeRuntime();
 
@@ -192,6 +194,11 @@ namespace Framework::Scripting {
         // Something ran in the runtime or entered it, so what its loop has due may have changed.
         void ScheduleChanged();
 
+        // Node's own scope on the environment, as Node opens around its callbacks and the platform's tasks: closing
+        // it runs the nextTick queue, the microtasks and the unhandled rejections.
+        void OpenScope(void *storage) override;
+        void CloseScope(void *storage) override;
+
       private:
         friend class RuntimeSchedule;
 
@@ -220,8 +227,12 @@ namespace Framework::Scripting {
         std::unique_ptr<node::CommonEnvironmentSetup> _setup;
         node::Environment *_env = nullptr;
         v8::Isolate *_isolate   = nullptr;
-        std::string _name       = "starting";
-        v8::GCType _gcType      = static_cast<v8::GCType>(0); // the pause in progress, or 0 outside one
+        // The resource of every callback scope opened on the environment, which only needs one to exist. Under
+        // --no-async-context-frame AsyncLocalStorage.enterWith() keeps its store on it, where it would outlast the
+        // host's call: the flag is not supported.
+        v8::Global<v8::Object> _scopeResource;
+        std::string _name  = "starting";
+        v8::GCType _gcType = static_cast<v8::GCType>(0); // the pause in progress, or 0 outside one
         std::chrono::steady_clock::time_point _gcStart;
         uint64_t _gcPauses = 0;
         double _gcPauseMs  = 0.0;

@@ -197,11 +197,14 @@ v8::Isolate::Scope isolateScope(isolate);
 v8::HandleScope handleScope(isolate);
 v8::Local<v8::Context> context = engine->GetContext();
 v8::Context::Scope contextScope(context);
-std::vector<v8::Local<v8::Value>> args {WrapPlayer(isolate, player)};
+std::vector<v8::Local<v8::Value>> args {ScriptPlayer(isolate, playerId)};
 resourceManager->GetEvents().EmitReserved(isolate, context, "playerDied", args);
 ```
 
-or the same with an `EngineScope`. What changed is underneath:
+or the same with an `EngineScope`. `Instance::ScriptPlayer` gives the player's
+one object in that isolate, the one the Framework's own events carry;
+`Builtins::Entity::Wrap<T>` does the same for any handle class. What changed
+is underneath:
 
 - Off the script thread, `engine->GetIsolate()` and `GetContext()` name a
   runtime of the calling thread's own (`NodeEngine::CreateOffThreadRuntime`).
@@ -498,7 +501,10 @@ An asynchronous emit (`EmitReserved`, `EmitReservedTo`, `EmitClient`),
 held: they copy and queue. So is building the arguments: the scripting
 wrapper of an entity (`Builtins::Entity` and what derives from it, so
 `WrapScriptPlayer`, `WrapScriptEntity` and a mod's own handles) keeps the
-id and asks the world for nothing when it is constructed. A handler may
+id and asks the world for nothing when it is constructed.
+`Instance::ScriptPlayer` and `Builtins::Entity::Wrap<T>` ask it which entity
+the id names, as `World::Exists` does: a read, which nests in the handles
+already held. A handler may
 raise an event about the entities it holds:
 
 ```cpp

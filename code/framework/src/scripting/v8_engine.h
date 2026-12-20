@@ -21,8 +21,11 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace Framework::Scripting {
@@ -108,6 +111,7 @@ namespace Framework::Scripting {
             int intervalMs = 0; // 0 = setTimeout, >0 = setInterval
             bool cancelled = false;
             std::string ownerResource; // resource that created the timer, for cleanup on stop
+            uint64_t sequence = 0;     // creation order, set by AddTimer
         };
 
         static constexpr uint32_t kMaxTimers = 10000;
@@ -115,9 +119,17 @@ namespace Framework::Scripting {
         uint32_t AddTimer(std::unique_ptr<TimerEntry> entry);
         void CancelTimer(uint32_t id);
 
+        // How many timers the last pass looked at to find the due ones.
+        size_t GetLastTimerVisits() const {
+            return _lastTimerVisits;
+        }
+
         // Queue failures while JS is executing; dispatch after it unwinds.
         void OnPromiseReject(v8::PromiseRejectMessage message);
         static V8Engine *FromContext(v8::Local<v8::Context> context);
+        // Where an engine's context points back to it (v8::Context::SetAlignedPointerInEmbedderData). Index 0 is
+        // the inspector's; a mod that keeps something in a client context takes another.
+        static constexpr int kContextEngineIndex = 1;
 
         v8::Local<v8::Private> PromiseOwnerKey() const {
             return _promiseOwnerKey.Get(_isolate);
@@ -144,6 +156,7 @@ namespace Framework::Scripting {
         void InstallTimerFunctions();
         void InstallRequireFunction();
         void ProcessTimers();
+        void RetireTimer(TimerEntry &timer);
 
         struct RuntimeError {
             std::string resource;
@@ -169,9 +182,16 @@ namespace Framework::Scripting {
         v8::Eternal<v8::Private> _promiseOwnerKey;
         v8::Eternal<v8::Private> _promiseGenerationKey;
 
-        // Timer queue
-        std::vector<std::unique_ptr<TimerEntry>> _timers;
-        uint32_t _nextTimerId = 1;
+        // Timers by id. A cancelled or fired one stays, and counts towards kMaxTimers, until the end of the
+        // next pass.
+        std::unordered_map<uint32_t, std::unique_ptr<TimerEntry>> _timers;
+        // The ones still to fire, soonest first: fire time, creation sequence, id.
+        std::set<std::tuple<std::chrono::steady_clock::time_point, uint64_t, uint32_t>> _pendingTimers;
+        // The cancelled and the fired, which the end of the next pass takes out of _timers.
+        std::vector<uint32_t> _retiredTimers;
+        uint32_t _nextTimerId       = 1;
+        uint64_t _nextTimerSequence = 0;
+        size_t _lastTimerVisits     = 0;
 
         // Timer callback data (owned, lifetime matches engine)
         TimerCallbackData _setTimeoutData;

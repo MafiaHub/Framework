@@ -9,7 +9,10 @@
 #include "v8_engine.h"
 #include "builtins/builtins.h"
 #include "builtins/messages.h"
+#include "builtins/value_classes.h"
+#include "builtins/wrapper_cache.h"
 #include "engine_helpers.h"
+#include "isolate_data.h"
 #include "v8_engine_callbacks.h"
 
 #include <logging/logger.h>
@@ -92,8 +95,14 @@ namespace Framework::Scripting {
         _runtimeErrors.clear();
         _resourceGenerations.clear();
         _timers.clear();
+        _pendingTimers.clear();
+        _retiredTimers.clear();
         _nextTimerId = 1;
         ClearModuleCache();
+        // What was built in the old context goes with it: an entity's cached object, which on a client nothing else
+        // tells from the one a new session wants, and the value classes New() would go on building from.
+        Builtins::WrapperCache::UnregisterIsolate(_isolate);
+        Builtins::ValueClasses::Uninstall(_isolate);
 
         _context.Reset(_isolate, newContext);
         v8::Context::Scope newContextScope(newContext);
@@ -168,9 +177,9 @@ namespace Framework::Scripting {
         std::erase_if(_runtimeErrors, [&](const RuntimeError &error) {
             return error.resource == resourceName;
         });
-        for (auto &timer : _timers) {
-            if (timer && timer->ownerResource == resourceName) {
-                timer->cancelled = true;
+        for (auto &[id, timer] : _timers) {
+            if (timer->ownerResource == resourceName) {
+                RetireTimer(*timer);
             }
         }
     }
@@ -194,6 +203,8 @@ namespace Framework::Scripting {
         _runtimeErrors.clear();
         _resourceGenerations.clear();
         _timers.clear();
+        _pendingTimers.clear();
+        _retiredTimers.clear();
 
         ClearModuleCache();
 
@@ -203,7 +214,8 @@ namespace Framework::Scripting {
         // Drop cached builtin class wrappers before the isolate dies (avoids leak + stale reuse).
         Builtins::UnregisterAll(_isolate);
 
-        // Dispose the isolate
+        // Dispose the isolate; its block is freed after it.
+        const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
         _isolate->Dispose();
         _isolate = nullptr;
         _promiseOwnerKey      = {};
@@ -241,6 +253,7 @@ namespace Framework::Scripting {
             _createParams.array_buffer_allocator = nullptr;
             return false;
         }
+        IsolateData::Attach(_isolate);
 
         // Install promise rejection callback
         _isolate->SetPromiseRejectCallback(V8EngineCallbacks::PromiseRejectCallback);
@@ -258,6 +271,7 @@ namespace Framework::Scripting {
         v8::Local<v8::Context> context = v8::Context::New(_isolate);
         if (context.IsEmpty()) {
             _lastError = "Failed to create V8 context";
+            const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
             _isolate->Dispose();
             _isolate = nullptr;
             _promiseOwnerKey      = {};
@@ -282,9 +296,7 @@ namespace Framework::Scripting {
     }
 
     void V8Engine::InstallGlobals() {
-        auto engineContext = GetContext();
-        auto engineKey     = v8::Private::ForApi(_isolate, v8::String::NewFromUtf8Literal(_isolate, "Framework.v8Engine"));
-        (void)engineContext->Global()->SetPrivate(engineContext, engineKey, v8::External::New(_isolate, this)).FromMaybe(false);
+        GetContext()->SetAlignedPointerInEmbedderData(kContextEngineIndex, this, v8::kEmbedderDataTypeTagDefault);
         v8::Local<v8::Context> context = _context.Get(_isolate);
         v8::Local<v8::Object> global   = context->Global();
 
@@ -340,49 +352,65 @@ namespace Framework::Scripting {
             Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Timer limit ({}) reached, ignoring new timer", kMaxTimers);
             return 0;
         }
-        uint32_t id = _nextTimerId++;
-        if (_nextTimerId == 0) {
-            _nextTimerId = 1;
+        // Only once the counter has wrapped can an id still be in use.
+        uint32_t id = 0;
+        do {
+            id = _nextTimerId++;
+            if (_nextTimerId == 0) {
+                _nextTimerId = 1;
+            }
+        } while (_timers.contains(id));
+        entry->id       = id;
+        entry->sequence = _nextTimerSequence++;
+        if (!entry->cancelled) {
+            _pendingTimers.emplace(entry->fireTime, entry->sequence, id);
         }
-        entry->id = id;
-        _timers.push_back(std::move(entry));
+        else {
+            _retiredTimers.push_back(id);
+        }
+        _timers.emplace(id, std::move(entry));
         return id;
     }
 
     void V8Engine::CancelTimer(uint32_t id) {
-        for (auto &timer : _timers) {
-            if (timer->id == id) {
-                timer->cancelled = true;
-                return;
-            }
+        if (auto found = _timers.find(id); found != _timers.end()) {
+            RetireTimer(*found->second);
         }
+    }
+
+    void V8Engine::RetireTimer(TimerEntry &timer) {
+        if (timer.cancelled) {
+            return;
+        }
+        timer.cancelled = true;
+        _pendingTimers.erase({timer.fireTime, timer.sequence, timer.id});
+        _retiredTimers.push_back(timer.id);
     }
 
     void V8Engine::ProcessTimers() {
         auto now = std::chrono::steady_clock::now();
 
-        // Collect IDs of due timers (not raw pointers, which would dangle
-        // if a callback calls AddTimer and _timers reallocates).
-        std::vector<uint32_t> dueIds;
-        for (auto &timer : _timers) {
-            if (!timer->cancelled && timer->fireTime <= now) {
-                dueIds.push_back(timer->id);
+        // Collect the due timers first: one a callback adds waits for the next pass.
+        std::vector<std::pair<uint64_t, uint32_t>> due;
+        _lastTimerVisits = 0;
+        for (const auto &[fireTime, sequence, id] : _pendingTimers) {
+            ++_lastTimerVisits;
+            if (fireTime > now) {
+                break;
             }
+            due.emplace_back(sequence, id);
         }
+        // They run in the order they were created, whichever was due first.
+        std::sort(due.begin(), due.end());
 
         v8::Local<v8::Context> context = _context.Get(_isolate);
 
-        for (uint32_t id : dueIds) {
-            // Look up the timer by ID each iteration (safe across reallocations).
-            TimerEntry *timer = nullptr;
-            for (auto &t : _timers) {
-                if (t->id == id) {
-                    timer = t.get();
-                    break;
-                }
-            }
-            if (!timer || timer->cancelled)
+        for (const auto &[sequence, id] : due) {
+            // Looked up each time: an earlier callback may have cancelled it, or dropped every timer.
+            auto found = _timers.find(id);
+            if (found == _timers.end() || found->second->sequence != sequence || found->second->cancelled)
                 continue;
+            TimerEntry *timer = found->second.get();
 
             const std::string owner = timer->ownerResource;
             const auto generation   = GetResourceGeneration(owner);
@@ -407,29 +435,29 @@ namespace Framework::Scripting {
             }
 
             // Re-lookup: callback may have mutated _timers.
-            timer = nullptr;
-            for (auto &t : _timers) {
-                if (t->id == id) {
-                    timer = t.get();
-                    break;
-                }
-            }
-            if (!timer)
+            found = _timers.find(id);
+            if (found == _timers.end() || found->second->sequence != sequence)
                 continue;
+            timer = found->second.get();
 
             // Re-queue intervals
             if (timer->intervalMs > 0 && !timer->cancelled) {
+                // The same node under its new time: a timer that is not cancelled is in the set.
+                auto node       = _pendingTimers.extract({timer->fireTime, sequence, id});
                 timer->fireTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(timer->intervalMs);
+                node.value()    = {timer->fireTime, sequence, id};
+                _pendingTimers.insert(std::move(node));
             }
             else {
-                timer->cancelled = true;
+                RetireTimer(*timer);
             }
         }
 
         // Remove cancelled timers
-        std::erase_if(_timers, [](const std::unique_ptr<TimerEntry> &t) {
-            return t->cancelled;
-        });
+        for (uint32_t id : _retiredTimers) {
+            _timers.erase(id);
+        }
+        _retiredTimers.clear();
     }
 
     std::string V8Engine::ResolveModulePath(std::string_view requested, std::string_view fromDir) {
@@ -663,12 +691,10 @@ namespace Framework::Scripting {
     V8Engine *V8Engine::FromContext(v8::Local<v8::Context> context) {
         if (context.IsEmpty())
             return nullptr;
-        auto *isolate = v8::Isolate::GetCurrent();
-        auto key      = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "Framework.v8Engine"));
-        v8::Local<v8::Value> value;
-        if (!context->Global()->GetPrivate(context, key).ToLocal(&value) || !value->IsExternal())
+        // A context no engine set up has nothing at the index, or no such index.
+        if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kContextEngineIndex))
             return nullptr;
-        return static_cast<V8Engine *>(value.As<v8::External>()->Value());
+        return static_cast<V8Engine *>(context->GetAlignedPointerFromEmbedderData(kContextEngineIndex, v8::kEmbedderDataTypeTagDefault));
     }
 
     void V8Engine::OnPromiseReject(v8::PromiseRejectMessage message) {

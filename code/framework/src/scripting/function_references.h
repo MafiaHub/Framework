@@ -90,6 +90,8 @@ namespace Framework::Scripting {
          * an exception naming the argument is pending in the caller and the result is empty.
          */
         std::optional<std::vector<TransferredValue>> CopyArguments(v8::Isolate *caller, const std::vector<v8::Local<v8::Value>> &arguments);
+        // The same for arguments that are not in a vector.
+        std::optional<std::vector<TransferredValue>> CopyArguments(v8::Isolate *caller, const v8::Local<v8::Value> *arguments, size_t count);
         // The other half, for copies that crossed threads on their own: builds them again in `target`, a runtime
         // this object knows, inside its current context. Empty, with the exception pending there, on failure.
         std::optional<std::vector<v8::Local<v8::Value>>> RebuildArguments(v8::Isolate *target, const std::vector<TransferredValue> &arguments);

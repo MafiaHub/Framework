@@ -21,14 +21,14 @@ namespace Framework::Networking {
     }
 
     void PacketThread::Start(NetworkPeer &peer, fu2::unique_function<void()> onEntry) {
-        if (_thread.joinable()) {
+        if (_thread.Joinable()) {
             return;
         }
         peer.OnPacketThreadStarting();
         _peer    = &peer;
         _onEntry = std::move(onEntry);
         _stop    = false;
-        _thread  = std::thread([this] {
+        _thread  = Utils::StackThread(Utils::StackThread::kScriptStackBytes, [this] {
             _threadId.store(std::this_thread::get_id(), std::memory_order_release);
             FW_PROFILE_THREAD("Packets");
             if (_onEntry) {
@@ -39,7 +39,7 @@ namespace Framework::Networking {
     }
 
     void PacketThread::Stop() {
-        if (!_thread.joinable()) {
+        if (!_thread.Joinable()) {
             return;
         }
         if (OnPacketThread()) {
@@ -49,7 +49,7 @@ namespace Framework::Networking {
             return;
         }
         _stop.store(true, std::memory_order_release);
-        _thread.join();
+        _thread.Join();
         _threadId.store(std::thread::id {}, std::memory_order_release);
         _onEntry = {};
     }

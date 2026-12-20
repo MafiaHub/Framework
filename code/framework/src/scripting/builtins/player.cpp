@@ -7,6 +7,7 @@
  */
 
 #include "player.h"
+#include "../isolate_private.h"
 #include "../scripting_catalog.h"
 
 #include <core_modules.h>
@@ -189,6 +190,51 @@ namespace Framework::Scripting::Builtins {
         std::ostringstream ss;
         ss << "Player{ id: " << _id << " }";
         return ss.str();
+    }
+
+    v8::Local<v8::Value> Player::WrapPlayer(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make) {
+        std::optional<uint64_t> incarnation;
+        if (!NamesEntity(networkId, incarnation)) {
+            return make();
+        }
+        // What `make` made, or was found to make, carries this: an Entity handle of the player without it may be
+        // of another class (the plain Entity an entityStateChange was given).
+        static const IsolatePrivate madeAsPlayerKey("fw::ScriptPlayer");
+        const v8::Local<v8::Private> madeAsPlayer = madeAsPlayerKey.Get(isolate);
+        const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
+        // The player of this id as it is now, which the cache gives again without asking while that is what it
+        // last gave. An object that could not be marked is asked about again, so it is not remembered as one.
+        static char asPlayer = 0;
+        WrapperCache::Request request {&asPlayer, incarnation};
+        const auto mark = [&](v8::Local<v8::Value> player) {
+            if (!player.IsEmpty() && player->IsObject() && !player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)).FromMaybe(false)) {
+                request.as = nullptr;
+            }
+        };
+        bool asked = false;
+        v8::Local<v8::Value> answer;
+        return GetCached(
+            isolate, WrapperCache::Family::Entity, networkId, request,
+            [&](v8::Local<v8::Object> cached) {
+                if (!IsWrapperOf(isolate, cached, networkId, incarnation)) {
+                    return false;
+                }
+                if (cached->HasPrivate(context, madeAsPlayer).FromMaybe(false)) {
+                    return true;
+                }
+                asked  = true;
+                answer = make();
+                if (answer.IsEmpty() || !answer->IsObject() || !answer.As<v8::Object>()->GetPrototypeV2()->StrictEquals(cached->GetPrototypeV2())) {
+                    return false;
+                }
+                mark(cached);
+                return true;
+            },
+            [&]() {
+                const v8::Local<v8::Value> player = asked ? answer : make();
+                mark(player);
+                return player;
+            });
     }
 
     v8pp::class_<Player> &Player::GetClass(v8::Isolate *isolate) {

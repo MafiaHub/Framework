@@ -98,7 +98,8 @@ namespace Framework::Scripting {
             return ExecuteFile(filepath);
         }
 
-        // The resource an isolate was created for, or empty for a runtime every resource shares.
+        // The resource an isolate was created for, or empty for a runtime every resource shares. Asked from inside that
+        // isolate or on the thread that destroys runtimes: the lookup takes no lock against one going away.
         virtual std::string GetResourceForIsolate(v8::Isolate *isolate) const {
             return {};
         }

@@ -767,6 +767,29 @@ MODULE(server_script_thread, {
         server.Stop();
     });
 
+    IT("answers a script that recurses without end with a RangeError, on the script thread's own stack", {
+        ServerScriptThreadTest::Server server;
+        // V8 stops a script 984 KB below where the thread's stack starts, so the thread has to have that much.
+        const bool up = server.Start("fw_script_thread_deep", R"(
+            const fs = require('node:fs');
+            let seen = 'returned';
+            try { (function f() { f(); })(); } catch (e) { seen = e.name; }
+            fs.writeFileSync('$ROOT/deep', seen);
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        EQUALS(server.TickUntil([&] {
+            return std::filesystem::exists(server.Marker("deep"));
+        }),
+            true);
+        std::string seen;
+        std::ifstream(server.Marker("deep")) >> seen;
+        STREQUALS(seen.c_str(), "RangeError");
+        server.Stop();
+    });
+
     IT("shuts down while a script is in the middle of computing", {
         ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_shutdown", ServerScriptThreadTest::kBusyScript);

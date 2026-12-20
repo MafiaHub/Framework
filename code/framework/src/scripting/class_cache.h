@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "builtins/wrapper_cache.h"
+#include "isolate_data.h"
 #include "scripting_catalog.h"
 
 #include <v8.h>
@@ -24,9 +26,14 @@ namespace Framework::Scripting {
     // isolate is disposed.
     //
     // One cache serves every isolate, and isolates are used from several threads at once (each
-    // resource's on the script thread, the tick thread's and the packet thread's own), so the table
-    // has a mutex. It is held for the lookup only: a class is built and dropped outside it, and the
-    // reference handed out stays good until that isolate is unregistered, whatever is added meanwhile.
+    // resource's on the script thread, the tick thread's and the packet thread's own). A class is
+    // looked up on every wrap and unwrap, in the isolate itself (IsolateLocal); it is built and dropped
+    // outside the mutex that guards who owns it, and the reference handed out stays good until
+    // that isolate is unregistered, whatever is added meanwhile.
+    //
+    // Dropping or replacing a class while its isolate lives follows v8pp destroying it (class_<H>::destroy), which
+    // frees the C++ handles behind its objects, and WrapperCache gives a cached object again without unwrapping it:
+    // so either drops everything the isolate has cached, of whichever class.
     template <typename H>
     class ClassCache final {
       public:
@@ -45,14 +52,21 @@ namespace Framework::Scripting {
         // The two halves of Get, for a builder written out in its caller, which holds a
         // CatalogWriteLock from Find's miss to Add. Null until Add.
         v8pp::class_<H> *Find(v8::Isolate *isolate) {
-            const std::lock_guard guard(_mutex);
-            const auto it = _classes.find(isolate);
-            return it != _classes.end() ? it->second.get() : nullptr;
+            return _byIsolate.Find(isolate);
         }
         // An isolate is one thread's at a time, so nobody else adds its class meanwhile.
         v8pp::class_<H> &Add(v8::Isolate *isolate, std::unique_ptr<v8pp::class_<H>> cls) {
-            const std::lock_guard guard(_mutex);
-            return *_classes.insert_or_assign(isolate, std::move(cls)).first->second;
+            v8pp::class_<H> &added = *cls;
+            std::unique_ptr<v8pp::class_<H>> replaced;
+            {
+                const std::lock_guard guard(_mutex);
+                replaced = std::exchange(_classes[isolate], std::move(cls));
+                _byIsolate.Set(isolate, &added);
+            }
+            if (replaced) {
+                Builtins::WrapperCache::UnregisterIsolate(isolate);
+            }
+            return added;
         }
 
         void Unregister(v8::Isolate *isolate) {
@@ -65,11 +79,14 @@ namespace Framework::Scripting {
                 }
                 dropped = std::move(it->second);
                 _classes.erase(it);
+                _byIsolate.Erase(isolate);
             }
+            Builtins::WrapperCache::UnregisterIsolate(isolate);
         }
 
       private:
         std::mutex _mutex;
         std::unordered_map<v8::Isolate *, std::unique_ptr<v8pp::class_<H>>> _classes;
+        IsolateLocal<v8pp::class_<H>> _byIsolate;
     };
 } // namespace Framework::Scripting
