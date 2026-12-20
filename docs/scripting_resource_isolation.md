@@ -340,12 +340,18 @@ And for a project's C++:
   separate overloads or take a `v8::Local<v8::Value>`. A wrong-typed
   argument for a `std::optional<Vector3>` parameter is v8pp's plain `Error`,
   not a `TypeError`.
-- **A repeated per-isolate lookup takes no lock.** `Scripting::IsolateTable`
-  (`scripting/isolate_table.h`) is what the Framework keys its own
-  per-isolate state with: a thread that asks for the isolate it asked for
-  last, with no entry changed in between, is answered without the mutex;
-  any other lookup takes it. The caller is inside that isolate, or on the
-  thread that removes its entry.
+- **Isolate data slot 2 is the Framework's.** `Scripting::kIsolateDataSlot`
+  (`scripting/isolate_data.h`) names the `v8::Isolate::SetData` slot the
+  Framework keeps its own state of an isolate in; v8pp is built to use slot
+  3 and Node uses none, so slots 0 and 1 are free for a mod. Setting up an
+  isolate aborts if the slot is already taken. `Scripting::IsolateLocal<T>`
+  is how that state is keyed: a pointer per isolate, read from the isolate
+  itself, so a lookup takes no lock on any thread and costs the same
+  whichever isolate the thread asked about last. `Find` reads the isolate,
+  so the caller is inside it; `Erase` may be given an isolate that is
+  already gone. An isolate the Framework did not create gets its block the
+  first time a Framework handle class is used in it, and
+  `Builtins::UnregisterAll` frees it.
 - **Open a Node callback scope with `Scripting::CallbackScopeGuard`**
   (`scripting/callback_scope.h`), an object on the stack, where `EngineScope`
   is not used. `OpenCallbackScope(isolate)` still compiles and does the same

@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "isolate_table.h"
+#include "isolate_data.h"
 #include "scripting_catalog.h"
 
 #include <v8.h>
@@ -26,7 +26,7 @@ namespace Framework::Scripting {
     //
     // One cache serves every isolate, and isolates are used from several threads at once (each
     // resource's on the script thread, the tick thread's and the packet thread's own). A class is
-    // looked up on every wrap and unwrap, without a lock (IsolateTable); it is built and dropped
+    // looked up on every wrap and unwrap, in the isolate itself (IsolateLocal); it is built and dropped
     // outside the mutex that guards who owns it, and the reference handed out stays good until
     // that isolate is unregistered, whatever is added meanwhile.
     template <typename H>
@@ -78,6 +78,6 @@ namespace Framework::Scripting {
       private:
         std::mutex _mutex;
         std::unordered_map<v8::Isolate *, std::unique_ptr<v8pp::class_<H>>> _classes;
-        IsolateTable<v8pp::class_<H>> _byIsolate;
+        IsolateLocal<v8pp::class_<H>> _byIsolate;
     };
 } // namespace Framework::Scripting

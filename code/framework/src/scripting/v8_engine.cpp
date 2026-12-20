@@ -12,6 +12,7 @@
 #include "builtins/value_classes.h"
 #include "builtins/wrapper_cache.h"
 #include "engine_helpers.h"
+#include "isolate_data.h"
 #include "v8_engine_callbacks.h"
 
 #include <logging/logger.h>
@@ -213,7 +214,8 @@ namespace Framework::Scripting {
         // Drop cached builtin class wrappers before the isolate dies (avoids leak + stale reuse).
         Builtins::UnregisterAll(_isolate);
 
-        // Dispose the isolate
+        // Dispose the isolate; its block is freed after it.
+        const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
         _isolate->Dispose();
         _isolate = nullptr;
         _promiseOwnerKey      = {};
@@ -251,6 +253,7 @@ namespace Framework::Scripting {
             _createParams.array_buffer_allocator = nullptr;
             return false;
         }
+        IsolateData::Attach(_isolate);
 
         // Install promise rejection callback
         _isolate->SetPromiseRejectCallback(V8EngineCallbacks::PromiseRejectCallback);
@@ -268,6 +271,7 @@ namespace Framework::Scripting {
         v8::Local<v8::Context> context = v8::Context::New(_isolate);
         if (context.IsEmpty()) {
             _lastError = "Failed to create V8 context";
+            const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
             _isolate->Dispose();
             _isolate = nullptr;
             _promiseOwnerKey      = {};

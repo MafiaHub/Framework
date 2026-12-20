@@ -8,7 +8,7 @@
 
 #include "value_classes.h"
 
-#include "../isolate_table.h"
+#include "../isolate_data.h"
 #include "../scripting_catalog.h"
 #include "color.h"
 #include "quaternion.h"
@@ -825,11 +825,11 @@ return [
             v8::Global<v8::String> components[kKinds][kMaxComponents];
         };
 
-        IsolateTable<Classes> &Table() {
-            // Never destroyed, as the wrapper cache's is not: an isolate disposed without Uninstall leaves handles
-            // that must not be reset at exit.
-            static IsolateTable<Classes> *table = new IsolateTable<Classes>();
-            return *table;
+        // The classes are never freed behind an isolate's back: one disposed without Uninstall leaves handles that
+        // must not be reset at exit.
+        IsolateLocal<Classes> &Table() {
+            static IsolateLocal<Classes> table;
+            return table;
         }
 
         // The compiled script, kept for the next isolate, which then neither parses nor compiles it.

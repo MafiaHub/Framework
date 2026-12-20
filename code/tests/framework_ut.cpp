@@ -103,7 +103,7 @@ void operator delete(void *block, std::size_t) noexcept {
 // Scripting tests
 #include "modules/engine_ut.h"
 #include "modules/node_runtime_ut.h"
-#include "modules/isolate_table_ut.h"
+#include "modules/isolate_data_ut.h"
 #include "modules/value_transfer_ut.h"
 #include "modules/function_references_ut.h"
 #include "modules/js_features_ut.h"
@@ -187,7 +187,7 @@ int main() {
     // Scripting tests
     UNIT_MODULE(engine);
     UNIT_MODULE(node_runtime);
-    UNIT_MODULE(isolate_table);
+    UNIT_MODULE(isolate_data);
     UNIT_MODULE(value_transfer);
     UNIT_MODULE(value_classes);
     UNIT_MODULE(function_references);

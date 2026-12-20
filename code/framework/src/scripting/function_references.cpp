@@ -10,7 +10,7 @@
 
 #include "callback_scope.h"
 #include "engine_helpers.h"
-#include "isolate_table.h"
+#include "isolate_data.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
 
@@ -45,6 +45,7 @@ namespace Framework::Scripting {
         };
 
         struct Runtime {
+            const State *state   = nullptr;
             uint32_t id          = 0;
             v8::Isolate *isolate = nullptr;
             v8::Global<v8::Context> context;
@@ -154,9 +155,8 @@ namespace Framework::Scripting {
         std::mutex collectedMutex;
 
         std::map<uint32_t, Runtime> runtimes;
-        // Asked on every call and every copy, so outside `mutex`. An entry is a node of `runtimes`, which stays
-        // where it is until its runtime is removed.
-        IsolateTable<Runtime> runtimeByIsolate;
+        // For an isolate the asker is not inside, and for one that takes part in a second set of references.
+        std::unordered_map<v8::Isolate *, uint32_t> runtimeByIsolate;
         std::map<uint64_t, Export> exports;
         std::unordered_map<uint64_t, std::unique_ptr<StandIn>> standIns;
         // The stand-in each runtime holds for an export, keyed by (runtime, export id).
@@ -196,10 +196,38 @@ namespace Framework::Scripting {
             return it != runtimes.end() ? it->second.name : std::string("a stopped resource");
         }
 
-        // The caller is inside `isolate`, or on the thread that removes runtimes: nothing else keeps the entry alive.
+        // The runtime each isolate is, kept in the isolate: asked on every call and every copy, so outside `mutex`.
+        // An entry is a node of `runtimes`, which stays where it is until its runtime is removed. One for every
+        // State there is: an isolate names the State it joined first, and is looked up in the others'.
+        static IsolateLocal<Runtime> &EnteredRuntimes() {
+            static IsolateLocal<Runtime> runtimes;
+            return runtimes;
+        }
+
+        // The runtime the caller is inside: `isolate` is read.
+        uint32_t EnteredRuntime(v8::Isolate *isolate) const {
+            const Runtime *runtime = EnteredRuntimes().Find(isolate);
+            if (runtime != nullptr && runtime->state == this) {
+                return runtime->id;
+            }
+            const std::lock_guard lock(mutex);
+            return FindRuntimeLocked(isolate);
+        }
+
+        // Any isolate, one that has gone included: only its address is looked at. With the mutex held.
+        uint32_t FindRuntimeLocked(v8::Isolate *isolate) const {
+            const auto it = runtimeByIsolate.find(isolate);
+            return it != runtimeByIsolate.end() ? it->second : 0;
+        }
+
         uint32_t FindRuntime(v8::Isolate *isolate) const {
-            const Runtime *runtime = runtimeByIsolate.Find(isolate);
-            return runtime != nullptr ? runtime->id : 0;
+            const std::lock_guard lock(mutex);
+            return FindRuntimeLocked(isolate);
+        }
+
+        // The runtime's isolate no longer names it, if it did and is still there.
+        static void Forget(const Runtime &runtime) {
+            EnteredRuntimes().Erase(runtime.isolate, &runtime);
         }
 
         // The runtime's hooks, shared: a caller keeps them even if the runtime leaves during the copy they serve.
@@ -587,9 +615,10 @@ namespace Framework::Scripting {
         // Calls `function` inside `ownerId` with copied arguments and brings back what it returned or threw. The
         // caller holds its own scopes; on a throw the exception is pending there and the result is empty.
         // `receiver`, when set, is the `this` the function runs with. `exportId` names an export call in the
-        // monitor's slow reports.
+        // monitor's slow reports. A caller that knows the owner by its isolate only, which it is not inside and
+        // which may have gone, passes `ownerByIsolate` and no `ownerId`: it is looked up under the lock taken here.
         v8::MaybeLocal<v8::Value> Invoke(uint32_t callerId, v8::Isolate *isolate, v8::Local<v8::Context> context, uint32_t ownerId, const v8::Global<v8::Function> &function, const std::vector<TransferredValue> &arguments, Returned returned,
-            const v8::Global<v8::Object> &receiver = {}, uint64_t exportId = 0) {
+            const v8::Global<v8::Object> &receiver = {}, uint64_t exportId = 0, v8::Isolate *ownerByIsolate = nullptr) {
             Runtime *owner            = nullptr;
             v8::Isolate *ownerIsolate = nullptr;
             std::string ownerName;
@@ -599,6 +628,9 @@ namespace Framework::Scripting {
             std::shared_ptr<const TransferFunctions> hooks;
             {
                 const std::lock_guard lock(mutex);
+                if (ownerByIsolate != nullptr) {
+                    ownerId = FindRuntimeLocked(ownerByIsolate);
+                }
                 const auto ownerIt = runtimes.find(ownerId);
                 if (ownerIt != runtimes.end()) {
                     owner        = &ownerIt->second;
@@ -609,7 +641,7 @@ namespace Framework::Scripting {
                 }
             }
             if (owner == nullptr) {
-                Throw(isolate, "The function belongs to a resource that has stopped");
+                Throw(isolate, ownerByIsolate != nullptr ? "The resource is not reachable from here" : "The function belongs to a resource that has stopped");
                 return {};
             }
             if (!hooks) {
@@ -910,8 +942,9 @@ namespace Framework::Scripting {
         _state->settlements.clear();
         _state->exports.clear();
         for (const auto &[id, runtime] : _state->runtimes) {
-            _state->runtimeByIsolate.Erase(runtime.isolate);
+            _state->Forget(runtime);
         }
+        _state->runtimeByIsolate.clear();
         _state->runtimes.clear();
     }
 
@@ -919,12 +952,17 @@ namespace Framework::Scripting {
         const std::lock_guard lock(_state->mutex);
         const uint32_t id     = _state->nextRuntime++;
         State::Runtime &entry = _state->runtimes[id];
+        entry.state           = _state.get();
         entry.id              = id;
         entry.isolate         = isolate;
         entry.context.Reset(isolate, context);
         entry.name  = std::move(name);
         entry.hooks = std::make_shared<const TransferFunctions>(_state->MakeHooks(id));
-        _state->runtimeByIsolate.Set(isolate, &entry);
+        _state->runtimeByIsolate[isolate] = id;
+        // The caller is inside the isolate.
+        if (State::EnteredRuntimes().Find(isolate) == nullptr) {
+            State::EnteredRuntimes().Set(isolate, &entry);
+        }
         return id;
     }
 
@@ -984,7 +1022,8 @@ namespace Framework::Scripting {
                 }
                 ++settlement;
             }
-            state.runtimeByIsolate.Erase(it->second.isolate);
+            state.Forget(it->second);
+            state.runtimeByIsolate.erase(it->second.isolate);
             state.runtimes.erase(it);
         }
 
@@ -1016,7 +1055,7 @@ namespace Framework::Scripting {
     }
 
     std::optional<std::vector<v8::Local<v8::Value>>> FunctionReferences::RebuildArguments(v8::Isolate *target, const std::vector<TransferredValue> &arguments) {
-        const uint32_t targetId = _state->FindRuntime(target);
+        const uint32_t targetId = _state->EnteredRuntime(target);
         if (targetId == 0) {
             State::Throw(target, "The resource is not reachable from here");
             return std::nullopt;
@@ -1033,7 +1072,7 @@ namespace Framework::Scripting {
     }
 
     std::optional<std::vector<TransferredValue>> FunctionReferences::CopyArguments(v8::Isolate *caller, const std::vector<v8::Local<v8::Value>> &arguments) {
-        const uint32_t callerId = _state->FindRuntime(caller);
+        const uint32_t callerId = _state->EnteredRuntime(caller);
         if (callerId == 0) {
             State::Throw(caller, "The resource is not reachable from here");
             return std::nullopt;
@@ -1054,28 +1093,28 @@ namespace Framework::Scripting {
     }
 
     v8::MaybeLocal<v8::Value> FunctionReferences::Call(v8::Isolate *caller, v8::Isolate *owner, const v8::Global<v8::Function> &function, const std::vector<TransferredValue> &arguments, Returned returned) {
-        const uint32_t callerId = _state->FindRuntime(caller);
-        const uint32_t ownerId  = _state->FindRuntime(owner);
-        if (callerId == 0 || ownerId == 0) {
+        const uint32_t callerId = _state->EnteredRuntime(caller);
+        if (callerId == 0) {
             State::Throw(caller, "The resource is not reachable from here");
             return {};
         }
-        return _state->Invoke(callerId, caller, caller->GetCurrentContext(), ownerId, function, arguments, returned);
+        return _state->Invoke(callerId, caller, caller->GetCurrentContext(), 0, function, arguments, returned, {}, 0, owner);
     }
 
     v8::MaybeLocal<v8::Value> FunctionReferences::Fetch(v8::Isolate *caller, v8::Isolate *owner, fu2::function_view<v8::MaybeLocal<v8::Value>(v8::Isolate *, v8::Local<v8::Context>)> produce) {
         State &state            = *_state;
-        const uint32_t callerId = state.FindRuntime(caller);
-        const uint32_t ownerId  = state.FindRuntime(owner);
-        if (callerId == 0 || ownerId == 0) {
+        const uint32_t callerId = state.EnteredRuntime(caller);
+        if (callerId == 0) {
             State::Throw(caller, "The resource is not reachable from here");
             return {};
         }
         v8::Local<v8::Context> context = caller->GetCurrentContext();
         State::Runtime *ownerRuntime   = nullptr;
+        uint32_t ownerId               = 0;
         std::string ownerName;
         {
             const std::lock_guard lock(state.mutex);
+            ownerId          = state.FindRuntimeLocked(owner);
             const auto found = state.runtimes.find(ownerId);
             if (found != state.runtimes.end()) {
                 ownerRuntime = &found->second;

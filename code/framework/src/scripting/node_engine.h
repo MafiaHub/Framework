@@ -15,7 +15,7 @@
 
 #include "engine.h"
 #include "function_references.h"
-#include "isolate_table.h"
+#include "isolate_data.h"
 #include "node_runtime.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
@@ -367,9 +367,13 @@ namespace Framework::Scripting {
 
         // One runtime per running resource, and the isolate each one owns.
         std::map<std::string, std::unique_ptr<ResourceRuntime>, std::less<>> _resourceRuntimes;
-        // Changed where resources start and stop, and asked by every thread that opens a scope on the engine
-        // (GetIsolate, GetContext).
-        IsolateTable<ResourceRuntime> _runtimeByIsolate;
+        // The resource runtime an isolate is, kept in the isolate: asked by every thread that opens a scope on the
+        // engine (GetIsolate, GetContext) about the isolate it is inside. Null for another engine's.
+        ResourceRuntime *EnteredRuntime(v8::Isolate *isolate) const;
+        static IsolateLocal<ResourceRuntime> &RuntimesByIsolate();
+        // The same by address, for an isolate the asker is not inside and that may have gone.
+        mutable std::mutex _runtimeByIsolateMutex;
+        std::unordered_map<v8::Isolate *, ResourceRuntime *> _runtimeByIsolate;
 
         // Runtimes stopped while script was running; destroyed at the next tick.
         std::vector<std::unique_ptr<ResourceRuntime>> _retiredRuntimes;

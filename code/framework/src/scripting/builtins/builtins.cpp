@@ -15,6 +15,7 @@
 #include "value_classes.h"
 #include "wrapper_cache.h"
 
+#include "../isolate_data.h"
 #include "../value_transfer.h"
 
 #include <algorithm>
@@ -90,5 +91,7 @@ namespace Framework::Scripting::Builtins {
         WrapperCache::UnregisterIsolate(isolate);
         ValueClasses::Uninstall(isolate);
         v8pp::cleanup(isolate);
+        // An isolate the Framework did not set up was given its block when it first kept something here.
+        IsolateData::DetachForeign(isolate);
     }
 } // namespace Framework::Scripting::Builtins

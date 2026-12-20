@@ -8,7 +8,7 @@
 
 #include "node_runtime.h"
 
-#include "isolate_table.h"
+#include "isolate_data.h"
 #include "script_gate.h"
 
 #include <logging/logger.h>
@@ -116,8 +116,8 @@ namespace Framework::Scripting {
 
         // V8 names only the isolate when a call completes. Runtimes are made and freed on the scripting thread, while
         // a call completes on whichever thread made it: the tick and packet threads in their own runtimes.
-        IsolateTable<NodeRuntime> &RuntimesByIsolate() {
-            static IsolateTable<NodeRuntime> runtimes;
+        IsolateLocal<NodeRuntime> &RuntimesByIsolate() {
+            static IsolateLocal<NodeRuntime> runtimes;
             return runtimes;
         }
 
@@ -145,6 +145,8 @@ namespace Framework::Scripting {
         runtime->_keepAlive = new uv_async_t();
         uv_async_init(runtime->_setup->event_loop(), runtime->_keepAlive, nullptr);
 
+        // Node keeps nothing in an isolate's data slots, and this is where it is found out if that changes.
+        IsolateData::Attach(runtime->_isolate);
         RuntimesByIsolate().Set(runtime->_isolate, runtime.get());
         runtime->_isolate->AddCallCompletedCallback(&NodeRuntime::OnCallCompleted);
         // Before it runs any script: a server with a script thread asks it for safe points.
@@ -265,8 +267,10 @@ namespace Framework::Scripting {
         // Per embedtest.cc: stop with no V8 scope held, then let CommonEnvironmentSetup free the
         // environment (which stops its workers), dispose the isolate and close the loop.
         node::Stop(_env);
-        _env     = nullptr;
-        _isolate = nullptr;
+        // What runs as the environment is freed still reads the isolate's block: freed after the isolate.
+        const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
+        _env                                    = nullptr;
+        _isolate                                = nullptr;
         _setup.reset();
     }
 

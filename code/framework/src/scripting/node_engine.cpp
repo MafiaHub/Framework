@@ -711,7 +711,8 @@ namespace Framework::Scripting {
         for (NodeRuntime *runtime : _ready) {
             ResourceRuntime *entry = nullptr;
             if (runtime != _runtime.get()) {
-                entry = _runtimeByIsolate.Find(runtime->GetIsolate());
+                // Not entered, but the runtime is this thread's to free: its isolate is there to be read.
+                entry = EnteredRuntime(runtime->GetIsolate());
                 if (entry == nullptr || entry->exited || entry->retired) {
                     continue;
                 }
@@ -886,7 +887,7 @@ namespace Framework::Scripting {
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         // A resource's runtime the caller is inside comes first, on any thread: one started from the tick thread
         // is set up there.
-        if (current != nullptr && _runtimeByIsolate.Find(current) != nullptr) {
+        if (current != nullptr && EnteredRuntime(current) != nullptr) {
             return current;
         }
         if (NodeRuntime *offThread = OffThreadRuntimeFor(current)) {
@@ -902,7 +903,7 @@ namespace Framework::Scripting {
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         if (current != nullptr) {
             // The caller is inside that runtime, so it is not freed under it.
-            if (const ResourceRuntime *entered = _runtimeByIsolate.Find(current)) {
+            if (const ResourceRuntime *entered = EnteredRuntime(current)) {
                 return entered->runtime->GetContext();
             }
         }
@@ -956,7 +957,11 @@ namespace Framework::Scripting {
             node::Stop(env);
         });
 
-        _runtimeByIsolate.Set(isolate, runtime);
+        RuntimesByIsolate().Set(isolate, runtime);
+        {
+            const std::lock_guard lock(_runtimeByIsolateMutex);
+            _runtimeByIsolate[isolate] = runtime;
+        }
         _resourceRuntimes[resourceName] = std::move(entry);
         ++_runtimesGeneration;
         _monitor.Track(isolate, resourceName);
@@ -1016,7 +1021,11 @@ namespace Framework::Scripting {
         }
         Builtins::UnregisterAll(isolate);
         ClearScriptingCatalog(isolate);
-        _runtimeByIsolate.Erase(isolate);
+        RuntimesByIsolate().Erase(isolate);
+        {
+            const std::lock_guard lock(_runtimeByIsolateMutex);
+            _runtimeByIsolate.erase(isolate);
+        }
         _monitor.Untrack(isolate);
 
         // Frees the environment: its timers, handles and worker threads stop with it.
@@ -1058,8 +1067,23 @@ namespace Framework::Scripting {
 
     std::string NodeEngine::GetResourceForIsolate(v8::Isolate *isolate) const {
         // The caller is inside `isolate`, or on the thread that destroys runtimes: nothing else keeps the entry alive.
-        const ResourceRuntime *runtime = _runtimeByIsolate.Find(isolate);
-        return runtime != nullptr ? runtime->resourceName : std::string();
+        if (isolate == v8::Isolate::TryGetCurrent()) {
+            const ResourceRuntime *runtime = EnteredRuntime(isolate);
+            return runtime != nullptr ? runtime->resourceName : std::string();
+        }
+        const std::lock_guard lock(_runtimeByIsolateMutex);
+        const auto it = _runtimeByIsolate.find(isolate);
+        return it != _runtimeByIsolate.end() ? it->second->resourceName : std::string();
+    }
+
+    IsolateLocal<NodeEngine::ResourceRuntime> &NodeEngine::RuntimesByIsolate() {
+        static IsolateLocal<ResourceRuntime> runtimes;
+        return runtimes;
+    }
+
+    NodeEngine::ResourceRuntime *NodeEngine::EnteredRuntime(v8::Isolate *isolate) const {
+        ResourceRuntime *runtime = RuntimesByIsolate().Find(isolate);
+        return runtime != nullptr && runtime->engine == this ? runtime : nullptr;
     }
 
     NodeRuntime *NodeEngine::GetResourceRuntime(const std::string &resourceName) const {

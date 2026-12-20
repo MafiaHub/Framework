@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "isolate_table.h"
+#include "isolate_data.h"
 
 #include <v8.h>
 
@@ -36,8 +36,8 @@ namespace Framework::Scripting {
     };
 
     namespace detail {
-        inline IsolateTable<CallbackScopeHost> &CallbackScopeHosts() {
-            static IsolateTable<CallbackScopeHost> hosts;
+        inline IsolateLocal<CallbackScopeHost> &CallbackScopeHosts() {
+            static IsolateLocal<CallbackScopeHost> hosts;
             return hosts;
         }
     } // namespace detail

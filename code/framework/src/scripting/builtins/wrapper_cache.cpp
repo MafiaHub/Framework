@@ -8,7 +8,7 @@
 
 #include "wrapper_cache.h"
 
-#include "../isolate_table.h"
+#include "../isolate_data.h"
 
 #include <atomic>
 #include <memory>
@@ -39,7 +39,7 @@ namespace Framework::Scripting::Builtins {
         struct Registry {
             std::mutex mutex;
             std::unordered_map<v8::Isolate *, std::unique_ptr<IsolateWrappers>> owned;
-            IsolateTable<IsolateWrappers> byIsolate;
+            IsolateLocal<IsolateWrappers> byIsolate;
         };
 
         Registry &GetRegistry() {
@@ -56,8 +56,8 @@ namespace Framework::Scripting::Builtins {
             std::unique_ptr<IsolateWrappers> &slot = registry.owned[isolate];
             if (!slot) {
                 slot = std::make_unique<IsolateWrappers>();
-                registry.byIsolate.Set(isolate, slot.get());
             }
+            registry.byIsolate.Set(isolate, slot.get());
             return *slot;
         }
 
