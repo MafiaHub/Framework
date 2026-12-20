@@ -46,6 +46,14 @@ namespace {
         return glm::degrees(2.0f * std::acos(std::min(1.0f, dot)));
     }
 
+    // Whether this MafiaNet build has relay batching. Decided here, not inside a test: MSVC does not
+    // take a preprocessor directive within a macro's arguments.
+#ifdef RAKVOICE_HAS_RELAY_BATCHING
+    constexpr bool kHasRelayBatching = true;
+#else
+    constexpr bool kHasRelayBatching = false;
+#endif
+
     bool ThrowsOnNetwork(const nlohmann::json &network) {
         Framework::Networking::NetworkTuning tuning;
         try {
@@ -313,12 +321,7 @@ MODULE(network_tuning, {
         Framework::Voice::VoiceServer voice;
         EQUALS(voice.GetRelayBatching(), 0u);
         EQUALS(voice.SetRelayBatching(0), true);
-#ifdef RAKVOICE_HAS_RELAY_BATCHING
-        EQUALS(voice.SetRelayBatching(10), true);
-        EQUALS(voice.GetRelayBatching(), 10u);
-#else
-        EQUALS(voice.SetRelayBatching(10), false);
-        EQUALS(voice.GetRelayBatching(), 0u);
-#endif
+        EQUALS(voice.SetRelayBatching(10), kHasRelayBatching);
+        EQUALS(voice.GetRelayBatching(), kHasRelayBatching ? 10u : 0u);
     });
 });
