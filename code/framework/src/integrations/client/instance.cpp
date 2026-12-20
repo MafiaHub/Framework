@@ -290,7 +290,7 @@ namespace Framework::Integrations::Client {
             CoreModules::SetNetworkPeer(_networkingEngine->GetNetworkClient());
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->info("Networking engine initialized");
 
-            // Attaches RakVoice to the live peer, so it must follow the networking engine.
+            // Attaches the voice transport to the live peer, so it must follow the networking engine.
             // The relay session itself opens later, on connect.
             if (_voiceClient.Init(_networkingEngine->GetNetworkClient())) {
                 CoreModules::SetVoiceClient(&_voiceClient);
@@ -578,8 +578,7 @@ namespace Framework::Integrations::Client {
         PollAssetDownload();
         PollDeferredDownload();
 
-        // After the peer pump: RakVoice decodes inbound frames from inside RakPeer::Receive,
-        // so draining speakers here picks up this tick's audio rather than last tick's.
+        // After the peer pump, so what voice reads of the connection is this tick's.
         {
             FW_PROFILE_SCOPE_N("Client::Voice");
 

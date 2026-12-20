@@ -1,0 +1,48 @@
+/*
+ * MafiaHub OSS license
+ * Copyright (c) 2026, MafiaHub. All rights reserved.
+ *
+ * This file comes from MafiaHub, hosted at https://github.com/MafiaHub/Framework.
+ * See LICENSE file in the source repository for information regarding licensing.
+ */
+
+#pragma once
+
+#include "voice_streams.h"
+
+#include <mafianet/plugin_interface2.h>
+#include <mafianet/types.h>
+
+#include <atomic>
+#include <cstdint>
+#include <span>
+
+namespace Framework::Voice {
+    // The client's end of the voice relay: one packet per frame to the server, and the frames the
+    // server relays from everyone in earshot into their streams.
+    //
+    // The wire is the relay's (ID_RAKVOICE_RELAY_DATA: who spoke, their frame number, one Opus
+    // packet), which the server's RakVoice forwards without reading past the header. Frames are
+    // sent as they are encoded, one per packet, and taken on RakPeer's network thread as they
+    // arrive, so neither direction waits for a game frame.
+    class VoiceTransport final: public MafiaNet::PluginInterface2 {
+      public:
+        explicit VoiceTransport(VoiceStreams &streams): _streams(streams) {}
+
+        // Starts taking relayed frames, and sending ours, as `self`, to `server`.
+        void Open(MafiaNet::RakNetGUID server, MafiaNet::RakNetGUID self);
+        // Stops both; what arrives from here on is dropped.
+        void Close();
+
+        // Our frame `sequence`, to the server. False when it could not be queued.
+        bool Send(uint16_t sequence, std::span<const uint8_t> payload);
+
+        MafiaNet::PluginReceiveResult OnReceiveNetworkThread(MafiaNet::Packet *packet) override;
+
+      private:
+        VoiceStreams &_streams;
+        std::atomic<bool> _open {false};
+        std::atomic<uint64_t> _server {0};
+        std::atomic<uint64_t> _self {0};
+    };
+} // namespace Framework::Voice

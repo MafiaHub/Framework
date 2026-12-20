@@ -72,7 +72,8 @@ namespace Framework::Voice {
     };
 
     // Speaker output. Pulls interleaved stereo float from a render function that runs on the
-    // device thread, so that function must not allocate, lock, or touch networking.
+    // device thread, so that function must not allocate, wait, or touch networking. The one
+    // lock it takes is the voice streams', which nobody holds for longer than a packet's copy.
     class PlaybackDevice final {
       public:
         // `stereoOut` holds frameCount * 2 floats and arrives zeroed. frameCount is whatever

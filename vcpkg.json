@@ -14,6 +14,10 @@
     "nlohmann-json",
     "sentry-native",
     {
+      "$comment": "The jitter buffer under voice playout (speex_jitter.h), the one Mumble and FiveM play voice through.",
+      "name": "speexdsp"
+    },
+    {
       "name": "cppfs",
       "default-features": false
     },

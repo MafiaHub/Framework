@@ -55,7 +55,7 @@ namespace Framework::Voice {
     // entity, and nothing here asks for one while it is held.
     class VoiceServer final {
       public:
-        VoiceServer() = default;
+        VoiceServer();
         // Detaches the plugin if Shutdown() was not called explicitly; see the definition.
         ~VoiceServer();
 
@@ -83,6 +83,11 @@ namespace Framework::Voice {
         // listener's set. Each listener gets at most GetMaxTalkersPerListener().
         std::vector<MafiaNet::RakNetGUID> GetRelayRecipients(uint64_t talker) const;
 
+        // How long a relayed frame may wait in the send queue before it is dropped.
+        uint32_t GetFrameLifetimeMs() const {
+            return static_cast<uint32_t>(_voice.GetFrameLifetime());
+        }
+
         // The relay, on RakPeer's network thread, for every ID_RAKVOICE_RELAY_DATA packet.
         void OnVoiceFrame(MafiaNet::Packet *packet);
 
@@ -107,10 +112,10 @@ namespace Framework::Voice {
         // the server-wide range.
         void SetPlayerRange(uint64_t guid, float meters);
 
-        // How many speakers the relay sends one listener at most, the nearest; 0 leaves only the
-        // range. Server-side only: clients need not know. Defaults to kMaxRelayedTalkers; keep it
-        // below the clients' kMaxDecodedTalkers, or a client refuses the speakers past its
-        // decoders. 0 or a count from there up is applied, with a warning in the log.
+        // How many speakers the relay sends one listener at most, the nearest; 0, the default,
+        // leaves only the range. Server-side only: clients need not know. A cap is applied with
+        // a warning in the log: with one, who a listener hears in a crowd depends on who else
+        // stands near them.
         void SetMaxTalkersPerListener(uint32_t count);
         uint32_t GetMaxTalkersPerListener() const;
 
@@ -200,6 +205,9 @@ namespace Framework::Voice {
         std::unordered_map<uint64_t, int64_t> _arrivalsTaken;
         // Talker -> arrival time of their most recent frame. Presence is the talking flag.
         std::unordered_map<uint64_t, int64_t> _talking;
+        // Talker -> arrival time of their last frame, kept past the talking flag: for
+        // kRelaySlotHoldMs it holds their place in the relay table.
+        std::unordered_map<uint64_t, int64_t> _lastFrameAtMs;
         std::vector<TalkingChange> _talkingChanges;
         // Player -> time of their last applied tier switch, and the switches still waiting on
         // it. The second is empty but for a client pressing faster than the floor.

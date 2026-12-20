@@ -134,6 +134,11 @@ set(FRAMEWORK_CLIENT_SRC
     src/voice/client/mixer.cpp
     src/voice/client/audio_device.cpp
     src/voice/client/noise_suppressor.cpp
+    src/voice/client/spatial_mix.cpp
+    src/voice/client/speaker_stream.cpp
+    src/voice/client/voice_streams.cpp
+    src/voice/client/voice_transport.cpp
+    src/voice/client/voice_uplink.cpp
     src/voice/client/voice_client.cpp
 )
 
@@ -442,6 +447,9 @@ if(WIN32)
     # Voice capture/playback. PUBLIC on the miniaudio side, so the feature-trimming defines
     # and the include directory reach anything that pulls in the voice client.
     target_link_libraries(FrameworkClient miniaudio)
+    # What voice is coded and played through: Opus as MafiaNet builds it, and speexdsp's jitter
+    # buffer (voice/client/speaker_stream.h).
+    target_link_libraries(FrameworkClient MafiaNet::opus SpeexDSP::SpeexDSP)
 
     # FrameworkClient-specific includes (Windows graphics, hooking, external services)
     target_include_directories(FrameworkClient PRIVATE

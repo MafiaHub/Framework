@@ -1,0 +1,118 @@
+/*
+ * MafiaHub OSS license
+ * Copyright (c) 2026, MafiaHub. All rights reserved.
+ *
+ * This file comes from MafiaHub, hosted at https://github.com/MafiaHub/Framework.
+ * See LICENSE file in the source repository for information regarding licensing.
+ */
+
+#include "voice_streams.h"
+
+#include <cmath>
+
+namespace Framework::Voice {
+    namespace {
+        void Add(SpeakerStream::Counters &to, const SpeakerStream::Counters &from) {
+            to.decoded += from.decoded;
+            to.recovered += from.recovered;
+            to.concealed += from.concealed;
+            to.late += from.late;
+        }
+    } // namespace
+
+    float VoiceStreams::FrameLevel(const int16_t *mono) {
+        double sum = 0.0;
+        for (uint32_t i = 0; i < kFrameSamples; i++) {
+            const double s = static_cast<double>(mono[i]) / 32768.0;
+            sum += s * s;
+        }
+
+        return std::min(1.0f, static_cast<float>(std::sqrt(sum / kFrameSamples)));
+    }
+
+    void VoiceStreams::Push(uint64_t speaker, uint16_t sequence, const uint8_t *payload, uint32_t length, int64_t nowMs) {
+        if (speaker == 0 || payload == nullptr || length == 0 || length > kMaxFramePayloadBytes) {
+            return;
+        }
+
+        const std::lock_guard lock(_mutex);
+        auto it = _speakers.find(speaker);
+        if (it == _speakers.end()) {
+            // A pause marker from someone we are not hearing has nothing to end.
+            if (length <= kPauseMarkerBytes) {
+                return;
+            }
+            it = _speakers.emplace(speaker, std::make_unique<Entry>()).first;
+        }
+
+        it->second->stream.Push(sequence, payload, length, nowMs);
+    }
+
+    bool VoiceStreams::HasSpoken(uint64_t speaker, int64_t nowMs, int64_t holdMs) const {
+        const std::lock_guard lock(_mutex);
+        const auto it = _speakers.find(speaker);
+        if (it == _speakers.end()) {
+            return false;
+        }
+
+        const int64_t last = it->second->stream.LastAudioMs();
+        return last != 0 && (nowMs - last) < holdMs;
+    }
+
+    float VoiceStreams::Level(uint64_t speaker) const {
+        const std::lock_guard lock(_mutex);
+        const auto it = _speakers.find(speaker);
+        return it != _speakers.end() ? it->second->level : 0.0f;
+    }
+
+    void VoiceStreams::Snapshot(std::vector<Heard> &heard) const {
+        heard.clear();
+        const std::lock_guard lock(_mutex);
+        for (const auto &[speaker, entry] : _speakers) {
+            heard.push_back({speaker, entry->level});
+        }
+    }
+
+    void VoiceStreams::ReleaseSilent(int64_t nowMs, std::vector<uint64_t> &released) {
+        const std::lock_guard lock(_mutex);
+        for (auto it = _speakers.begin(); it != _speakers.end();) {
+            if ((nowMs - it->second->stream.LastPacketMs()) <= static_cast<int64_t>(kSpeakerSilenceTimeoutMs)) {
+                ++it;
+                continue;
+            }
+
+            released.push_back(it->first);
+            Add(_retired, it->second->stream.GetCounters());
+            it = _speakers.erase(it);
+        }
+    }
+
+    void VoiceStreams::Remove(uint64_t speaker) {
+        const std::lock_guard lock(_mutex);
+        const auto it = _speakers.find(speaker);
+        if (it != _speakers.end()) {
+            Add(_retired, it->second->stream.GetCounters());
+            _speakers.erase(it);
+        }
+    }
+
+    void VoiceStreams::Clear() {
+        const std::lock_guard lock(_mutex);
+        _speakers.clear();
+        _retired = {};
+    }
+
+    size_t VoiceStreams::Count() const {
+        const std::lock_guard lock(_mutex);
+        return _speakers.size();
+    }
+
+    SpeakerStream::Counters VoiceStreams::Totals() const {
+        const std::lock_guard lock(_mutex);
+        SpeakerStream::Counters totals = _retired;
+        for (const auto &[speaker, entry] : _speakers) {
+            Add(totals, entry->stream.GetCounters());
+        }
+        return totals;
+    }
+} // namespace Framework::Voice

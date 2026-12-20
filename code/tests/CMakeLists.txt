@@ -4,6 +4,18 @@
 add_executable(FrameworkTests
         framework_ut.cpp
         ../framework/src/voice/client/mixer.cpp
+        # The voice path from packets to audio and back: Opus and the jitter buffer, with no device
+        # and no network, so a simulated connection drives the real thing.
+        ../framework/src/voice/client/speaker_stream.cpp
+        ../framework/src/voice/client/voice_uplink.cpp
+        ../framework/src/voice/client/voice_streams.cpp
+        ../framework/src/voice/client/spatial_mix.cpp
+        ../framework/src/voice/client/voice_transport.cpp
+        # The voice client itself, on devices of the test's own (voice_test_devices.cpp) in place of
+        # audio_device.cpp and miniaudio: no microphone, and a sound card that is a thread.
+        ../framework/src/voice/client/voice_client.cpp
+        ../framework/src/voice/client/noise_suppressor.cpp
+        voice_test_devices.cpp
         ../framework/src/gui/resources/resource_path.cpp
         ../framework/src/gui/resources/mime.cpp
         ../framework/src/gui/resources/resource_stream.cpp
@@ -51,6 +63,7 @@ endif()
 
 target_include_directories(FrameworkTests PRIVATE . ../framework/src)
 target_link_libraries(FrameworkTests Framework FrameworkServer libnode)
+target_link_libraries(FrameworkTests SpeexDSP::SpeexDSP MafiaNet::opus MafiaNet::rnnoise)
 
 # Not a test: what a server tick's replication costs as players gather (see the file). Build it in
 # RelWithDebInfo or Release.

@@ -239,10 +239,11 @@ namespace Framework::Voice {
             }
         }
 
-        // Talkers first, then by rank; the guid breaks ties so a pass is deterministic.
+        // Talkers first, then those between two words, then by rank; the guid breaks ties so a
+        // pass is deterministic.
         const auto ahead = [](const Candidate &a, const Candidate &b) {
-            if (a.talking != b.talking) {
-                return a.talking;
+            if (a.activity != b.activity) {
+                return a.activity > b.activity;
             }
             if (a.rank != b.rank) {
                 return a.rank < b.rank;
@@ -267,7 +268,7 @@ namespace Framework::Voice {
                 }
 
                 auto &candidates = listener.candidates;
-                Candidate candidate {speaker.guid, distSq, speaker.talking};
+                Candidate candidate {speaker.guid, distSq, static_cast<uint8_t>(speaker.talking ? 2 : (speaker.recent ? 1 : 0))};
                 if (cap == 0) {
                     candidates.push_back(candidate);
                     continue;

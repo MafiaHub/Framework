@@ -50,7 +50,6 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/network_packets_ut.h"
 #include "modules/persistent_config_ut.h"
 #include "modules/path_ut.h"
-#include "modules/playout_buffer_ut.h"
 #include "modules/replication_threads_ut.h"
 #include "modules/replication_ut.h"
 #include "modules/resource_package_ut.h"
@@ -76,7 +75,11 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/voice_mixer_ut.h"
 #include "modules/voice_positions_ut.h"
 #include "modules/voice_ptt_gate_ut.h"
+#include "modules/voice_relay_delivery_ut.h"
 #include "modules/voice_router_ut.h"
+#include "modules/voice_stream_ut.h"
+#include "modules/voice_classroom_ut.h"
+#include "modules/voice_client_ut.h"
 #include "modules/webserver_main_thread_ut.h"
 #include "modules/world_lock_ut.h"
 #include "modules/world_text_ut.h"
@@ -158,10 +161,13 @@ int main() {
     UNIT_MODULE(voice_router);
     UNIT_MODULE(voice_positions);
     UNIT_MODULE(spsc_ring);
-    UNIT_MODULE(playout_buffer);
     UNIT_MODULE(voice_mixer);
     UNIT_MODULE(voice_ptt_gate);
     UNIT_MODULE(voice_activity);
+    UNIT_MODULE(voice_stream);
+    UNIT_MODULE(voice_classroom);
+    UNIT_MODULE(voice_client);
+    UNIT_MODULE(voice_relay_delivery);
     UNIT_MODULE(gui_resources);
     UNIT_MODULE(resource_package);
     UNIT_MODULE(streamed_assets);

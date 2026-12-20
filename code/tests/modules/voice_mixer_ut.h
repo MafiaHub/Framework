@@ -70,6 +70,22 @@ MODULE(voice_mixer, {
         EQUALS(nearGain.left > farGain.left, true);
     });
 
+    IT("keeps a conversation at arm's length loud with a short range, by default", {
+        // A 7m range is what a role-play server sets (pma-voice's). With full volume kept to a
+        // twenty-fifth of the range, a speaker 1m away played at -12dB and one across a table
+        // at -25dB: quiet syllables fell under the room, and words went missing.
+        const auto loudness = [](float distance) {
+            const auto gain = ComputeGain(OriginListener(), glm::vec3(0.0f, 0.0f, -distance), 7.0f);
+            return std::sqrt(gain.left * gain.left + gain.right * gain.right);
+        };
+
+        GREATEREQ(loudness(1.0f), 0.8f);  // within 2dB of full
+        GREATEREQ(loudness(3.0f), 0.3f);  // about -10dB
+        GREATEREQ(loudness(5.0f), 0.08f); // still there
+        LESSER(loudness(6.5f), loudness(5.0f));
+        EQUALS(loudness(7.1f), 0.0f);
+    });
+
     IT("pans a speaker on the right louder in the right ear", {
         const auto gain = ComputeGain(OriginListener(), glm::vec3(5.0f, 0.0f, 0.0f), 25.0f);
         EQUALS(gain.right > gain.left, true);
