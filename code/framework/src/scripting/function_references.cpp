@@ -18,10 +18,12 @@
 
 #include <v8pp/convert.hpp>
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -115,6 +117,33 @@ namespace Framework::Scripting {
             CallbackScopeGuard callbackScope;
         };
 
+        // Arguments a call keeps on the stack; a longer list is allocated.
+        static constexpr size_t kInlineArguments = 8;
+
+        // Charges the runtime a call enters from `entered` until the call leaves it, and keeps when that was: each
+        // boundary reads the clock once, for the monitor and for whoever measures the call. Declared before Entered,
+        // so what the runtime runs as it is left is still its own.
+        struct OwnerCharge {
+            OwnerCharge(ResourceMonitor *monitor, const void *key, ResourceMonitor::Clock::time_point entered, ResourceMonitor::Clock::time_point &left): monitor(monitor), left(left) {
+                if (monitor != nullptr) {
+                    monitor->Enter(key, entered);
+                }
+            }
+
+            ~OwnerCharge() {
+                if (monitor != nullptr) {
+                    left = ResourceMonitor::Clock::now();
+                    monitor->Leave(left);
+                }
+            }
+
+            OwnerCharge(const OwnerCharge &)            = delete;
+            OwnerCharge &operator=(const OwnerCharge &) = delete;
+
+            ResourceMonitor *monitor;
+            ResourceMonitor::Clock::time_point &left;
+        };
+
         // Guards every table below, and what their entries hold, against the threads that copy arguments at the
         // same time: the script thread and each thread with a runtime of its own. Never held while script runs
         // (a copy runs getters, a call runs anything) nor while an isolate is waited for: what a step needs is
@@ -176,12 +205,18 @@ namespace Framework::Scripting {
         std::shared_ptr<const TransferFunctions> Hooks(uint32_t runtime) {
             {
                 const std::lock_guard lock(mutex);
-                const auto it = runtimes.find(runtime);
-                if (it != runtimes.end() && it->second.hooks) {
-                    return it->second.hooks;
+                if (auto hooks = HooksLocked(runtime)) {
+                    return hooks;
                 }
             }
             return std::make_shared<const TransferFunctions>(MakeHooks(runtime));
+        }
+
+        // With the mutex held, for a step that reads more than the hooks under it. Null for a runtime that has left:
+        // Hooks() makes the ones such a runtime still copies through.
+        std::shared_ptr<const TransferFunctions> HooksLocked(uint32_t runtime) const {
+            const auto it = runtimes.find(runtime);
+            return it != runtimes.end() ? it->second.hooks : nullptr;
         }
 
         TransferFunctions MakeHooks(uint32_t runtime) {
@@ -467,6 +502,7 @@ namespace Framework::Scripting {
             uint64_t id     = 0;
             uint32_t caller = 0;
             uint32_t owner  = 0;
+            std::shared_ptr<const TransferFunctions> hooks;
             {
                 const std::lock_guard lock(state.mutex);
                 const auto standIn = state.standIns.find(key);
@@ -474,6 +510,7 @@ namespace Framework::Scripting {
                     id     = standIn->second->id;
                     caller = standIn->second->runtime;
                     owner  = state.OwnerOf(id);
+                    hooks  = state.HooksLocked(caller);
                 }
             }
             // Gone when the runtime holding it has left; its isolate can still run code until it is disposed.
@@ -486,13 +523,19 @@ namespace Framework::Scripting {
                 return;
             }
 
-            std::vector<v8::Local<v8::Value>> arguments;
-            arguments.reserve(static_cast<size_t>(info.Length()));
-            for (int i = 0; i < info.Length(); ++i) {
-                arguments.push_back(info[i]);
+            const size_t count = static_cast<size_t>(info.Length());
+            std::array<v8::Local<v8::Value>, kInlineArguments> inlineArguments;
+            std::vector<v8::Local<v8::Value>> moreArguments;
+            v8::Local<v8::Value> *arguments = inlineArguments.data();
+            if (count > kInlineArguments) {
+                moreArguments.resize(count);
+                arguments = moreArguments.data();
+            }
+            for (size_t i = 0; i < count; ++i) {
+                arguments[i] = info[static_cast<int>(i)];
             }
             std::vector<TransferredValue> copied;
-            if (!state.CopyArguments(caller, isolate, isolate->GetCurrentContext(), arguments, copied)) {
+            if (!state.CopyArguments(hooks ? *hooks : *state.Hooks(caller), isolate, isolate->GetCurrentContext(), {arguments, count}, copied)) {
                 return;
             }
 
@@ -525,12 +568,12 @@ namespace Framework::Scripting {
             return exported->second.runtime;
         }
 
-        // Copies arguments out of the caller. On failure an exception is pending there, naming the argument.
-        bool CopyArguments(uint32_t caller, v8::Isolate *isolate, v8::Local<v8::Context> context, const std::vector<v8::Local<v8::Value>> &arguments, std::vector<TransferredValue> &out) {
-            const auto hooks = Hooks(caller);
+        // Copies arguments out of the caller, through its hooks. On failure an exception is pending there, naming
+        // the argument.
+        bool CopyArguments(const TransferFunctions &hooks, v8::Isolate *isolate, v8::Local<v8::Context> context, std::span<const v8::Local<v8::Value>> arguments, std::vector<TransferredValue> &out) {
             out.resize(arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i) {
-                auto copied = ValueTransfer::Copy(isolate, context, arguments[i], *hooks);
+                auto copied = ValueTransfer::Copy(isolate, context, arguments[i], hooks);
                 if (!copied) {
                     Throw(isolate, "Argument " + std::to_string(i) + ": " + copied.GetError());
                     return false;
@@ -549,6 +592,10 @@ namespace Framework::Scripting {
             Runtime *owner            = nullptr;
             v8::Isolate *ownerIsolate = nullptr;
             std::string ownerName;
+            // Both sides' hooks under the one lock that finds the owner. The caller's are the same whether it
+            // leaves during the call or not, so they are read before it.
+            std::shared_ptr<const TransferFunctions> ownerHooks;
+            std::shared_ptr<const TransferFunctions> hooks;
             {
                 const std::lock_guard lock(mutex);
                 const auto ownerIt = runtimes.find(ownerId);
@@ -556,41 +603,55 @@ namespace Framework::Scripting {
                     owner        = &ownerIt->second;
                     ownerIsolate = owner->isolate;
                     ownerName    = owner->name;
+                    ownerHooks   = owner->hooks;
+                    hooks        = HooksLocked(callerId);
                 }
             }
             if (owner == nullptr) {
                 Throw(isolate, "The function belongs to a resource that has stopped");
                 return {};
             }
+            if (!hooks) {
+                hooks = Hooks(callerId);
+            }
             FW_PROFILE_SCOPE_N("Scripting::CrossCall");
             FW_PROFILE_TEXT(ownerName.c_str(), ownerName.size());
 
             std::optional<TransferredValue> result;
             std::optional<TransferredValue> thrown;
-            uint64_t settlement  = 0;
-            auto *monitor        = ResourceMonitor::Current();
-            const double charged = monitor ? monitor->ChargedMs(ownerIsolate, ResourceMonitor::Clock::now()) : 0.0;
+            uint64_t settlement = 0;
+            auto *monitor       = ResourceMonitor::Current();
+            // Only an export call is reported from here, so only it asks what the owner was charged before.
+            const bool reported = monitor != nullptr && returned == Returned::Value;
+            double charged      = 0.0;
+            ResourceMonitor::Clock::time_point left;
             {
-                ResourceMonitor::Scope scope(ownerIsolate);
+                const auto entering = monitor != nullptr ? ResourceMonitor::Clock::now() : ResourceMonitor::Clock::time_point {};
+                if (reported) {
+                    charged = monitor->ChargedMs(ownerIsolate, entering);
+                }
+                const OwnerCharge charge(monitor, ownerIsolate, entering, left);
                 Entered entered(*owner);
                 v8::TryCatch tryCatch(ownerIsolate);
-                const auto ownerHooks = Hooks(ownerId);
 
-                std::vector<v8::Local<v8::Value>> argv;
-                argv.reserve(arguments.size());
-                for (const auto &argument : arguments) {
-                    v8::Local<v8::Value> rebuilt;
-                    if (!ValueTransfer::Rebuild(ownerIsolate, entered.context, argument, *ownerHooks).ToLocal(&rebuilt)) {
-                        break;
-                    }
-                    argv.push_back(rebuilt);
+                const size_t count = arguments.size();
+                std::array<v8::Local<v8::Value>, kInlineArguments> inlineArguments;
+                std::vector<v8::Local<v8::Value>> moreArguments;
+                v8::Local<v8::Value> *argv = inlineArguments.data();
+                if (count > kInlineArguments) {
+                    moreArguments.resize(count);
+                    argv = moreArguments.data();
+                }
+                size_t rebuilt = 0;
+                while (rebuilt < count && ValueTransfer::Rebuild(ownerIsolate, entered.context, arguments[rebuilt], *ownerHooks).ToLocal(&argv[rebuilt])) {
+                    ++rebuilt;
                 }
 
                 v8::Local<v8::Value> self = receiver.IsEmpty() ? v8::Undefined(ownerIsolate).As<v8::Value>() : receiver.Get(ownerIsolate).As<v8::Value>();
                 v8::Local<v8::Value> value;
                 // An export's handles are read here, with its owner held; empty once the export was released on the way.
                 const bool released = function.IsEmpty();
-                const bool called   = !released && argv.size() == arguments.size() && function.Get(ownerIsolate)->Call(entered.context, self, static_cast<int>(argv.size()), argv.data()).ToLocal(&value);
+                const bool called   = !released && rebuilt == count && function.Get(ownerIsolate)->Call(entered.context, self, static_cast<int>(count), argv).ToLocal(&value);
                 if (released) {
                     thrown = ErrorValue("The function belongs to a resource that has stopped");
                 }
@@ -618,9 +679,8 @@ namespace Framework::Scripting {
             // here, under the export's name so one slow export does not hide the next one of the same owner and caller.
             // The name is looked up only for a call that was slow: every export call passes here, and the export may
             // have been released during the call.
-            if (monitor && returned == Returned::Value) {
-                const auto now     = ResourceMonitor::Clock::now();
-                const double ownMs = monitor->ChargedMs(ownerIsolate, now) - charged;
+            if (reported) {
+                const double ownMs = monitor->ChargedMs(ownerIsolate, left) - charged;
                 if (monitor->IsSlow(ownMs)) {
                     std::string what = "export call from";
                     if (exportId != 0) {
@@ -634,11 +694,10 @@ namespace Framework::Scripting {
                         }
                         what = "export '" + exportName + "' called from";
                     }
-                    monitor->ReportIfSlow(ownerIsolate, what, NameOf(callerId), ownMs, now);
+                    monitor->ReportIfSlow(ownerIsolate, what, NameOf(callerId), ownMs, left);
                 }
             }
 
-            const auto hooks = Hooks(callerId);
             if (thrown) {
                 v8::Local<v8::Value> error;
                 if (ValueTransfer::Rebuild(isolate, context, *thrown, *hooks).ToLocal(&error)) {
@@ -979,7 +1038,7 @@ namespace Framework::Scripting {
             return std::nullopt;
         }
         std::vector<TransferredValue> copied;
-        if (!_state->CopyArguments(callerId, caller, caller->GetCurrentContext(), arguments, copied)) {
+        if (!_state->CopyArguments(*_state->Hooks(callerId), caller, caller->GetCurrentContext(), arguments, copied)) {
             return std::nullopt;
         }
         return copied;

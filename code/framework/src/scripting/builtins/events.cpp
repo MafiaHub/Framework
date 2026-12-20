@@ -490,13 +490,21 @@ namespace Framework::Scripting::Builtins {
     }
 
     v8::MaybeLocal<v8::Value> Events::InvokeHandler(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandler &handler, const std::vector<v8::Local<v8::Value>> &args, std::optional<std::vector<TransferredValue>> &copied, std::string_view eventName) {
-        auto *monitor        = ResourceMonitor::Current();
-        const double charged = monitor ? monitor->ChargedMs(handler.isolate, ResourceMonitor::Clock::now()) : 0.0;
+        auto *monitor = ResourceMonitor::Current();
+        // The clock is read once on each side of the handler, for the monitor's charge and for the handler's own time.
+        auto now             = monitor ? ResourceMonitor::Clock::now() : ResourceMonitor::Clock::time_point {};
+        const double charged = monitor ? monitor->ChargedMs(handler.isolate, now) : 0.0;
         v8::MaybeLocal<v8::Value> result;
         if (handler.isolate == isolate) {
-            ResourceMonitor::Scope scope(isolate);
-            std::vector<v8::Local<v8::Value>> argv(args.begin(), args.end());
-            result = handler.callback.Get(isolate)->Call(context, context->Global(), static_cast<int>(argv.size()), argv.empty() ? nullptr : argv.data());
+            if (monitor) {
+                monitor->Enter(isolate, now);
+            }
+            // V8 takes the arguments as a mutable array and leaves them alone.
+            result = handler.callback.Get(isolate)->Call(context, context->Global(), static_cast<int>(args.size()), args.empty() ? nullptr : const_cast<v8::Local<v8::Value> *>(args.data()));
+            if (monitor) {
+                now = ResourceMonitor::Clock::now();
+                monitor->Leave(now);
+            }
         }
         else {
             // The handler's resource runs in a runtime of its own: call it there with the arguments copied across. What
@@ -513,10 +521,13 @@ namespace Framework::Scripting::Builtins {
                 }
             }
             result = references->Call(isolate, handler.isolate, handler.callback, *copied, FunctionReferences::Returned::Outcome);
+            if (monitor) {
+                now = ResourceMonitor::Clock::now();
+            }
         }
         // Its own time only: copying the arguments was the emitter's, and resources it called into are theirs.
         if (monitor) {
-            monitor->ReportOwnTime(handler.isolate, "handler for", eventName, charged, ResourceMonitor::Clock::now());
+            monitor->ReportOwnTime(handler.isolate, "handler for", eventName, charged, now);
         }
         return result;
     }
@@ -526,11 +537,19 @@ namespace Framework::Scripting::Builtins {
         // Each failure is logged under its handler's resource; an emitter that does not await must not have it raised again as its own unhandled rejection.
         resolver->GetPromise()->MarkAsHandled();
 
-        auto emission          = std::make_shared<PendingEmission>();
-        emission->isolate      = isolate;
-        emission->owner        = this;
-        emission->errorMessage = aggregateErrorMessage;
-        emission->resolver.Reset(isolate, resolver);
+        // Made for the first handler that fails or returns a promise: an emission whose handlers all returned has
+        // nothing to aggregate and nothing to wait on.
+        std::shared_ptr<PendingEmission> emission;
+        const auto pending = [&]() -> const std::shared_ptr<PendingEmission> & {
+            if (!emission) {
+                emission               = std::make_shared<PendingEmission>();
+                emission->isolate      = isolate;
+                emission->owner        = this;
+                emission->errorMessage = aggregateErrorMessage;
+                emission->resolver.Reset(isolate, resolver);
+            }
+            return emission;
+        };
         uint64_t key = 0;
         std::optional<std::vector<TransferredValue>> copied;
 
@@ -548,17 +567,21 @@ namespace Framework::Scripting::Builtins {
                 // "<message>\n    at <file>:<line>:<col>", so the script author sees where the throw happened.
                 std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Event '{}' handler error: {}", logContext, eventName, errorStr);
-                emission->failures.emplace_back(i, v8::Global<v8::Value>(isolate, tryCatch.Exception()));
+                pending()->failures.emplace_back(i, v8::Global<v8::Value>(isolate, tryCatch.Exception()));
                 tryCatch.Reset();
                 continue;
             }
 
             v8::Local<v8::Value> result;
             if (maybeResult.ToLocal(&result) && result->IsPromise()) {
-                WatchHandler(isolate, context, emission, key, i, logContext, eventName, result.As<v8::Promise>());
+                WatchHandler(isolate, context, pending(), key, i, logContext, eventName, result.As<v8::Promise>());
             }
         }
 
+        if (!emission) {
+            resolver->Resolve(context, v8::Undefined(isolate)).Check();
+            return;
+        }
         ReleaseEmission(isolate, context, emission, key);
     }
 
@@ -882,10 +905,9 @@ namespace Framework::Scripting::Builtins {
         std::optional<std::vector<TransferredValue>> copied;
 
         // Nothing waits on an async handler here, so the emission has no resolver: it only logs their failures.
-        auto emission     = std::make_shared<PendingEmission>();
-        emission->isolate = isolate;
-        emission->owner   = this;
-        uint64_t key      = 0;
+        // Made for the first handler that returns a promise.
+        std::shared_ptr<PendingEmission> emission;
+        uint64_t key = 0;
 
         for (size_t i = 0; i < handlersToCall.size(); ++i) {
             auto &handler                 = handlersToCall[i];
@@ -910,11 +932,18 @@ namespace Framework::Scripting::Builtins {
                 proceed = false;
             }
             else if (!result.IsEmpty() && result->IsPromise()) {
+                if (!emission) {
+                    emission          = std::make_shared<PendingEmission>();
+                    emission->isolate = isolate;
+                    emission->owner   = this;
+                }
                 WatchHandler(isolate, context, emission, key, i, logContext, eventName, result.As<v8::Promise>());
             }
         }
 
-        ReleaseEmission(isolate, context, emission, key);
+        if (emission) {
+            ReleaseEmission(isolate, context, emission, key);
+        }
         return proceed;
     }
 

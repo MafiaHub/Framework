@@ -16,20 +16,11 @@
 #include <array>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <string_view>
 
 namespace Framework::Scripting {
     namespace {
-        // A string's UTF-8 straight into `out`: no intermediate buffer, and none at all for a short one, which fits
-        // std::string's own storage. Lone surrogates are replaced, as String::Utf8Value does.
-        void WriteUtf8(v8::Isolate *isolate, v8::Local<v8::String> string, std::string &out) {
-            const size_t length = string->Utf8LengthV2(isolate);
-            out.resize(length);
-            if (length != 0) {
-                string->WriteUtf8V2(isolate, out.data(), length, v8::String::WriteFlags::kReplaceInvalidUtf8);
-            }
-        }
-
         // Deep enough for any real payload, shallow enough that the copy cannot exhaust the native stack.
         constexpr size_t kMaxDepth = 128;
 
@@ -468,9 +459,13 @@ namespace Framework::Scripting {
             // repeats the same few names for every record, and making each again means decoding it and looking it up
             // in the string table every time.
             v8::Local<v8::String> Key(const std::string &name) {
+                // Made for the first name: a value without properties, as most arguments are, never clears it.
+                if (!_keys) {
+                    _keys.emplace();
+                }
                 const size_t hash = std::hash<std::string_view> {}(name);
                 for (size_t probe = 0; probe < kKeyCacheSize; ++probe) {
-                    KeyEntry &entry = _keys[(hash + probe) % kKeyCacheSize];
+                    KeyEntry &entry = (*_keys)[(hash + probe) % kKeyCacheSize];
                     if (entry.name == nullptr) {
                         entry.name = &name;
                         entry.hash = hash;
@@ -600,7 +595,7 @@ namespace Framework::Scripting {
             v8::Isolate *_isolate;
             v8::Local<v8::Context> _context;
             const TransferFunctions &_functions;
-            std::array<KeyEntry, kKeyCacheSize> _keys {};
+            std::optional<std::array<KeyEntry, kKeyCacheSize>> _keys;
             std::vector<v8::Local<v8::Value>> _elements;
         };
     } // namespace
