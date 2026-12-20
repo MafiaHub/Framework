@@ -87,6 +87,14 @@ namespace Framework::Voice {
         void Stop();
         void Start();
 
+        // Drops, from each speaker, the audio waiting beyond `keepFrames`: the oldest first, so
+        // what is left is the newest. For a player that stopped for a while and must not play
+        // what came due meanwhile late. A speaker with less than that waiting loses nothing.
+        void DropBacklog(uint32_t keepFrames, int64_t nowMs);
+
+        // Whether `speaker` has a stream.
+        bool Has(uint64_t speaker) const;
+
         // Drops what is left of the frame each speaker was part-way through, so that the next
         // Render of kFrameSamples hands out whole frames. For when the player changes from a
         // device, which takes blocks of its own size, to one that takes frames.

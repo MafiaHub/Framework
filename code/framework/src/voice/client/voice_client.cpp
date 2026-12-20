@@ -28,13 +28,10 @@ namespace Framework::Voice {
         // A hitch must not slam every mouth shut.
         constexpr float kMaxEnvelopeStep = 0.25f;
 
-        // The most Update hands an engine sink at once after a long frame. What came due before
-        // that is played out to nobody, as a sound card would have played it during the hitch:
-        // audio that late is better dropped than played behind.
+        // The most Update hands an engine sink at once after a long frame, and the most audio a
+        // speaker is left with waiting when one ends. What they had beyond it came due during the
+        // hitch and is dropped: audio that late is better lost than played behind.
         constexpr int64_t kMaxCatchUpFrames = 10;
-
-        // The most Update plays out to nobody: past two seconds every stream has gone idle.
-        constexpr int64_t kMaxSkippedFrames = 100;
 
         constexpr int64_t kFrameMs = (kFrameSamples * 1000) / kSampleRate;
 
@@ -549,15 +546,20 @@ namespace Framework::Voice {
                 _pulledAtMs = nowMs;
             }
 
-            const int64_t due     = (nowMs - _pulledAtMs) / kFrameMs;
-            const int64_t skipped = std::min(std::max<int64_t>(due - kMaxCatchUpFrames, 0), kMaxSkippedFrames);
+            const int64_t due = (nowMs - _pulledAtMs) / kFrameMs;
             _pulledAtMs += due * kFrameMs;
 
-            for (int64_t i = 0; i < skipped; i++) {
-                _streams.Render(kFrameSamples, nowMs, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+            // A long frame: each speaker keeps their newest audio and loses the rest, however
+            // long it lasted. Someone who only began to speak during it has less than that
+            // waiting, and loses nothing.
+            if (due > kMaxCatchUpFrames) {
+                _streams.DropBacklog(static_cast<uint32_t>(kMaxCatchUpFrames), nowMs);
             }
 
-            for (int64_t i = 0; i < std::min(due, kMaxCatchUpFrames); i++) {
+            // A sink may do anything from Submit: remove a speaker, change the sink, turn voice
+            // off. What was taken for a speaker or a sink that has gone since is not handed over.
+            IVoiceSink *const sink = _sink;
+            for (int64_t i = 0; i < std::min(due, kMaxCatchUpFrames) && _sessionOpen && _sink == sink; i++) {
                 _pulled.clear();
                 _streams.Render(kFrameSamples, nowMs, [this](uint64_t speaker, const int16_t *pcm, uint32_t count, uint32_t offset) {
                     // Whole frames only: Realign keeps the streams on frame boundaries here.
@@ -569,9 +571,17 @@ namespace Framework::Voice {
                 });
 
                 for (const PulledFrame &frame : _pulled) {
-                    _sink->Submit(frame.speaker, frame.pcm.data(), kFrameSamples);
+                    if (!_sessionOpen || _sink != sink || !_streams.Has(frame.speaker)) {
+                        continue;
+                    }
+                    sink->Submit(frame.speaker, frame.pcm.data(), kFrameSamples);
                 }
             }
+        }
+
+        // Voice was turned off from inside a Submit: there is nobody left to look after.
+        if (!_sessionOpen) {
+            return;
         }
 
         _released.clear();

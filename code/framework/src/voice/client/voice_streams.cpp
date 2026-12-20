@@ -8,6 +8,7 @@
 
 #include "voice_streams.h"
 
+#include <array>
 #include <cmath>
 
 namespace Framework::Voice {
@@ -137,6 +138,24 @@ namespace Framework::Voice {
     void VoiceStreams::Start() {
         const std::lock_guard lock(_mutex);
         _stopped = false;
+    }
+
+    void VoiceStreams::DropBacklog(uint32_t keepFrames, int64_t nowMs) {
+        std::array<int16_t, kFrameSamples> dropped {};
+        const std::lock_guard lock(_mutex);
+        for (auto &[speaker, entry] : _speakers) {
+            const uint32_t waiting = entry->stream.BufferedFrames();
+            // Played out to nobody rather than cut out, so the decoder hears every frame and
+            // the next one played follows from the last.
+            for (uint32_t i = keepFrames; i < waiting; i++) {
+                entry->stream.Pull(dropped.data(), nowMs);
+            }
+        }
+    }
+
+    bool VoiceStreams::Has(uint64_t speaker) const {
+        const std::lock_guard lock(_mutex);
+        return _speakers.find(speaker) != _speakers.end();
     }
 
     void VoiceStreams::Realign() {

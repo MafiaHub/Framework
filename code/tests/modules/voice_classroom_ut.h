@@ -521,6 +521,37 @@ MODULE(voice_classroom, {
         EQUALS(pieces, 10);
     });
 
+    IT("drops a speaker's backlog down to their newest audio, and nothing of a speaker with less", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink stalled, newcomer;
+        // Sixty frames came for one speaker while nothing played; five for one who just began.
+        for (int frame = 0; frame < 60; frame++) {
+            const auto packet = encode(stalled, frame);
+            streams.Push(7, static_cast<uint16_t>(frame), packet.data(), static_cast<uint32_t>(packet.size()), 1000);
+        }
+        for (int frame = 0; frame < 5; frame++) {
+            const auto packet = encode(newcomer, frame);
+            streams.Push(8, static_cast<uint16_t>(frame), packet.data(), static_cast<uint32_t>(packet.size()), 1000);
+        }
+
+        streams.DropBacklog(10, 1100);
+
+        std::unordered_map<uint64_t, int> heard;
+        for (int frame = 0; frame < 40; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 1100 + frame * 20, [&](uint64_t speaker, const int16_t *, uint32_t, uint32_t) {
+                heard[speaker]++;
+            });
+        }
+        // About the ten kept and a short concealed tail, not the sixty.
+        GREATEREQ(heard[7], 8);
+        LESSEREQ(heard[7], 18);
+        // All five, and the same tail.
+        GREATEREQ(heard[8], 5);
+        LESSEREQ(heard[8], 12);
+        EQUALS(streams.Has(7), true);
+        EQUALS(streams.Has(99), false);
+    });
+
     IT("reports a speaker as talking for as long as their audio is still waiting to be played", {
         // A relay burst hands over more audio than the hold covers, all at one moment.
         Framework::Voice::VoiceStreams streams;

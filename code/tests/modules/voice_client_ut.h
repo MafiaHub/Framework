@@ -71,16 +71,35 @@ namespace VoiceClientTest {
         // engine that drives a mouth from the same callback would.
         Framework::Voice::VoiceClient *owner = nullptr;
         int talkingWhenSubmitted            = 0;
+        // A speaker this engine removes from its client the first time it is handed anyone, and
+        // what it was handed of them after that.
+        uint64_t removeOnSubmit     = 0;
+        bool removed                = false;
+        int64_t samplesAfterRemoval = 0;
 
         void Submit(uint64_t speaker, const int16_t *, uint32_t count) override {
             samples[speaker] += count;
             wholeFrames = wholeFrames && count == Framework::Voice::kFrameSamples;
+            if (removed && speaker == removeOnSubmit && releasedSinceRemoval) {
+                samplesAfterRemoval += count;
+            }
+            if (owner != nullptr && removeOnSubmit != 0 && !removed && speaker != removeOnSubmit) {
+                removed = true;
+                owner->RemoveSpeaker(removeOnSubmit);
+            }
             if (owner != nullptr) {
                 talkingWhenSubmitted += owner->IsSpeakerTalking(speaker) ? 1 : 0;
             }
         }
+        // Whether the removed speaker has been released and not submitted since within the same
+        // tick: a frame handed over between the two is one the removal should have stopped.
+        bool releasedSinceRemoval = false;
+
         void ReleaseSpeaker(uint64_t speaker) override {
             released[speaker]++;
+            if (removed && speaker == removeOnSubmit) {
+                releasedSinceRemoval = true;
+            }
         }
         void PublishWorld(const Framework::Voice::ListenerTransform &, const Framework::Voice::SpeakerPlacement *speakers, size_t count) override {
             placed.clear();
@@ -516,6 +535,41 @@ MODULE(voice_client, {
         const int64_t after = engine.HeardMs(speaker) - resumed;
         GREATEREQ(after, static_cast<int64_t>(900));
         LESSEREQ(after, static_cast<int64_t>(1060));
+
+        // What is being played is what is being said: when the talker stops, so does the audio,
+        // within the release delay and the jitter buffer. Had the 400ms the hitch left been kept
+        // waiting, it would still be coming out now.
+        world.Talk(1, false);
+        world.PumpFor(Framework::Voice::kDefaultPushToTalkReleaseMs + 300);
+        const int64_t stopped = engine.HeardMs(speaker);
+        world.PumpFor(500);
+        EQUALS(engine.HeardMs(speaker) - stopped, static_cast<int64_t>(0));
+    });
+
+    IT("hands a sink nothing more of a speaker it removed from inside Submit", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(2, true), true);
+        VoiceClientTest::Engine &engine = world.Listener().engine;
+
+        world.EveryoneTalks(true);
+        world.PumpFor(600);
+        // Stopped for 150ms, so the next tick takes several frames of both speakers at once and
+        // the removal lands between them.
+        const auto hitch = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        while (std::chrono::steady_clock::now() < hitch) {
+            world.server->Update();
+            world.server->DrainPackets();
+            world.voice.Update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        engine.owner          = &world.Listener().voice;
+        engine.removeOnSubmit = world.players[2]->Guid();
+        world.Pump();
+        engine.owner = nullptr;
+
+        EQUALS(engine.removed, true);
+        EQUALS(engine.releasedSinceRemoval, true);
+        EQUALS(engine.samplesAfterRemoval, static_cast<int64_t>(0));
     });
 
     IT("keeps the talkers' pace on a machine with no sound card", {
