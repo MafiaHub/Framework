@@ -1082,13 +1082,17 @@ namespace Framework::Scripting {
     }
 
     std::optional<std::vector<TransferredValue>> FunctionReferences::CopyArguments(v8::Isolate *caller, const std::vector<v8::Local<v8::Value>> &arguments) {
+        return CopyArguments(caller, arguments.data(), arguments.size());
+    }
+
+    std::optional<std::vector<TransferredValue>> FunctionReferences::CopyArguments(v8::Isolate *caller, const v8::Local<v8::Value> *arguments, size_t count) {
         const uint32_t callerId = _state->EnteredRuntime(caller);
         if (callerId == 0) {
             State::Throw(caller, "The resource is not reachable from here");
             return std::nullopt;
         }
         std::vector<TransferredValue> copied;
-        if (!_state->CopyArguments(*_state->Hooks(callerId), caller, caller->GetCurrentContext(), arguments, copied)) {
+        if (!_state->CopyArguments(*_state->Hooks(callerId), caller, caller->GetCurrentContext(), {arguments, count}, copied)) {
             return std::nullopt;
         }
         return copied;
