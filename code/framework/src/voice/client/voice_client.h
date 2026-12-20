@@ -26,8 +26,10 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -179,6 +181,7 @@ namespace Framework::Voice {
         // Voice activation's trigger level, as full-scale RMS in [0, 1] -- the scale
         // GetInputLevel reports, so a settings UI can draw one against the other.
         void SetVoiceActivationThreshold(float threshold) {
+            const std::lock_guard capture(_captureMutex);
             _vad.SetThreshold(threshold);
         }
 
@@ -188,6 +191,7 @@ namespace Framework::Voice {
 
         // How long voice activation stays open after the level drops, in milliseconds.
         void SetVoiceActivationHold(uint32_t ms) {
+            const std::lock_guard capture(_captureMutex);
             _vad.SetHold(ms);
         }
 
@@ -221,6 +225,7 @@ namespace Framework::Voice {
 
         // Milliseconds, clamped to kMaxPushToTalkReleaseMs. 0 stops on release.
         void SetPushToTalkReleaseDelay(uint32_t ms) {
+            const std::lock_guard capture(_captureMutex);
             _ptt.SetReleaseDelay(ms);
         }
 
@@ -400,6 +405,9 @@ namespace Framework::Voice {
         void StopDevices();
 
         void PumpCapture();
+        // The capture thread's loop and its drain of the microphone: gate, denoise, encode, send.
+        void RunCapture();
+        void DrainCapture(int64_t nowMs);
         // Whichever gate the mode uses, closed at once.
         void CutGates();
         void CutPushToTalk();
@@ -455,6 +463,20 @@ namespace Framework::Voice {
         // The number of the next captured frame: one per frame the microphone produced, sent or
         // not, for as long as this client lives.
         uint16_t _sequence = 0;
+
+        // The microphone is drained, encoded and sent on a thread of its own, as a sound card delivers
+        // it, so a long game frame neither bunches the player's voice nor overflows the capture ring.
+        // _captureMutex covers what that thread shares with the main one: the source, the gates, the
+        // denoiser, the encoder and the session; the main thread holds it only for a setter or the
+        // short session and envelope step of Update. Recursive: a setter that holds it cuts the gates.
+        std::recursive_mutex _captureMutex;
+        std::thread _captureThread;
+        std::atomic<bool> _captureRun {false};
+        // What the capture thread drained since the main thread last looked (PumpCapture).
+        uint32_t _pendingFrames  = 0;
+        float _pendingLoudest    = 0.0f;
+        float _pendingHeard      = 0.0f;
+        bool _pendingSent        = false;
         // Up to when the streams have been played from Update, when no device thread plays them.
         int64_t _pulledAtMs = 0;
 

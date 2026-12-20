@@ -19,8 +19,9 @@ namespace Framework::Voice {
     // microphone from a game audio engine instead of the built-in miniaudio path, so a host
     // that already owns an audio device does not open a second one.
     //
-    // Start/Stop are called with the relay session rather than at init, and every method runs
-    // on the main thread, from VoiceClient::Update().
+    // Start/Stop are called with the relay session rather than at init. ReadFrame runs on
+    // VoiceClient's capture thread, every other method on the main thread; VoiceClient never
+    // calls two of them at once.
     class IVoiceSource {
       public:
         virtual ~IVoiceSource() = default;

@@ -14,6 +14,8 @@
 #include <utils/time.h>
 
 #include <algorithm>
+#include <chrono>
+#include <utility>
 #include <cmath>
 
 namespace Framework::Voice {
@@ -117,11 +119,23 @@ namespace Framework::Voice {
         // OleInitializes one for drag-and-drop -- gets RPC_E_CHANGED_MODE and never finishes
         // booting. Waiting for the session means the host has established its own apartment first
         // and miniaudio inherits it.
+        _captureRun.store(true);
+        _captureThread = std::thread([this] {
+            RunCapture();
+        });
+
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Voice client attached; devices open with the session");
         return true;
     }
 
     void VoiceClient::Shutdown() {
+        // The capture thread goes first: what follows takes its source and encoder away.
+        _captureRun.store(false);
+        if (_captureThread.joinable()) {
+            _captureThread.join();
+        }
+
+        const std::lock_guard capture(_captureMutex);
         CutGates();
         CloseSession();
 
@@ -282,6 +296,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetEnabled(bool enabled) {
+        const std::lock_guard capture(_captureMutex);
         if (_enabled == enabled) {
             return;
         }
@@ -300,6 +315,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetTransmitMode(TransmitMode mode) {
+        const std::lock_guard capture(_captureMutex);
         if (mode == _transmitMode) {
             return;
         }
@@ -309,6 +325,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetNoiseSuppression(bool enabled) {
+        const std::lock_guard capture(_captureMutex);
         _noiseSuppression = enabled;
         if (!enabled) {
             _denoiser.Reset();
@@ -324,6 +341,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetCaptureDevice(const std::string &name) {
+        const std::lock_guard capture(_captureMutex);
         if (_source == nullptr || _source->GetSelectedDevice() == name) {
             return;
         }
@@ -343,6 +361,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::CutGates() {
+        const std::lock_guard capture(_captureMutex);
         _denoiserFed = false;
         _ptt.Cut();
         _vad.Cut();
@@ -352,6 +371,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::CutPushToTalk() {
+        const std::lock_guard capture(_captureMutex);
         _ptt.Cut();
         if (_transmitMode == TransmitMode::PushToTalk) {
             _gateWasOpen = false;
@@ -359,10 +379,12 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetPushToTalk(bool held) {
+        const std::lock_guard capture(_captureMutex);
         _ptt.SetHeld(held, Utils::Time::GetTime());
     }
 
     void VoiceClient::SetInputSuppressed(bool suppressed) {
+        const std::lock_guard capture(_captureMutex);
         _inputSuppressed = suppressed;
         if (suppressed) {
             CutPushToTalk();
@@ -370,6 +392,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetPushToTalkBlocked(bool blocked) {
+        const std::lock_guard capture(_captureMutex);
         _pttBlocked = blocked;
         if (blocked) {
             CutPushToTalk();
@@ -377,6 +400,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetTransmitBlocked(bool blocked) {
+        const std::lock_guard capture(_captureMutex);
         _transmitBlocked = blocked;
         if (blocked) {
             CutGates();
@@ -409,37 +433,43 @@ namespace Framework::Voice {
         _envelopeStep       = _envelopeMs != 0 ? std::min(static_cast<float>(nowMs - _envelopeMs) * 0.001f, kMaxEnvelopeStep) : 0.0f;
         _envelopeMs         = nowMs;
 
-        UpdateSession();
-        PumpCapture();
+        {
+            const std::lock_guard capture(_captureMutex);
+            UpdateSession();
+            PumpCapture();
+        }
         PumpSpeakers();
         PublishWorld();
     }
 
-    void VoiceClient::PumpCapture() {
-        if (!_source->IsRunning()) {
-            _localLevel   = 0.0f;
-            _inputLevel   = 0.0f;
-            _localTalking = false;
-            return;
+    void VoiceClient::RunCapture() {
+        // A 20 ms frame is due every 20 ms; polling at a quarter of that keeps a frame's wait in the
+        // ring under 5 ms without spinning.
+        while (_captureRun.load()) {
+            {
+                const std::lock_guard capture(_captureMutex);
+                if (_source != nullptr && _source->IsRunning()) {
+                    DrainCapture(Utils::Time::GetTime());
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
+    }
 
-        const int64_t nowMs = Utils::Time::GetTime();
+    // The capture thread, with _captureMutex held.
+    void VoiceClient::DrainCapture(int64_t nowMs) {
         const bool activity = _transmitMode == TransmitMode::VoiceActivity;
         const bool allowed  = _sessionOpen && !_transmitBlocked && (activity || (!_inputSuppressed && !_pttBlocked));
 
         // Drained whether or not we transmit: left alone the ring fills, and the next
         // push-to-talk press would send all of it before anything the player just said.
-        uint32_t frames = 0;
-        float loudest   = 0.0f;
-        float heard     = 0.0f;
-        bool sent       = false;
         // Push-to-talk's gate does not depend on the level, so with the key up there is nothing
         // to denoise for: the frame is thrown away. Voice activation gates on the denoised
         // level, so it has to process every frame.
         const bool denoise = _noiseSuppression && (activity || (allowed && _ptt.IsOpen(nowMs)));
 
         while (_source->ReadFrame(_frame.data())) {
-            frames++;
+            _pendingFrames++;
             // Its place in time, whether or not it is sent: a listener plays a pause as long as
             // the frames that were not.
             const uint16_t sequence = _sequence++;
@@ -453,7 +483,7 @@ namespace Framework::Voice {
             _denoiserFed = denoise;
 
             const float level = FrameLevel(_frame.data(), static_cast<uint32_t>(_frame.size()));
-            heard             = std::max(heard, level);
+            _pendingHeard     = std::max(_pendingHeard, level);
 
             // The level gate is fed while blocked too, so it does not reopen on a stale hold the
             // moment the block lifts.
@@ -480,9 +510,31 @@ namespace Framework::Voice {
 
             // Empty in a silence Opus recognised (DTX): the gate is open, and nothing needs saying.
             SendPacket(sequence, _uplink.Encode(_frame.data()));
-            loudest = std::max(loudest, level);
-            sent    = true;
+            _pendingLoudest = std::max(_pendingLoudest, level);
+            _pendingSent    = true;
         }
+    }
+
+    // The main thread's half: what the capture thread drained since the last tick becomes the
+    // talking state and the meters. With _captureMutex held.
+    void VoiceClient::PumpCapture() {
+        if (!_source->IsRunning()) {
+            _localLevel    = 0.0f;
+            _inputLevel    = 0.0f;
+            _localTalking  = false;
+            _pendingFrames = 0;
+            _pendingSent   = false;
+            return;
+        }
+
+        const int64_t nowMs = Utils::Time::GetTime();
+        const bool activity = _transmitMode == TransmitMode::VoiceActivity;
+        const bool allowed  = _sessionOpen && !_transmitBlocked && (activity || (!_inputSuppressed && !_pttBlocked));
+
+        const uint32_t frames = std::exchange(_pendingFrames, 0u);
+        const float loudest   = std::exchange(_pendingLoudest, 0.0f);
+        const float heard     = std::exchange(_pendingHeard, 0.0f);
+        const bool sent       = std::exchange(_pendingSent, false);
 
         _transmitting = sent;
 
@@ -812,6 +864,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetSource(IVoiceSource *source) {
+        const std::lock_guard capture(_captureMutex);
         IVoiceSource *next = source != nullptr ? source : static_cast<IVoiceSource *>(&_capture);
         if (next == _source) {
             return;
