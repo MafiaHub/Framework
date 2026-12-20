@@ -644,6 +644,14 @@ const byte = (value) => {
 };
 const pair = (value) => (value < 16 ? '0' : '') + value.toString(16);
 
+// A hex colour was read as UTF-8 when fromHex was native, and its length and pairs counted in bytes: a character
+// outside ASCII stands here for as many characters as it had bytes, none of them a digit.
+const outsideAscii = /[^\x00-\x7f]/gu;
+const asItsBytes = (character) => {
+    const point = character.codePointAt(0);
+    return '\x80'.repeat(point < 0x800 ? 2 : point < 0x10000 ? 3 : 4);
+};
+
 // Two characters of a hex colour as C's strtol reads them: blanks, a sign, then digits up to the first that is
 // not one. No digit at all is a failure (NaN).
 const parsePair = (hex, at) => {
@@ -711,7 +719,7 @@ define(Color, {
     fromHex(hex) {
         if (arguments.length !== 1) throw count(1, arguments.length);
         if (typeof hex !== 'string' && typeof hex !== 'number') throw new Error('expected String, typeof=' + typeof hex);
-        hex = String(hex);
+        hex = String(hex).replace(outsideAscii, asItsBytes);
         if (hex[0] === '#') hex = hex.slice(1);
         const color = new Color(1, 1, 1, 1);
         if (hex.length !== 6 && hex.length !== 8) return color;
