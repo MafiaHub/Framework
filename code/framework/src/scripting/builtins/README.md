@@ -92,7 +92,11 @@ The objects live in `WrapperCache` (`wrapper_cache.h`), which holds them
 strongly.
 Do not destroy the handle behind such an object yourself
 (`v8pp::class_<T>::destroy_object`): the cache gives the same object again
-until the entity is gone, and every use of it then throws.
+until the entity is gone, and every use of it then throws. Destroying a whole
+handle class while its isolate lives (`v8pp::class_<T>::destroy`, then
+`T::UnregisterIsolate`) is the exception: dropping the class from its
+`ClassCache` drops every object the isolate has cached, so the next request is
+given a new one.
 
 - **What goes through it**: `EntityCollection`, the `entity.state` bag (a family
   of its own, one bag object per entity), `TextLabel`, the entity of
@@ -110,6 +114,12 @@ until the entity is gone, and every use of it then throws.
   wrapped as the base class gives way to the derived class asked for later),
   or, on a server, when it names an earlier entity of the same id. A script
   that kept the replaced object keeps a working handle.
+- **One script class per player**: an entity has one cached object, so a game
+  that hands scripts the same player as two classes (a `WrapScriptPlayer`
+  that makes one class, a collection or `Entity::Wrap<T>` that makes another)
+  has each request replace the other's object: every working, none `===` the
+  last, and a property a script set on one is not on the next. Register one
+  player class and wrap the player as it everywhere.
 - **What is not cached**: a wrapper of an id that names no entity, which is a
   new object each time, since nothing would ever forget it; what
   `new Entity(id)` makes in a script; a handle rebuilt from another resource

@@ -79,7 +79,9 @@ namespace Framework::Scripting::Builtins {
         // The player's one object in the isolate, for a player object something else makes (a game's
         // WrapScriptPlayer): the cached one when `make` made it, or would make one of its class (asked once,
         // for an object another wrap cached, such as a collection's); what `make` returns otherwise, in its
-        // place.
+        // place. A game with two script classes for one player (what `make` makes, and what a collection or
+        // Entity::Wrap<T> makes) has the two replace each other's object each time one follows the other, so a
+        // script sees a new object and loses what it set on the last: wrap a player as one class everywhere.
         static v8::Local<v8::Value> WrapPlayer(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make);
 
         // Publish the Player constructor on a target object, like Entity::Register /

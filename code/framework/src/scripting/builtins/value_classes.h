@@ -76,7 +76,9 @@ namespace Framework::Scripting::Builtins::ValueClasses {
     // the TypeError itself, last: as it is destroyed, once v8pp's handler is done with it and has thrown its own.
     // Whoever else catches one and carries on leaves that TypeError to the script: use Read to ask without it.
     // One made with `terminating` throws nothing: the isolate was being stopped while the value was read, v8pp's
-    // throw takes that back, and this asks for it again instead. Moved, not copied, so that one object throws.
+    // throw takes that back, and this asks for it again instead. Moved, not copied, so that one object throws:
+    // nothing may keep one with std::current_exception or std::exception_ptr, which MSVC copies the object for
+    // even though the copy constructor is deleted, and each copy would throw as it is destroyed.
     class Refused final: public std::invalid_argument {
       public:
         Refused(v8::Isolate *isolate, const std::string &message, bool terminating = false);

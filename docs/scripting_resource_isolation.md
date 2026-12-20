@@ -350,13 +350,22 @@ And for a project's C++:
   whichever isolate the thread asked about last. `Find` reads the isolate,
   so the caller is inside it; `Erase` may be given an isolate that is
   already gone. An isolate the Framework did not create gets its block the
-  first time a Framework handle class is used in it, and
-  `Builtins::UnregisterAll` frees it.
+  first time a Framework handle class is used in it. `Builtins::UnregisterAll`
+  lets that block go: it is freed there, or, while something is still kept
+  in it (a runtime of `FunctionReferences`, a callback scope host), when the
+  last of those is taken back. A process may make 256 `IsolateLocal`
+  (`IsolateData::kKeys`), handle classes included, and aborts at start past
+  that.
 - **Open a Node callback scope with `Scripting::CallbackScopeGuard`**
   (`scripting/callback_scope.h`), an object on the stack, where `EngineScope`
   is not used. `OpenCallbackScope(isolate)` still compiles and does the same
   through an allocation of the guard; it now returns a
   `std::unique_ptr<CallbackScopeGuard>`, under the old name `CallbackScope`.
+  What an engine of your own used to say how its scope opens no longer
+  compiles: `CallbackScopeOpener` is gone, `CallbackScope` is a final class
+  nothing derives from, and `RegisterCallbackScope` takes a
+  `CallbackScopeHost *` (implement `OpenScope` and `CloseScope`) in place of
+  the opener function.
 
 ### Monitoring resources
 
