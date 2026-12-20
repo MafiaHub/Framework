@@ -216,7 +216,7 @@ Other agents do not run these hooks; the rules still apply to them as written.
 5. **GUI Manager** (`gui/manager.h`) - UI using CEF and Dear ImGui
 6. **Job System** (`jobs/job_system.h`) - Opt-in fiber-based task scheduling using FTL
    - **Server threading** (`docs/server_threading.md`) is separate: `Utils::TaskScheduler` (Asio) takes blocking work off the tick thread and brings results back to it, `Utils::ForkJoinPool` spreads per-tick loops over the replication workers, and `Utils::ThreadBudget` sizes both to the host. Scripts run on their own thread (`ScriptThread`); it and the tick thread hand the world to each other (`Utils::WorldLock`), and this is not optional. Packets are handled on a third thread (`Networking::PacketThread`): RPC handlers, inbound entity state, connect and disconnect, and the `Instance` overrides `OnPlayerConnect`, `OnPlayerReady`, `OnPlayerDisconnect`, `OnChatMessage` and `OnChatCommand` run there, never in the tick. It takes no part in `WorldLock`: on a server every thread reaches entities, and mod state registered with `World::RegisterState`, through handles from `Replication::World` (`world.h`; `Read`/`Write`, several at once in one call, `ForEach`, `Create`, `Destroy`, `WithFlecs`) that hold the one lock over the flecs world. Handles nest, but asking to write while holding only a read aborts, as do `EmitReservedSync` and `RunOnScriptThread` with a handle held (wrapping an entity for script and an asynchronous emit are fine); flecs systems and observers run with the world held and use `World::WhenNoneHeld` for what must wait. Off the script thread `engine->GetIsolate()` is the calling thread's own runtime (`"tick"` or `"packet"`), and an event emitted there is copied to the script thread; anything else that ends in script goes through `Instance::PostToScripts`. Porting a mod: `docs/migrating_to_the_packet_thread.md`. Porting a project to MafiaNet 1.0: `docs/migrating_to_mafianet_1.md`.
-7. **Voice** (`voice/`) - Proximity voice chat; the server relays opaque Opus frames (RakVoice) without decoding, routed by `VoiceRouter`
+7. **Voice** (`voice/`) - Proximity voice chat; the server relays opaque Opus frames (RakVoice) without decoding, routed by `VoiceRouter`. A client encodes with Opus (`VoiceUplink`) and plays each speaker through a speexdsp jitter buffer (`SpeakerStream`). See **Voice** below before changing any of it
 
 ### Integration Layer
 
@@ -234,6 +234,46 @@ Both expose virtual methods (`PostInit`, `PostUpdate`, `PreShutdown`, `ModuleReg
 - **ECS first**: a replicated entity is a flecs entity, and its replicated state is its components. Every entity has the Framework's components (`EntityType`, `Transform`, `Ownership`, `Streaming`, `StateBag`; `replication/components.h`). An entity type is a struct with a `kTypeName` and optional `static void RegisterComponents(flecs::world &)` (both peers: its components with MafiaNet traits, `ecs::Replicate`, `ecs::Codec`, `ecs::Interpolate`) and `static void Init(flecs::entity)` (server: what a new entity starts with), registered with `EntityRegistry::Get().Register<T>()` before the replication manager starts. The server `Instance` sets `ServerConfig::requireAdmission`: a connection is sent nothing until its player joins (`ClientJoin` adds `ecs::Admitted`). Type ids are a CRC32 of the name, so registration order is irrelevant — but client and server MUST register the same set, so keep the list in shared code. Components no type owns go through `ReplicationManager::RegisterProtocol`.
 - **Entity access**: on the server through `ReplicationManager::GetWorld()` (`world.Create<T>()`, `world.Read<T>(id)` / `world.Write<T>(id)`, `world.Destroy(id)`); a handle's `Get<C>()`, `Set`, `Modify<C>(fn)`. Only writes flecs sees (`set`, or `ensure` + `modified`) replicate. What is kept across calls is the id (`EntityId`: MafiaNet's network id, `IdOf(entity)`, known on the server while replication runs; an index and a generation, so never given twice: an id kept past its entity names nothing). The client reads its world directly through `Replication::ClientEntities` (`client_entities.h`), drawing `Interpolated<Transform>` for remote entities. Ownership, avatars, visibility and delegation are `ReplicationManager` calls (`SetOwner`, `ForceState`, `SetViewer`, `SetDelegation`); callbacks and `StateChange` name entities by id.
 - **Components**: group data that changes together; the pose is `Transform` (owner-written, interpolated). Pick each component's writer on purpose: `ecs::Writer::Server` for what the server decides, `ecs::Writer::Owner` for what the owning client measures.
+
+## Voice
+
+Every rule here is a bug that shipped or was caught in review. Each has a test in
+`code/tests/modules/voice_*_ut.h`; a change that needs one of those tests loosened is breaking the rule.
+
+- **No cap on speakers, on either side.** A client holds one stream per speaker it is sent
+  (`VoiceStreams`), and the router relays everyone in range unless a project sets
+  `SetMaxTalkersPerListener`. Do not add slots, pools or a "nearest N": a cap makes what one player
+  hears depend on who else stands near, and each listener loses somebody different.
+- **Do not write a jitter buffer, a playout buffer or loss concealment.** speexdsp and Opus do it.
+  `SpeakerStream` only adds what they leave to the caller (pauses, restart depth).
+- **A frame's number is when it was captured, not how many were sent.** It advances for every
+  microphone frame, sent or not, and a pause is one marker packet (`kPauseMarkerBytes` or less).
+  Changing either is a wire change: MAJOR version, server and clients together.
+- **The client reads every relay format the pinned or next MafiaNet can send**, batches
+  (version 2) included. A format a server can turn on before clients read it makes them deaf.
+- **Threads.** Relayed frames arrive on RakPeer's network thread, audio is played on the device
+  thread, and the game thread asks who is talking. Under `VoiceStreams`' lock: no allocation, no
+  creating or destroying a decoder, and no call into code the Framework does not own. An
+  `IVoiceSink` is called with nothing locked, and may call back into `VoiceClient`.
+- **State shared with the device thread is swapped or copied under a short lock**, never handed
+  over by index or pointer: a render can outlive any number of game ticks.
+- **An engine sink gets whole 20ms frames, at the talkers' pace.** Time that came due during a
+  long game frame is played out to nobody, not played late.
+- **Defaults are every project's.** A value tuned for one project's ranges (the full-volume
+  fraction, a range, a cap) is set by that project, not changed here.
+- **MafiaNet's unreliable queue is not bounded by a frame's lifetime** until its purge is fixed:
+  measure before raising what the relay sends per listener.
+
+Testing voice:
+
+- `VoiceClient` runs in `FrameworkTests` on `code/tests/voice_test_devices.cpp` (no microphone, a
+  sound card that is a thread). Test the client whole, against the real relay over loopback
+  (`voice_client_ut.h`), not a copy of its logic.
+- A test that proves "everyone is heard" uses more speakers than any limit there ever was (40),
+  and fails when a cap of 30 is put back. Check that it does.
+- A room of clients in one process is not a room of machines: keep the talkers deaf
+  (`SetPlayerDeaf`) and their encoders off the listener's thread, or the test measures the runner.
+- `near` and `far` are macros once `<windows.h>` is in: not variable names.
 
 ## Code Style
 
