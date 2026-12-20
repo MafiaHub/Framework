@@ -184,6 +184,65 @@ function call; the script keeps its place and carries on afterwards). So:
   (`fs.readFileSync` of a large file, `execSync`) cannot be interrupted
   either. Use the asynchronous forms.
 
+### When ticks leave no time between them
+
+The tick goes first, but not twice in a row past scripts that waited. A
+tick-side thread that lets the world go while the script thread is blocked
+waiting for it owes the scripts a **turn**: no tick-side thread takes the
+world again before the script thread has had it, however soon it asks. A
+tick that overran its interval asks at once.
+
+The turn lasts up to an eighth of the tick interval (2.08 ms at 60 Hz;
+never less than 2 ms or more than 8 ms). Until it is over, the script thread
+is not asked for a safe point and does not leave the world at the points
+where it otherwise would. It starts with the tasks that queued up during the
+tick, then the round, then the runtimes that have work. It ends sooner when
+the scripts have nothing left to run. A script that took the world with no
+tick around was owed nothing, and still leaves at its first safe point.
+
+What scripts are guaranteed, then, when every tick overruns: one turn of
+that length per tick. Timers fire once a tick, an event the tick raised
+reaches its handlers after that tick, and `EmitReservedSync` from a packet
+handler is answered a tick later. Script time is about turn / (tick + turn)
+of the server's: 9% with ticks of 20 ms, 3% with ticks of 60 ms. It never
+goes to zero, which it did before on Linux.
+
+What it costs the tick:
+
+- Nothing while ticks keep their interval and come for the world later than
+  a turn after they let it go, or while no script is waiting.
+- Otherwise the tick waits for what the scripts use of one turn, on top of
+  the distance to their next safe point that it always waited: 0.6 to 1.6 ms
+  per tick measured with 200 events a second, 2.4 to 2.7 ms with a script
+  that never stops computing. One turn at most per time the world is let go:
+  only letting it go creates the debt, and the turn pays it. A script inside
+  native code that cannot stop holds the tick up exactly as before.
+- With scripts that always have work and tick work just under the interval
+  (from about 14.6 ms at 60 Hz), the turn pushes the tick past its interval
+  and the next one starts at once. The server then settles a little under
+  its rate: 57.6 Hz measured with 15 ms of tick work, 54.6 Hz with 16 ms.
+  The overrun warning below fires in that state although the tick's own work
+  is within budget; `scripts` in its breakdown is the turn.
+
+Every thread on the tick side owes the turn when it lets the world go, a
+packet handler entering a resource's runtime included, so two such threads
+cannot pass the world between them over the scripts' head. The exception is
+`RunOnScriptThread` and `EmitReservedSync` from the tick thread: the world
+is let go for that one task in the middle of a tick, and the scripts leave
+at their first checkpoint once the tick is back.
+
+The server says when it is in that state. Ticks that each overran their
+interval for a second in a row log, at most every ten seconds:
+
+```
+Server ticks have overrun their 16.7 ms budget for 1.0 s (50 in a row), so the server ticks slower than it is set to. The last took 20.1 ms: game 20 ms. Scripts waited up to 20 ms for the world
+```
+
+`TickBreakdown::scriptsWaitedMs` (from `GetLastTickBreakdown()`, and the
+Tracy plot `server.scriptsWaitedMs`) is the longest the script thread waited
+for the world since the tick before, a wait still going on included. About
+one tick is normal. Many ticks means the scripts are not getting the world.
+
 ### Raising events off the script thread
 
 Code off the script thread is `PostUpdate` on the tick thread, and RPC
@@ -281,7 +340,7 @@ Two things are not supported:
 - The resource monitor charges a script for the time it stood at a safe
   point, so a script that was interrupted reads slower than it ran.
 - `tick.scriptsMs` in the slow-tick warning is now the time the tick waited
-  for scripts to reach a safe point.
+  for scripts to reach a safe point, or to use the turn they were owed.
 
 ## Packets on their own thread
 
