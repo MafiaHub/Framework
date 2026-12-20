@@ -91,6 +91,12 @@ namespace Framework::Integrations::Server {
         constexpr const char *kUnidentifiedReason = "Your client could not be identified. Update it and try again.";
         constexpr double kTickHitchWarnIntervalMs = 1000.0;
 
+        // Ticks that each took longer than their interval, one after the other for this long, are said: no single
+        // one is a hitch, but a server in that state ticks slower than it is set to and leaves its scripts only
+        // the turn they are owed between two ticks (Utils::WorldLock).
+        constexpr double kTickOverrunWarnAfterMs    = 1000.0;
+        constexpr double kTickOverrunWarnIntervalMs = 10000.0;
+
         // The default 15.6 ms Windows sleep quantum would hold the tick to ~32 Hz. Restored on every
         // exit from Run(), unwinding included.
         struct TimerResolutionScope {
@@ -2058,7 +2064,10 @@ namespace Framework::Integrations::Server {
             const auto end      = std::chrono::steady_clock::now();
             const double tickMs = std::chrono::duration<double, std::milli>(end - start).count();
             tick.totalMs        = tickMs;
-            _lastTick           = tick;
+            // A wait still going on is in it: scripts that never get the world cannot say so themselves.
+            tick.scriptsWaitedMs = std::chrono::duration<double, std::milli>(_scriptThread->TakeLongestWaitForWorld()).count();
+            FW_PROFILE_PLOT("server.scriptsWaitedMs", tick.scriptsWaitedMs);
+            _lastTick = tick;
             if (tickMs >= kTickHitchWarnMs) {
                 ++_suppressedHitches;
                 if (std::chrono::duration<double, std::milli>(end - _lastHitchWarnAt).count() >= kTickHitchWarnIntervalMs) {
@@ -2066,6 +2075,26 @@ namespace Framework::Integrations::Server {
                     _lastHitchWarnAt   = end;
                     _suppressedHitches = 0;
                 }
+            }
+
+            const double budgetMs = Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval);
+            if (tickMs > budgetMs) {
+                if (_overrunTicks++ == 0) {
+                    _overrunSince = start;
+                }
+                _overrunScriptsWaitedMs = std::max(_overrunScriptsWaitedMs, tick.scriptsWaitedMs);
+                const double overrunMs  = std::chrono::duration<double, std::milli>(end - _overrunSince).count();
+                if (overrunMs >= kTickOverrunWarnAfterMs && std::chrono::duration<double, std::milli>(end - _lastOverrunWarnAt).count() >= kTickOverrunWarnIntervalMs) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)
+                        ->warn("Server ticks have overrun their {:.1f} ms budget for {:.1f} s ({} in a row), so the server ticks slower than it is set to. The last took {:.1f} ms: {}. Scripts waited up to {:.0f} ms for the world", budgetMs, overrunMs / 1000.0, _overrunTicks,
+                            tickMs, tick.Describe(), _overrunScriptsWaitedMs);
+                    _lastOverrunWarnAt      = end;
+                    _overrunScriptsWaitedMs = 0.0;
+                }
+            }
+            else {
+                _overrunTicks           = 0;
+                _overrunScriptsWaitedMs = 0.0;
             }
 
             // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
