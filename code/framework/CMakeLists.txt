@@ -14,6 +14,7 @@ set(FRAMEWORK_SRC
     src/utils/task_scheduler.cpp
     src/utils/thread_budget.cpp
     src/utils/world_lock.cpp
+    src/utils/stack_thread.cpp
     src/utils/command_listener.cpp
     src/utils/command_processor.cpp
     src/utils/crypto.cpp

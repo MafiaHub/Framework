@@ -9,6 +9,7 @@
 #pragma once
 
 #include <scripting/script_gate.h>
+#include <utils/stack_thread.h>
 #include <utils/task_scheduler.h>
 #include <utils/world_lock.h>
 
@@ -84,7 +85,7 @@ namespace Framework::Integrations::Server {
         Utils::TaskScheduler _tasks {0};
         Hooks _hooks;
         std::chrono::steady_clock::duration _tickInterval;
-        std::thread _thread;
+        Utils::StackThread _thread;
         std::atomic<std::thread::id> _threadId {};
         std::atomic<bool> _running {false};
         std::atomic<bool> _stop {false};

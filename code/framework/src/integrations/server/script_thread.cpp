@@ -39,7 +39,7 @@ namespace Framework::Integrations::Server {
     void ScriptThread::Start(Hooks hooks) {
         _hooks   = std::move(hooks);
         _running = true;
-        _thread  = std::thread([this] {
+        _thread  = Utils::StackThread(Utils::StackThread::kScriptStackBytes, [this] {
             _threadId = std::this_thread::get_id();
             Loop();
         });
@@ -61,8 +61,8 @@ namespace Framework::Integrations::Server {
         }
         _stop = true;
         _world.Close();
-        if (_thread.joinable()) {
-            _thread.join();
+        if (_thread.Joinable()) {
+            _thread.Join();
         }
         Framework::Scripting::ScriptGate::Install(nullptr);
         if (had) {
