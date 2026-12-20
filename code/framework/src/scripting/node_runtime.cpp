@@ -11,11 +11,13 @@
 #include "isolate_table.h"
 #include "script_gate.h"
 
+#include <logging/logger.h>
 #include <utils/profiler.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <new>
 
@@ -29,9 +31,13 @@ namespace Framework::Scripting {
         // lib/internal/bootstrap/switches/does_not_own_process_state.js, with unavailable() of
         // lib/internal/process/worker_thread_only.js and the error class of lib/internal/errors.js: to be checked
         // against them whenever libnode is repinned. kIsNodeError is taken from an error of Node's own, and is what
-        // makes Node head the stack with the code. process.cwd is replaced from C++ (ProcessCwd).
+        // makes Node head the stack with the code; a Node that no longer has it under that name is reported through
+        // the function Create() leaves on process for the script to take. process.cwd is replaced from C++
+        // (ProcessCwd).
         constexpr std::string_view kNoProcessStateSwitch = R"JS((() => {
   const key = 'ERR_WORKER_UNSUPPORTED_OPERATION';
+  const symbolMissing = process._frameworkNodeErrorSymbolMissing;
+  delete process._frameworkNodeErrorSymbolMissing;
   let kIsNodeError;
   try {
     Buffer.alloc('');
@@ -49,12 +55,14 @@ namespace Framework::Scripting {
     get ['constructor']() {
       return TypeError;
     }
-    get [kIsNodeError]() {
-      return true;
-    }
     toString() {
       return `${this.name} [${key}]: ${this.message}`;
     }
+  }
+  if (kIsNodeError !== undefined) {
+    Object.defineProperty(NodeError.prototype, kIsNodeError, { get() { return true; }, configurable: true });
+  } else if (typeof symbolMissing === 'function') {
+    symbolMissing();
   }
   function unavailable(name) {
     function unavailableInWorker() {
@@ -78,6 +86,14 @@ namespace Framework::Scripting {
     }
   }
 })();)JS";
+
+        // Once per process: every environment of it comes from the same libnode.
+        void NodeErrorSymbolMissing(const v8::FunctionCallbackInfo<v8::Value> &) {
+            static std::atomic_flag warned;
+            if (!warned.test_and_set()) {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Node's errors no longer carry kIsNodeError: what process.chdir() and its like throw in a resource has its code, but no code in its stack. Check the process-state switch against this libnode");
+            }
+        }
 
         // The working directory as the process has it now, as Node's own process.cwd is where the environment does
         // not own the process state. The owner's, which the snapshot holds, remembers its first answer.
@@ -107,6 +123,10 @@ namespace Framework::Scripting {
 
         static_assert(sizeof(node::CallbackScope) <= kCallbackScopeStorage && alignof(node::CallbackScope) <= alignof(std::max_align_t));
     } // namespace
+
+    std::string_view NoProcessStateSwitch() {
+        return kNoProcessStateSwitch;
+    }
 
     std::unique_ptr<NodeRuntime> NodeRuntime::Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
         // CommonEnvironmentSetup gives every runtime a fresh isolate and its own uv loop. One made ahead was made on
@@ -161,6 +181,10 @@ namespace Framework::Scripting {
                 }
                 cwd->SetName(v8::String::NewFromUtf8Literal(isolate, "cwd"));
                 if (info.process_object->Set(context, v8::String::NewFromUtf8Literal(isolate, "cwd"), cwd).IsNothing()) {
+                    return {};
+                }
+                v8::Local<v8::Function> symbolMissing;
+                if (!v8::Function::New(context, NodeErrorSymbolMissing).ToLocal(&symbolMissing) || info.process_object->Set(context, v8::String::NewFromUtf8Literal(isolate, "_frameworkNodeErrorSymbolMissing"), symbolMissing).IsNothing()) {
                     return {};
                 }
                 v8::Local<v8::Value> main;

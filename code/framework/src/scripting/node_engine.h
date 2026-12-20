@@ -118,6 +118,8 @@ namespace Framework::Scripting {
          * The threads libuv's pool gets (file system, DNS, crypto and zlib work of every runtime) on a machine with
          * `hardwareThreads` of them, 0 when that is unknown: twice as many, between 8 and 64. Init() sets
          * UV_THREADPOOL_SIZE to it unless the variable is already in the environment, whatever its value.
+         * The variable it sets is the process's: scripts see it as process.env.UV_THREADPOOL_SIZE and child processes
+         * inherit it.
          */
         static int IoThreadsFor(unsigned hardwareThreads) noexcept;
 
@@ -205,7 +207,7 @@ namespace Framework::Scripting {
          */
         std::unique_ptr<NodeRuntime> CreateRuntime(std::string &error) const;
 
-        // Where the process's environments come from. After the first Init() in the process.
+        // Where the process's environments come from, for tests. After the first Init() in the process.
         NodeSetupSource &GetSetupSource() const {
             return *_setupSource;
         }

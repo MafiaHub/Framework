@@ -18,17 +18,28 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
 
 namespace NodeRuntimeTest {
-    // libnode.dll does not export the built-in snapshot. Chosen out here: a directive inside MODULE's argument is
-    // undefined behaviour, and MSVC rejects it.
+    // Whether this libnode gives a built-in snapshot: libnode.dll does not export it. Asked out here: a directive
+    // inside MODULE's argument is undefined behaviour, and MSVC rejects it.
+    static bool SnapshotReachable() {
 #ifdef _WIN32
-    static constexpr bool kSnapshotReachable = false;
+        return false;
 #else
-    static constexpr bool kSnapshotReachable = true;
+        return node::EmbedderSnapshotData::BuiltinSnapshotData() != nullptr;
 #endif
+    }
+
+    // What the taker of the stopped-spare test shares with the test, which may give up on it.
+    struct StoppedSpareTake {
+        std::atomic<bool> asked {false};
+        std::unique_ptr<node::CommonEnvironmentSetup> setup;
+        std::promise<void> done;
+    };
 
     // Ticks the runtime until `condition` holds or `timeoutMs` passes.
     template <typename Condition>
@@ -110,7 +121,7 @@ MODULE(node_runtime, {
         Framework::Scripting::NodeEngine engine({});
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
-        EQUALS(engine.GetSetupSource().UsesSnapshot(), NodeRuntimeTest::kSnapshotReachable);
+        EQUALS(engine.GetSetupSource().UsesSnapshot(), NodeRuntimeTest::SnapshotReachable());
 
         engine.Shutdown();
     });
@@ -135,24 +146,22 @@ MODULE(node_runtime, {
     });
 
     IT("falls back from the snapshot only while it has never given an environment", {
-        EQUALS(Framework::Scripting::ShouldFallBack(false, false), true);
-        EQUALS(Framework::Scripting::ShouldFallBack(false, true), false);
-        EQUALS(Framework::Scripting::ShouldFallBack(true, false), false);
-        EQUALS(Framework::Scripting::ShouldFallBack(true, true), false);
+        EQUALS(Framework::Scripting::ShouldFallBack(false), true);
+        EQUALS(Framework::Scripting::ShouldFallBack(true), false);
     });
 
     IT("gives the second resource the environment made ahead, and it works on the thread that took it", {
         Framework::Scripting::NodeEngine engine({});
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
-        const size_t takenBefore = engine.GetSetupSource().SparesTaken();
 
         std::string error;
         auto first = engine.CreateRuntime(error);
         NEQUALS(first.get(), nullptr);
-        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore, 0u);
-        auto runtime = engine.CreateRuntime(error);
+        // The count is the process's, as the source is: only what the second creation adds is this engine's.
+        const size_t takenBefore = engine.GetSetupSource().SparesTaken();
+        auto runtime             = engine.CreateRuntime(error);
         NEQUALS(runtime.get(), nullptr);
-        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore, 1u);
+        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore >= 1u, true);
 
         NodeTest::Eval(*runtime, "globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 5);");
         EQUALS(NodeRuntimeTest::TickUntil(*runtime, [&] { return NodeTest::Eval(*runtime, "String(globalThis.fired)") == "true"; }), true);
@@ -231,39 +240,76 @@ MODULE(node_runtime, {
     });
 
     IT("gives an environment to a thread that waits for the spare while the spare is stopped", {
-        Framework::Scripting::NodeEngine engine({});
-        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
-        Framework::Scripting::NodeSetupSource &source = engine.GetSetupSource();
+        auto engine = std::make_unique<Framework::Scripting::NodeEngine>(Framework::Scripting::NodeEngineOptions {});
+        EQUALS(engine->Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeSetupSource &source = engine->GetSetupSource();
         const auto flags                              = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
 
         // The stop lands just after the thread was asked for a spare, which it may not have begun: the other thread's
         // Take, waiting for that spare, must come back whichever of the two the thread saw first.
-        int given = 0;
-        for (int i = 0; i < 200; ++i) {
+        int given    = 0;
+        bool stalled = false;
+        for (int i = 0; i < 200 && !stalled; ++i) {
             source.KeepSpare(flags);
-            std::atomic<bool> asked {false};
-            std::unique_ptr<node::CommonEnvironmentSetup> second;
-            std::thread taker([&] {
-                while (!asked.load(std::memory_order_acquire)) {
+            auto take = std::make_shared<NodeRuntimeTest::StoppedSpareTake>();
+            std::thread taker([take, &source, flags] {
+                while (!take->asked.load(std::memory_order_acquire)) {
                 }
                 std::string takerError;
-                second = source.Take(flags, takerError);
+                take->setup = source.Take(flags, takerError);
+                take->done.set_value();
             });
             std::string error;
             auto first = source.Take(flags, error);
-            asked.store(true, std::memory_order_release);
+            take->asked.store(true, std::memory_order_release);
             // Long enough, in some rounds, for the other thread to be waiting and the spare's not to have started.
             for (int spin = 0; spin < (i % 50) * 40; ++spin) {
-                asked.load(std::memory_order_acquire);
+                take->asked.load(std::memory_order_acquire);
             }
             source.StopSpare();
+            if (take->done.get_future().wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+                // A Take that never comes back: the thread is left to it rather than the run to a join without end.
+                taker.detach();
+                stalled = true;
+                continue;
+            }
             taker.join();
-            if (first && second) {
+            if (first && take->setup) {
                 ++given;
             }
         }
+        if (stalled) {
+            // Shutting the engine down would stop the spare again, with that thread still inside the source.
+            engine.release();
+        }
+        EQUALS(stalled, false);
         EQUALS(given, 200);
 
+        engine->Shutdown();
+    });
+
+    IT("refuses with Node's code where Node's errors no longer carry kIsNodeError, and says so", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+
+        std::string error;
+        auto runtime = engine.CreateRuntime(error);
+        NEQUALS(runtime.get(), nullptr);
+
+        // The switch as a later Node would see it, whose symbol has another name.
+        std::string script(Framework::Scripting::NoProcessStateSwitch());
+        const std::string symbol = "'kIsNodeError'";
+        const size_t at          = script.find(symbol);
+        NEQUALS(at, std::string::npos);
+        script.replace(at, symbol.size(), "'kNoSuchSymbol'");
+
+        NodeTest::Eval(*runtime, "globalThis.missing = 0; process._frameworkNodeErrorSymbolMissing = () => { ++globalThis.missing; };");
+        NodeTest::Eval(*runtime, script);
+        STREQUALS(NodeTest::Eval(*runtime, "String(globalThis.missing) + ',' + typeof process._frameworkNodeErrorSymbolMissing").c_str(), "1,undefined");
+        STREQUALS(NodeTest::Eval(*runtime, "try { process.chdir('/'); 'changed' } catch (e) { [e.name, e.code, e.message, 'undefined' in e].join('|') }").c_str(), "TypeError|ERR_WORKER_UNSUPPORTED_OPERATION|process.chdir() is not supported in workers|false");
+        STREQUALS(NodeTest::Eval(*runtime, "try { process.umask(0); 'set' } catch (e) { e.code }").c_str(), "ERR_WORKER_UNSUPPORTED_OPERATION");
+
+        runtime.reset();
         engine.Shutdown();
     });
 

@@ -253,4 +253,7 @@ namespace Framework::Scripting {
 #endif
     };
 
+    // The script a runtime that does not own the process state starts with when it comes from the snapshot, for tests.
+    std::string_view NoProcessStateSwitch();
+
 } // namespace Framework::Scripting

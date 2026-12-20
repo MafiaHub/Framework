@@ -57,7 +57,7 @@ namespace Framework::Scripting {
                 }
                 return setup;
             }
-            if (!ShouldFallBack(proven, false)) {
+            if (!ShouldFallBack(proven)) {
                 error = "Failed to create Node.js environment setup from the built-in snapshot: " + Join(errors);
                 return nullptr;
             }
@@ -195,11 +195,6 @@ namespace Framework::Scripting {
     bool NodeSetupSource::UsesSnapshot() const {
         const std::lock_guard lock(_mutex);
         return _fromSnapshot;
-    }
-
-    void NodeSetupSource::DisableSnapshotForTesting() {
-        const std::lock_guard lock(_mutex);
-        _fromSnapshot = false;
     }
 
 } // namespace Framework::Scripting

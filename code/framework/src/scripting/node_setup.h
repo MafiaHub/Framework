@@ -30,8 +30,8 @@ namespace Framework::Scripting {
      * one: every environment of a process starts the same way, so once one came from the snapshot the others cannot
      * start another way.
      */
-    constexpr bool ShouldFallBack(bool snapshotProven, bool made) {
-        return !snapshotProven && !made;
+    constexpr bool ShouldFallBack(bool snapshotProven) {
+        return !snapshotProven;
     }
 
     /**
@@ -82,9 +82,6 @@ namespace Framework::Scripting {
 
         // Whether the next Make() starts from the snapshot.
         bool UsesSnapshot() const;
-
-        // Before the first Make(): environments made both ways cannot share a process.
-        void DisableSnapshotForTesting();
 
       private:
         // The thread's stack, as Node gives its Workers: V8 expects about 1 MiB under the point where it starts, and a

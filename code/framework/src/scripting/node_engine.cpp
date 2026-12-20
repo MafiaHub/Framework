@@ -45,6 +45,7 @@ namespace {
     constexpr auto kRuntimeFlags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
 
     // Engines that are initialised: the setup source they share keeps its spare environment while there is one.
+    // Engines are initialised and shut down on one thread, so neither this nor StopSpare() is reached by two at once.
     size_t gInitializedEngines = 0;
 
     // Which off-thread runtime this thread bound, and in which engine's set: an engine that went away, or shut down,
