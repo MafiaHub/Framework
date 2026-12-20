@@ -71,6 +71,15 @@ set(FRAMEWORK_SRC
 
     src/jobs/job_system.cpp
     src/jobs/io_tasks.cpp
+
+    # Mumble voice backend (voice/voice_backend.h): the protocol both ends speak, and the client
+    # connection. Here rather than in FrameworkClient, which only Windows builds, so every platform
+    # compiles and tests it.
+    src/voice/mumble/protocol.cpp
+    src/voice/mumble/crypt_state.cpp
+    src/voice/mumble/client_connection.cpp
+    src/voice/mumble/voice_session.cpp
+    src/voice/mumble/voice_link.cpp
 )
 
 set(FRAMEWORK_SERVER_SRC
@@ -95,6 +104,8 @@ set(FRAMEWORK_SERVER_SRC
 
     src/voice/server/voice_router.cpp
     src/voice/server/voice_server.cpp
+    src/voice/server/mumble_server.cpp
+    src/voice/server/mumble_voice_host.cpp
 )
 
 set(FRAMEWORK_CLIENT_SRC
