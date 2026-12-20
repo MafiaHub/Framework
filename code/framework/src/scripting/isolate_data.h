@@ -57,7 +57,7 @@ namespace Framework::Scripting {
 
         void *Get(size_t key) const {
             if (key < kInlineKeys) {
-                return _inline[key];
+                return _fixed[key];
             }
             const auto it = _more.find(key);
             return it != _more.end() ? it->second : nullptr;
@@ -65,7 +65,7 @@ namespace Framework::Scripting {
 
         void Set(size_t key, void *value) {
             if (key < kInlineKeys) {
-                _inline[key] = value;
+                _fixed[key] = value;
             }
             else if (value != nullptr) {
                 _more[key] = value;
@@ -76,7 +76,7 @@ namespace Framework::Scripting {
         }
 
       private:
-        std::array<void *, kInlineKeys> _inline {};
+        std::array<void *, kInlineKeys> _fixed {};
         std::unordered_map<size_t, void *> _more;
         bool _attached = false;
     };

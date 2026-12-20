@@ -63,7 +63,7 @@ namespace Framework::Scripting::Builtins {
 
         void Add(const EventHandler &handler) {
             if (_count < kInline) {
-                _inline[_count].emplace(handler);
+                _fixed[_count].emplace(handler);
             }
             else {
                 _more.emplace_back(handler);
@@ -80,12 +80,12 @@ namespace Framework::Scripting::Builtins {
         }
 
         CollectedHandler &operator[](size_t index) {
-            return index < kInline ? *_inline[index] : _more[index - kInline];
+            return index < kInline ? *_fixed[index] : _more[index - kInline];
         }
 
       private:
         static constexpr size_t kInline = 4;
-        std::array<std::optional<CollectedHandler>, kInline> _inline;
+        std::array<std::optional<CollectedHandler>, kInline> _fixed;
         std::vector<CollectedHandler> _more;
         size_t _count = 0;
     };

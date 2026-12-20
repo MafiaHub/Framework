@@ -789,7 +789,7 @@ namespace Framework::Scripting::Builtins {
         class CallArguments final {
           public:
             CallArguments(const v8::FunctionCallbackInfo<v8::Value> &info, int skip): _count(static_cast<size_t>(std::max(info.Length() - skip, 0))) {
-                v8::Local<v8::Value> *arguments = _inline.data();
+                v8::Local<v8::Value> *arguments = _fixed.data();
                 if (_count > kInline) {
                     _more.resize(_count);
                     arguments = _more.data();
@@ -800,13 +800,13 @@ namespace Framework::Scripting::Builtins {
             }
 
             std::span<const v8::Local<v8::Value>> Get() const {
-                return {_count > kInline ? _more.data() : _inline.data(), _count};
+                return {_count > kInline ? _more.data() : _fixed.data(), _count};
             }
 
           private:
             static constexpr size_t kInline = 8;
             size_t _count;
-            std::array<v8::Local<v8::Value>, kInline> _inline;
+            std::array<v8::Local<v8::Value>, kInline> _fixed;
             std::vector<v8::Local<v8::Value>> _more;
         };
     } // namespace
