@@ -231,9 +231,13 @@ namespace Framework::Scripting::Builtins {
     }
 
     bool Entity::IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId) {
+        return IsWrapperOf(isolate, object, networkId, IncarnationOf(networkId));
+    }
+
+    bool Entity::IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId, std::optional<uint64_t> incarnation) {
         GetClass(isolate);
         const Entity *handle = v8pp::class_<Entity>::unwrap_object(isolate, object);
-        return handle != nullptr && handle->GetId() == networkId && handle->GetIncarnation() == IncarnationOf(networkId);
+        return handle != nullptr && handle->GetId() == networkId && handle->GetIncarnation() == incarnation;
     }
 
     v8::Local<v8::Value> Entity::WrapWith(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make) {
@@ -241,10 +245,12 @@ namespace Framework::Scripting::Builtins {
         if (!NamesEntity(networkId, incarnation)) {
             return make();
         }
+        // Any Entity handle will do, which is a request of its own.
+        static const char anyEntity = 0;
         return GetCached(
-            isolate, WrapperCache::Family::Entity, networkId,
+            isolate, WrapperCache::Family::Entity, networkId, {&anyEntity, incarnation},
             [&](v8::Local<v8::Object> cached) {
-                return IsWrapperOf(isolate, cached, networkId);
+                return IsWrapperOf(isolate, cached, networkId, incarnation);
             },
             make);
     }
@@ -263,8 +269,12 @@ namespace Framework::Scripting::Builtins {
     }
 
     v8::Local<v8::Value> Entity::GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
+        return GetCached(isolate, family, networkId, WrapperCache::Request {}, fits, make);
+    }
+
+    v8::Local<v8::Value> Entity::GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, const WrapperCache::Request &request, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
         bool made                        = false;
-        const v8::Local<v8::Value> given = WrapperCache::Get(isolate, family, networkId, fits, [&]() {
+        const v8::Local<v8::Value> given = WrapperCache::Get(isolate, family, networkId, request, fits, [&]() {
             made = true;
             return make();
         });

@@ -200,18 +200,21 @@ namespace Framework::Scripting::Builtins {
         // of another class (the plain Entity an entityStateChange was given).
         const v8::Local<v8::Private> madeAsPlayer = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "fw::ScriptPlayer"));
         const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
-        const auto mark                           = [&](v8::Local<v8::Value> player) {
-            if (!player.IsEmpty() && player->IsObject()) {
-                // Unmarked, it is only asked about again.
-                static_cast<void>(player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)));
+        // The player of this id as it is now, which the cache gives again without asking while that is what it
+        // last gave. An object that could not be marked is asked about again, so it is not remembered as one.
+        static const char asPlayer = 0;
+        WrapperCache::Request request {&asPlayer, incarnation};
+        const auto mark = [&](v8::Local<v8::Value> player) {
+            if (!player.IsEmpty() && player->IsObject() && !player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)).FromMaybe(false)) {
+                request.as = nullptr;
             }
         };
         bool asked = false;
         v8::Local<v8::Value> answer;
         return GetCached(
-            isolate, WrapperCache::Family::Entity, networkId,
+            isolate, WrapperCache::Family::Entity, networkId, request,
             [&](v8::Local<v8::Object> cached) {
-                if (!IsWrapperOf(isolate, cached, networkId)) {
+                if (!IsWrapperOf(isolate, cached, networkId, incarnation)) {
                     return false;
                 }
                 if (cached->HasPrivate(context, madeAsPlayer).FromMaybe(false)) {

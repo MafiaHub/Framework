@@ -22,9 +22,16 @@ namespace Framework::Scripting::Builtins {
     namespace {
         constexpr size_t kFamilies = 2;
 
+        struct Wrapper {
+            v8::Global<v8::Object> object;
+            // The request it last served (WrapperCache::Request).
+            const void *as = nullptr;
+            std::optional<uint64_t> incarnation;
+        };
+
         struct IsolateWrappers {
             // The isolate's thread only: read and written with the isolate held.
-            std::unordered_map<uint64_t, v8::Global<v8::Object>> objects[kFamilies];
+            std::unordered_map<uint64_t, Wrapper> objects[kFamilies];
 
             // What Forget shares with that thread. `cached` is the ids `objects` has, so an entity nobody wrapped
             // here leaves nothing behind when it dies; `forgotten` is what the isolate drops when next asked.
@@ -77,6 +84,10 @@ namespace Framework::Scripting::Builtins {
     } // namespace
 
     v8::Local<v8::Value> WrapperCache::Get(v8::Isolate *isolate, Family family, uint64_t id, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
+        return Get(isolate, family, id, Request {}, fits, make);
+    }
+
+    v8::Local<v8::Value> WrapperCache::Get(v8::Isolate *isolate, Family family, uint64_t id, const Request &request, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
         IsolateWrappers &wrappers = WrappersOf(isolate);
         if (wrappers.hasForgotten.load(std::memory_order_acquire)) {
             DropForgotten(wrappers);
@@ -84,8 +95,16 @@ namespace Framework::Scripting::Builtins {
 
         auto &objects = wrappers.objects[static_cast<size_t>(family)];
         if (const auto it = objects.find(id); it != objects.end()) {
-            const v8::Local<v8::Object> cached = it->second.Get(isolate);
+            const v8::Local<v8::Object> cached = it->second.object.Get(isolate);
+            if (request.as != nullptr && it->second.as == request.as && it->second.incarnation == request.incarnation) {
+                return cached;
+            }
             if (fits(cached)) {
+                // `fits` may have come back here for another entity, and for this one.
+                if (const auto found = objects.find(id); found != objects.end() && found->second.object == cached) {
+                    found->second.as          = request.as;
+                    found->second.incarnation = request.incarnation;
+                }
                 return cached;
             }
         }
@@ -119,7 +138,10 @@ namespace Framework::Scripting::Builtins {
             nothingMade();
             return made;
         }
-        objects[id].Reset(isolate, made.As<v8::Object>());
+        // What `make` made has not been found fit for anything yet: the next request asks.
+        Wrapper &wrapper = objects[id];
+        wrapper.object.Reset(isolate, made.As<v8::Object>());
+        wrapper.as = nullptr;
         return made;
     }
 

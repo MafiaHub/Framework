@@ -121,12 +121,19 @@ namespace Framework::Scripting::Builtins {
                 return make();
             }
             return GetCached(
-                isolate, WrapperCache::Family::Entity, networkId,
+                isolate, WrapperCache::Family::Entity, networkId, {WrappedAs<T>(), incarnation},
                 [&](v8::Local<v8::Object> cached) {
                     const T *handle = v8pp::class_<T>::unwrap_object(isolate, cached);
                     return handle != nullptr && handle->GetIncarnation() == incarnation;
                 },
                 make);
+        }
+
+        // What stands for T in a WrapperCache::Request.
+        template <typename T>
+        static const void *WrappedAs() {
+            static const char as = 0;
+            return &as;
         }
 
         // Whether the id names an entity on this peer now, and which (IncarnationOf).
@@ -135,6 +142,8 @@ namespace Framework::Scripting::Builtins {
         // WrapperCache::Get for an id that names an entity (NamesEntity): what it makes is forgotten again if the
         // entity went while it was made, which the entity's own forgetting may have come too early for.
         static v8::Local<v8::Value> GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make);
+        // With what is asked for named, so the same asked again is not unwrapped to find out (WrapperCache::Request).
+        static v8::Local<v8::Value> GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, const WrapperCache::Request &request, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make);
 
         // The same for an object something else makes (a game's WrapScriptEntity): the cached one when it is
         // any Entity handle naming the entity the id names now, what `make` returns otherwise.
@@ -142,6 +151,8 @@ namespace Framework::Scripting::Builtins {
 
         // Whether the object is an Entity handle (of any derived class) naming the entity the id names now.
         static bool IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId);
+        // The same for a caller that has just read which entity the id names (NamesEntity).
+        static bool IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId, std::optional<uint64_t> incarnation);
 
         // Has the world forget an entity's cached objects (WrapperCache::Forget): a server's when the entity is
         // destroyed, a client's when it streams out. Once per world, asking again changes nothing; with the

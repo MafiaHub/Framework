@@ -610,6 +610,85 @@ MODULE(entity_handle, {
         EQUALS(leavingKept, false);
         EQUALS(stayingKept, true);
     });
+    IT("asks whether a cached object fits only when the request is not the one it last served", {
+        Framework::Scripting::NodeEngine engine;
+        engine.Init();
+        std::string error;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> runtime = engine.CreateRuntime(error);
+        const uint64_t id                                          = 0x100000009ull;
+        const char one = 0, other = 0;
+        int asked = 0, made = 0;
+        bool same = true;
+        int afterMade = -1, afterSame = -1, afterOther = -1, afterIncarnation = -1, afterUnnamed = -1, afterCleared = -1, afterRefused = -1;
+        {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Context::Scope contextScope(runtime->GetContext());
+            using Request = Framework::Scripting::Builtins::WrapperCache::Request;
+            bool fit      = true;
+            bool clear    = false;
+            Request given;
+            const auto wrap = [&](const Request &request) {
+                given = request;
+                return Framework::Scripting::Builtins::WrapperCache::Get(
+                    isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, id, given,
+                    [&](v8::Local<v8::Object>) {
+                        ++asked;
+                        if (clear) {
+                            given.as = nullptr;
+                        }
+                        return fit;
+                    },
+                    [&]() -> v8::Local<v8::Value> {
+                        ++made;
+                        return v8::Object::New(isolate);
+                    });
+            };
+            // What is made is not taken to fit: the next request asks, once.
+            const v8::Local<v8::Value> first = wrap({&one, 1});
+            afterMade                        = asked;
+            same                             = same && first->StrictEquals(wrap({&one, 1}));
+            same                             = same && first->StrictEquals(wrap({&one, 1}));
+            same                             = same && first->StrictEquals(wrap({&one, 1}));
+            afterSame                        = asked;
+            // Another class, another incarnation, and a request that names nothing, each ask.
+            same             = same && first->StrictEquals(wrap({&other, 1}));
+            same             = same && first->StrictEquals(wrap({&other, 1}));
+            afterOther       = asked;
+            same             = same && first->StrictEquals(wrap({&other, 2}));
+            same             = same && first->StrictEquals(wrap({&other, 2}));
+            afterIncarnation = asked;
+            same             = same && first->StrictEquals(wrap({}));
+            same             = same && first->StrictEquals(wrap({}));
+            afterUnnamed     = asked;
+            // A request cleared while it was asked about is not remembered.
+            clear        = true;
+            same         = same && first->StrictEquals(wrap({&one, 1}));
+            clear        = false;
+            same         = same && first->StrictEquals(wrap({&one, 1}));
+            same         = same && first->StrictEquals(wrap({&one, 1}));
+            afterCleared = asked;
+            // One that does not fit a new request is replaced, though it served another.
+            fit          = false;
+            same         = same && !first->StrictEquals(wrap({&other, 1}));
+            afterRefused = asked;
+        }
+        Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
+        runtime.reset();
+        engine.Shutdown();
+        EQUALS(same, true);
+        EQUALS(afterMade, 0);
+        EQUALS(afterSame, 1);
+        EQUALS(afterOther, 2);
+        EQUALS(afterIncarnation, 3);
+        EQUALS(afterUnnamed, 5);
+        EQUALS(afterCleared, 7);
+        EQUALS(afterRefused, 8);
+        EQUALS(made, 2);
+    });
+
     // Its old copy is still drawn, despawning, when the entity comes back into view as a new one with the same id.
     IT("keeps the object of an entity that streamed back in when its old copy is deleted", {
         flecs::world world;

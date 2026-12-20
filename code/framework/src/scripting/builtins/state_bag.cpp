@@ -555,7 +555,7 @@ namespace Framework::Scripting::Builtins {
             return make().As<v8::Object>();
         }
         return Entity::GetCached(
-            isolate, WrapperCache::Family::StateBag, networkId,
+            isolate, WrapperCache::Family::StateBag, networkId, {Entity::WrappedAs<StateBag>(), incarnation},
             [&](v8::Local<v8::Object> cached) {
                 const StateBag *bag = v8pp::class_<StateBag>::unwrap_object(isolate, cached);
                 return bag != nullptr && bag->GetIncarnation() == incarnation;

@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace Framework::Scripting::Builtins {
     // The script object the Framework hands out for an entity, one per isolate, so that a script meets the same
@@ -36,6 +37,20 @@ namespace Framework::Scripting::Builtins {
         // forgotten. Called with the isolate held and a handle
         // scope open.
         static v8::Local<v8::Value> Get(v8::Isolate *isolate, Family family, uint64_t id, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make);
+
+        // What a caller asks the object to be, so that asking for the same again needs no `fits`: `as` is any
+        // address that stands for the class asked for, `incarnation` the entity the id names now. Null `as` says
+        // nothing, and `fits` is asked each time.
+        struct Request {
+            const void *as = nullptr;
+            std::optional<uint64_t> incarnation;
+        };
+
+        // The same, remembering the request `fits` last accepted the object for: a cached object is given without
+        // asking `fits` when the request is that one again, and `fits` decides for any other (a derived class's
+        // object serving a request for its base, an object just made). `request` is read after `fits` returns, so
+        // it may still clear `as`.
+        static v8::Local<v8::Value> Get(v8::Isolate *isolate, Family family, uint64_t id, const Request &request, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make);
 
         // Drops both objects of `id` in every isolate. From any thread, with or without a world held: it enters
         // no isolate, each one lets go of its handles when it is next asked for an object.
