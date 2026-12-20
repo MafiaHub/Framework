@@ -314,4 +314,62 @@ MODULE(world_lock, {
         EQUALS(intrusions, 0);
         GREATER(rounds, 250);
     });
+
+    IT("lets a script in between back-to-back overrun ticks within a few ticks, not after the whole overload", {
+        // Instance::Update() after a tick over its budget: _nextTick is already due, so the tick thread takes the
+        // world again right after letting go of it (a yield, no sleep). Each tick here computes for 18 ms, over the
+        // 16.67 ms budget of a 60 Hz server, for about a second. The script side behaves as ScriptThread::Loop()
+        // with nothing to run: it gives the world up and comes back for it within a couple of milliseconds.
+        Framework::Utils::WorldLock lock;
+        constexpr int kTicks     = 60;
+        constexpr auto kTickWork = std::chrono::milliseconds(18);
+        std::atomic<bool> ticking {true}, scriptStarted {false};
+        std::atomic<long long> maxWaitUs {0};
+        std::atomic<int> turns {0};
+
+        std::thread script([&] {
+            scriptStarted = true;
+            while (true) {
+                const bool duringTicks = ticking.load();
+                const auto asked       = std::chrono::steady_clock::now();
+                const bool got         = lock.LockForScript();
+                const long long waited = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - asked).count();
+                if (duringTicks) {
+                    if (waited > maxWaitUs.load()) {
+                        maxWaitUs = waited;
+                    }
+                    if (got && ticking.load()) {
+                        ++turns;
+                    }
+                }
+                if (!got) {
+                    return;
+                }
+                lock.UnlockFromScript();
+                if (!duringTicks) {
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        EQUALS(waitFor(scriptStarted), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+        for (int tick = 0; tick < kTicks; ++tick) {
+            lock.LockForTick();
+            const auto until = std::chrono::steady_clock::now() + kTickWork;
+            while (std::chrono::steady_clock::now() < until) {
+                // The tick computes: it keeps its core.
+            }
+            lock.UnlockFromTick();
+            std::this_thread::yield();
+        }
+        ticking = false;
+        lock.Close();
+        script.join();
+
+        // Without a hand-off the script can wait out the whole overload (about a second here).
+        LESSER(maxWaitUs.load(), 4LL * 18 * 1000);
+        GREATER(turns.load(), kTicks / 2);
+    });
 });

@@ -75,6 +75,8 @@
 namespace Framework::Integrations::Server {
     namespace {
         constexpr double kTickHitchWarnMs = 100.0;
+        // Brief window left to scripts and packet handlers after a tick overran its interval.
+        constexpr auto kOverrunWindow = std::chrono::milliseconds(2);
 
         // How much longer MafiaNet keeps a waiting connection request than the gate takes to time it
         // out, so the player always gets the gate's reason rather than a silent drop.
@@ -2068,8 +2070,13 @@ namespace Framework::Integrations::Server {
                 }
             }
 
-            // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
-            _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_opts.worldConfig.tickInterval));
+            // Tick work consumes the interval; overruns leave no catch-up backlog, but keep a brief
+            // window so scripts run a slice and packet handlers can acquire the replication lock.
+            const auto tickDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_opts.worldConfig.tickInterval));
+            _nextTick               = start + tickDuration;
+            if (_nextTick <= end) {
+                _nextTick = end + std::min(std::chrono::duration_cast<std::chrono::steady_clock::duration>(kOverrunWindow), tickDuration / 8);
+            }
 
             // The world is the scripts' again until the next tick.
             _worldHeld = false;

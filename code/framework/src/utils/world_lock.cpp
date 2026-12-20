@@ -18,10 +18,15 @@ namespace Framework::Utils {
     }
 
     void WorldLock::LockForTick() {
-        const auto free = [this] {
-            return _owner == Owner::None && !_lent;
-        };
         std::unique_lock lock(_mutex);
+        if (_scriptTurn) {
+            _changed.wait(lock, [this] {
+                return !_scriptTurn || _closed;
+            });
+        }
+        const auto free = [this] {
+            return _owner == Owner::None && !_lent && !_scriptTurn;
+        };
         if (!free()) {
             ++_ticksWaiting;
             // Asked again for as long as this waits: a script that could not stop where the first request found it
@@ -46,6 +51,9 @@ namespace Framework::Utils {
         {
             std::lock_guard lock(_mutex);
             _owner = Owner::None;
+            if (_scriptsWaiting > 0 && _evictions == 0 && !_closed) {
+                _scriptTurn = true;
+            }
         }
         _changed.notify_all();
     }
@@ -79,14 +87,24 @@ namespace Framework::Utils {
 
     bool WorldLock::LockForScript() {
         std::unique_lock lock(_mutex);
+        ++_scriptsWaiting;
         _changed.wait(lock, [this] {
-            return _closed || (_owner == Owner::None && _ticksWaiting == 0 && _evictions == 0);
+            return _closed || (_owner == Owner::None && _evictions == 0 && (_ticksWaiting == 0 || _scriptTurn));
         });
+        --_scriptsWaiting;
         if (_closed) {
+            if (_scriptTurn) {
+                _scriptTurn = false;
+                _changed.notify_all();
+            }
             return false;
         }
         _owner        = Owner::Script;
         _scriptInTask = true;
+        if (_scriptTurn) {
+            _scriptTurn = false;
+            _changed.notify_all();
+        }
         return true;
     }
 
@@ -107,12 +125,18 @@ namespace Framework::Utils {
         }
         // Still in its task: only the world changes hands.
         _owner = Owner::None;
+        ++_scriptsWaiting;
         _changed.notify_all();
-        // Back when no tick is waiting, or when the tick that took it lends it back to finish this very task.
+        // Back when no tick is waiting, the previous tick granted a turn, or a tick lends it back for eviction.
         _changed.wait(lock, [this] {
-            return _owner == Owner::None && (_ticksWaiting == 0 || _lent);
+            return _owner == Owner::None && (_ticksWaiting == 0 || _lent || _scriptTurn);
         });
+        --_scriptsWaiting;
         _owner = Owner::Script;
+        if (_scriptTurn) {
+            _scriptTurn = false;
+            _changed.notify_all();
+        }
         return true;
     }
 
@@ -135,7 +159,8 @@ namespace Framework::Utils {
     void WorldLock::Close() {
         {
             std::lock_guard lock(_mutex);
-            _closed = true;
+            _closed     = true;
+            _scriptTurn = false;
         }
         _changed.notify_all();
     }

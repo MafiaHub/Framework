@@ -75,9 +75,14 @@ namespace Framework::Utils {
         mutable std::mutex _mutex;
         std::condition_variable _changed;
         Owner _owner = Owner::None;
-        // Ticks waiting for the world. The script side does not take it while there are any.
-        uint32_t _ticksWaiting = 0;
-        uint32_t _evictions    = 0;
+        // Ticks waiting for the world. The script side does not take it while there are any,
+        // unless the previous tick explicitly handed it a turn (_scriptTurn).
+        uint32_t _ticksWaiting   = 0;
+        uint32_t _scriptsWaiting = 0;
+        uint32_t _evictions      = 0;
+        // Set by UnlockFromTick when the script side is already waiting, so back-to-back overrun
+        // ticks cannot re-acquire the lock ahead of a waking script thread.
+        bool _scriptTurn = false;
         // The tick that holds the world has lent it to the script side to finish its task, and takes it back when
         // the task ends. Nobody else may take the world while it is.
         bool _lent = false;
