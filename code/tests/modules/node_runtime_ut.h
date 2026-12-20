@@ -21,7 +21,14 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
+
+namespace Framework::Scripting {
+    // The script a runtime that does not own the process state starts with when it comes from the snapshot
+    // (node_runtime.cpp). Declared here: no header offers it.
+    std::string_view NoProcessStateSwitch();
+} // namespace Framework::Scripting
 
 namespace NodeRuntimeTest {
     // Whether environments start from Node's built-in snapshot: everywhere but on Windows, where libnode.dll does
@@ -40,6 +47,7 @@ namespace NodeRuntimeTest {
         std::atomic<bool> asked {false};
         std::unique_ptr<node::CommonEnvironmentSetup> setup;
         std::promise<void> done;
+        std::promise<void> stopped;
     };
 
     // Ticks the runtime until `condition` holds or `timeoutMs` passes.
@@ -180,6 +188,16 @@ MODULE(node_runtime, {
         STREQUALS(NodeTest::Eval(*runtime, "try { (function f(){ f(); })(); 'returned' } catch (e) { e.name }").c_str(), "RangeError");
         STREQUALS(NodeTest::Eval(*runtime, "1 + 1").c_str(), "2");
 
+        // And its heap is collected on this thread.
+        NodeTest::Eval(*runtime, "globalThis.kept = Array.from({length: 1000}, (_, i) => ({i})); for (let i = 0; i < 1e5; ++i) { ({i}); }");
+        {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            const v8::Locker locker(isolate);
+            const v8::Isolate::Scope isolateScope(isolate);
+            isolate->LowMemoryNotification();
+        }
+        STREQUALS(NodeTest::Eval(*runtime, "String(globalThis.kept[999].i)").c_str(), "999");
+
         runtime.reset();
         first.reset();
         engine.Shutdown();
@@ -262,13 +280,21 @@ MODULE(node_runtime, {
             for (int spin = 0; spin < (i % 50) * 40; ++spin) {
                 take->asked.load(std::memory_order_acquire);
             }
-            source.StopSpare();
-            if (take->done.get_future().wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
-                // A Take that never comes back: the thread is left to it rather than the run to a join without end.
+            // On a thread of its own: a stop that never comes back would otherwise hold the run for good.
+            std::thread stopper([take, &source] {
+                source.StopSpare();
+                take->stopped.set_value();
+            });
+            const bool stopped = take->stopped.get_future().wait_for(std::chrono::seconds(60)) == std::future_status::ready;
+            if (!stopped || take->done.get_future().wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+                // A stop or a Take that never comes back: the threads are left to it rather than the run to a join
+                // without end.
+                stopper.detach();
                 taker.detach();
                 stalled = true;
                 continue;
             }
+            stopper.join();
             taker.join();
             if (first && take->setup) {
                 ++given;

@@ -124,6 +124,7 @@ namespace Framework::Scripting {
         static_assert(sizeof(node::CallbackScope) <= kCallbackScopeStorage && alignof(node::CallbackScope) <= alignof(std::max_align_t));
     } // namespace
 
+    // For the tests, which declare it themselves: not part of what the header offers.
     std::string_view NoProcessStateSwitch() {
         return kNoProcessStateSwitch;
     }
