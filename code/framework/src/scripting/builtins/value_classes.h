@@ -10,6 +10,7 @@
 
 #include <v8.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -51,6 +52,9 @@ namespace Framework::Scripting::Builtins::ValueClasses {
 
     // A new instance, as `new Vector3(x, y, z)` in a script would make it. Installs the classes in the current
     // context if the isolate has none, as a native may return a vector to a runtime that published no class.
+    // Never empty and nothing left thrown, though it runs script to build one: where script cannot run (the stack
+    // is at its limit, the isolate is terminating) the instance is built without, with the class's prototype and
+    // the components, and a termination stays pending.
     v8::Local<v8::Object> New(v8::Isolate *isolate, Kind kind, const double *components);
 
     // False when `value` is not an instance of the class. Throws TypeError and returns false when a component is

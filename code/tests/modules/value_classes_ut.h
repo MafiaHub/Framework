@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 // The five value types as a script meets them. The tables are what the v8pp classes answered before the types
 // became JavaScript classes, expression by expression, except where a comment says the answer was meant to change.
@@ -417,6 +418,9 @@ namespace ValueClassesTest {
     inline Framework::Scripting::Builtins::Vector3 MakeVector() {
         return Framework::Scripting::Builtins::Vector3(1.0f, 2.5f, -3.0f);
     }
+    inline std::vector<Framework::Scripting::Builtins::Vector3> MakeMany() {
+        return {MakeVector(), MakeVector(), MakeVector()};
+    }
     inline glm::vec3 MakeGlm() {
         return glm::vec3(4.0f, 5.0f, 6.0f);
     }
@@ -455,6 +459,7 @@ namespace ValueClassesTest {
         bind("byReference", v8pp::wrap_function(isolate, "byReference", &SumByReference));
         bind("glm", v8pp::wrap_function(isolate, "glm", &SumGlm));
         bind("make", v8pp::wrap_function(isolate, "make", &MakeVector));
+        bind("makeMany", v8pp::wrap_function(isolate, "makeMany", &MakeMany));
         bind("makeGlm", v8pp::wrap_function(isolate, "makeGlm", &MakeGlm));
         bind("sameAsFloat", v8pp::wrap_function(isolate, "sameAsFloat", &SameAsFloat));
         bind("optional", v8pp::wrap_function(isolate, "optional", &SumOptional));
@@ -475,6 +480,7 @@ namespace ValueClassesTest {
         {"(() => { const v = Native.make(); return (v instanceof Vector3) + ',' + j(v) + ',' + v.toString() + ',' + Object.keys(v).join(''); })()", R"js(true,{"x":1,"y":2.5,"z":-3},Vector3(1, 2.5, -3),xyz)js"},
         {"(() => { const v = Native.makeGlm(); return (v instanceof Vector3) + ',' + j(v.add(Native.make())); })()", R"js(true,{"x":5,"y":7.5,"z":3})js"},
         {"Native.make() !== Native.make()", "true"},
+        {"Native.makeMany().map((v) => (v instanceof Vector3) + ':' + v.z).join()", "true:-3,true:-3,true:-3"},
         // C++ still receives floats.
         {"Native.sameAsFloat(new Vector3(0.1, 0.2, 0.3))", "true"},
         {"Native.optional(new Vector3(1, 2, 3)) + ',' + Native.optional() + ',' + Native.optional(null)", "6,-1,-1"},
@@ -520,6 +526,34 @@ namespace ValueClassesTest {
         {"Native.byValue(new Proxy(new Vector3(1, 2, 3), {}))", "<threw> TypeError: expected a Vector3"},
         {"Native.byValue({ __proto__: null, x: 1, y: 2, z: 3 })", "<threw> TypeError: expected a Vector3"},
     };
+
+    // Natives that return vectors, called at every depth down to the stack's limit, where the script that builds a
+    // vector can no longer run: each call gives real vectors or throws a RangeError. "ok", or what else it gave.
+    inline const char *const kAtStackLimit = R"js((() => {
+    let wrong = '';
+    let refused = 0;
+    const dive = () => {
+        try {
+            const one = Native.make();
+            if (!(one instanceof Vector3) || one.x !== 1 || one.y !== 2.5 || one.z !== -3) wrong = 'make: ' + typeof one;
+        } catch (e) {
+            if (e instanceof RangeError) ++refused; else wrong = 'make threw';
+        }
+        try {
+            const many = Native.makeMany();
+            if (many.length !== 3 || !(many[2] instanceof Vector3) || many[0].x !== 1 || many[2].z !== -3) wrong = 'makeMany: ' + typeof many[2];
+        } catch (e) {
+            if (e instanceof RangeError) ++refused; else wrong = 'makeMany threw';
+        }
+        dive();
+    };
+    try {
+        dive();
+        return 'returned';
+    } catch (e) {
+        return wrong || (e instanceof RangeError ? 'ok' : 'threw ' + e);
+    }
+})())js";
 } // namespace ValueClassesTest
 
 #ifndef FW_VALUE_CLASSES_NO_NODE
@@ -538,6 +572,38 @@ namespace ValueClassesTest {
         return [&runtime](const std::string &source) {
             return NodeTest::Eval(runtime, source);
         };
+    }
+
+    // What StopAndMake saw of the vector it built in an isolate told to stop.
+    struct Stopped {
+        bool made        = false;
+        bool instance    = false;
+        bool read        = false;
+        bool terminating = true;
+        v8::Global<v8::Object> object;
+    };
+    inline Stopped &StoppedState() {
+        static Stopped state;
+        return state;
+    }
+
+    // A native that builds a vector after its runtime was told to stop, as one does whose resource is stopped
+    // from another thread while it runs.
+    inline void StopAndMake(const v8::FunctionCallbackInfo<v8::Value> &info) {
+        v8::Isolate *isolate = info.GetIsolate();
+        Stopped &state       = StoppedState();
+        isolate->TerminateExecution();
+        const v8::Local<v8::Object> made = Framework::Scripting::Builtins::Vector3::NewInstance(isolate, glm::vec3(1.0f, 2.0f, 3.0f));
+        state.made                       = !made.IsEmpty();
+        if (!state.made) {
+            return;
+        }
+        double components[Framework::Scripting::Builtins::ValueClasses::kMaxComponents] = {};
+        state.instance    = Framework::Scripting::Builtins::ValueClasses::IsInstance(isolate, made, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3);
+        state.read        = Framework::Scripting::Builtins::ValueClasses::Read(isolate, made, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3, components) && components[2] == 3.0;
+        state.terminating = isolate->IsExecutionTerminating();
+        state.object.Reset(isolate, made);
+        info.GetReturnValue().Set(made);
     }
 } // namespace ValueClassesTest
 
@@ -573,6 +639,55 @@ MODULE(value_classes, {
             ValueClassesTest::InstallNatives(isolate, context);
         });
         STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kNatives, ValueClassesTest::In(*pair.source)).c_str(), "");
+    });
+
+    IT("gives a vector or a RangeError, never an empty handle, to a script at the stack's limit", {
+        ValueTransferTest::Pair pair;
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            ValueClassesTest::InstallNatives(isolate, context);
+        });
+        STREQUALS(NodeTest::Eval(*pair.source, ValueClassesTest::kAtStackLimit).c_str(), "ok");
+        STREQUALS(NodeTest::Eval(*pair.source, "Native.makeMany().length").c_str(), "3");
+    });
+
+    IT("builds a vector in a runtime told to stop, and leaves it stopping", {
+        ValueTransferTest::Pair pair;
+        ValueClassesTest::Stopped &state = ValueClassesTest::StoppedState();
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "stopAndMake"), v8::Function::New(context, ValueClassesTest::StopAndMake).ToLocalChecked()).Check();
+        });
+        // The native returns its vector to a script that goes no further than V8's next look at the request.
+        STREQUALS(NodeTest::Eval(*pair.source, "globalThis.after = 0; globalThis.got = stopAndMake(); for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;").c_str(), "<threw> null");
+        EQUALS(state.made, true);
+        EQUALS(state.instance, true);
+        EQUALS(state.read, true);
+        // Asked for again rather than landed: what the native does with its vector next still works.
+        EQUALS(state.terminating, false);
+        EntityWrapRig::In(*pair.source, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            isolate->CancelTerminateExecution();
+            if (state.made) {
+                context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "kept"), state.object.Get(isolate)).Check();
+            }
+            state.object.Reset();
+        });
+        STREQUALS(NodeTest::Eval(*pair.source, "[after, kept instanceof Vector3, Object.keys(kept).join(''), kept.add(new Vector3(1, 1, 1)).toString()].join('|')").c_str(), "0|true|xyz|Vector3(2, 3, 4)");
+        // And it crosses to another resource as the vector it is.
+        STREQUALS(ValueTransferTest::Send(pair, "kept").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, received.x, received.y, received.z].join()").c_str(), "true,2,3,4");
+    });
+
+    IT("carries a value between runtimes past a project's host type named Value", {
+        ValueTransferTest::Pair pair;
+        Framework::Scripting::ValueTransfer::RegisterHostType(
+            "Value",
+            [](v8::Isolate *, v8::Local<v8::Object>, std::vector<uint8_t> &) {
+                return false;
+            },
+            [](v8::Isolate *isolate, v8::Local<v8::Context>, const std::vector<uint8_t> &) -> v8::MaybeLocal<v8::Value> {
+                return v8::String::NewFromUtf8Literal(isolate, "the project's").As<v8::Value>();
+            });
+        STREQUALS(ValueTransferTest::Send(pair, "new Vector3(1, 2, 3)").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, String(received)].join()").c_str(), "true,Vector3(1, 2, 3)");
     });
 
     IT("gives each runtime its own classes, and a runtime that published none still gets vectors from natives", {

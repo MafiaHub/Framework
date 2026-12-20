@@ -557,6 +557,15 @@ MODULE(client_scripting, {
         STREQUALS(eval("[Vector3 === Before, before instanceof Vector3, Native.byValue(before), Native.make() instanceof Before].join()").c_str(), "true,true,6,true");
         engine.Shutdown();
     });
+    IT("gives a vector or a RangeError, never an empty handle, to a client script at the stack's limit", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+        STREQUALS(eval(ValueClassesTest::kAtStackLimit).c_str(), "ok");
+        STREQUALS(eval("Native.makeMany().length").c_str(), "3");
+        engine.Shutdown();
+    });
     IT("gives a replaced client context value types of its own", {
         Framework::Scripting::V8Engine engine;
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);

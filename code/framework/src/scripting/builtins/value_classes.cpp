@@ -1049,23 +1049,49 @@ return [
         // (the client's), and host code building a vector between two passes is such a call. They wait for the
         // next checkpoint, as they did when a vector was built without script.
         const v8::Isolate::SuppressMicrotaskExecutionScope noMicrotasks(isolate);
-        const Classes *classes = CurrentClasses(isolate);
-        if (classes == nullptr) {
-            return {};
-        }
         const size_t index = static_cast<size_t>(kind);
         const size_t count = kInfo[index].count;
         v8::Local<v8::Value> arguments[kMaxComponents];
         for (size_t component = 0; component < count; ++component) {
             arguments[component] = v8::Number::New(isolate, components[component]);
         }
-        // Through a function of the script that calls `new`, measured faster than Function::NewInstance on the
-        // constructor. Either way the object has the shape of one a script made.
-        v8::Local<v8::Value> made;
-        if (!classes->factories[index].Get(isolate)->Call(isolate->GetCurrentContext(), v8::Undefined(isolate), static_cast<int>(count), arguments).ToLocal(&made) || !made->IsObject()) {
-            return {};
+
+        // An isolate already terminating runs no script, and is left as it is.
+        const bool terminating = isolate->IsExecutionTerminating();
+        bool terminated        = false;
+        v8::Local<v8::Object> object;
+        {
+            v8::TryCatch caught(isolate);
+            const Classes *classes = terminating ? Table().Find(isolate) : CurrentClasses(isolate);
+            // Through a function of the script that calls `new`, measured faster than Function::NewInstance on the
+            // constructor. Either way the object has the shape of one a script made.
+            v8::Local<v8::Value> made;
+            if (classes != nullptr && !terminating && classes->factories[index].Get(isolate)->Call(isolate->GetCurrentContext(), v8::Undefined(isolate), static_cast<int>(count), arguments).ToLocal(&made) && made->IsObject()) {
+                return scope.Escape(made.As<v8::Object>());
+            }
+
+            // The script did not run: the stack is at its limit, or the isolate was told to stop. Callers put what
+            // this returns straight into an array or a property (v8pp's converters do), so they get the object all
+            // the same, built without script: the class's prototype and its components, which is all Read,
+            // IsInstance and a transfer ask of one. Without the classes it is a plain object with the components.
+            // A termination that landed in the call is taken back and asked for again, to land once the caller has
+            // returned, where it would have without that call; anything else thrown is dropped.
+            terminated = !terminating && (caught.HasTerminated() || isolate->IsExecutionTerminating());
+            if (terminated) {
+                isolate->CancelTerminateExecution();
+            }
+            caught.Reset();
+            v8::Local<v8::Name> names[kMaxComponents];
+            for (size_t component = 0; component < count; ++component) {
+                names[component] = classes != nullptr ? classes->components[index][component].Get(isolate) : v8::String::NewFromUtf8(isolate, kInfo[index].components[component], v8::NewStringType::kInternalized).ToLocalChecked();
+            }
+            const v8::Local<v8::Value> prototype = classes != nullptr ? classes->prototypes[index].Get(isolate).As<v8::Value>() : v8::Object::New(isolate)->GetPrototypeV2();
+            object                               = v8::Object::New(isolate, prototype, names, arguments, count);
         }
-        return scope.Escape(made.As<v8::Object>());
+        if (terminated) {
+            isolate->TerminateExecution();
+        }
+        return scope.Escape(object);
     }
 
     bool IsInstance(v8::Isolate *isolate, v8::Local<v8::Value> value, Kind kind) {

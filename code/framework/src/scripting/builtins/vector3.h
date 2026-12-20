@@ -165,4 +165,10 @@ namespace v8pp {
 
     template <>
     struct is_wrapped_class<Framework::Scripting::Builtins::Vector3>: std::false_type {};
+
+    // No v8pp class: one that asks for it is told at compile time, not by v8pp's exception at run time.
+    template <typename Traits>
+    class class_<Framework::Scripting::Builtins::Vector3, Traits> final {
+        static_assert(std::is_void_v<Traits>, "Vector3 is a script class, not a v8pp one: read one with ValueClasses::Read and make one with Vector3::NewInstance");
+    };
 } // namespace v8pp
