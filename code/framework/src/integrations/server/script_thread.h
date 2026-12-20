@@ -64,6 +64,9 @@ namespace Framework::Integrations::Server {
         void UnlockWorld();
         // Whether the calling thread took the world with LockWorld.
         static bool HoldsWorld();
+        // The longest the script thread waited for the world since this was last asked, a wait still going on
+        // included. Any thread.
+        std::chrono::steady_clock::duration TakeLongestWaitForWorld();
 
         // --- ScriptGate ---
         bool OnScriptThread() const override;
