@@ -167,8 +167,8 @@ jobs:
     env:
       # The MafiaNet release whose ThreadSanitizer archive is used, and that archive's SHA-256. They
       # follow MAFIANET_PIN_VERSION in cmake/MafiaNetPin.cmake: raise them together.
-      MAFIANET_VERSION: 1.1.2
-      MAFIANET_TSAN_SHA256: 5abea9f25187ce4c391a74e194408ccf48d44f66f2b3aaee6ab481a7f1aa5b33
+      MAFIANET_VERSION: 1.1.3
+      MAFIANET_TSAN_SHA256: 8343589be91510c5b55b68ab1b48dcfcbd70a1c2691f895a4ef553a9fc6236a1
       # Modules that start V8 (server_*, resource*, node_*, engine and the rest of scripting) are
       # left out: libnode is not instrumented. A term selects every module whose name contains it,
       # so each one here is also a module's whole name, which the run step checks.
