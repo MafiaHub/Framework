@@ -26,18 +26,16 @@
 namespace Framework::Scripting {
 
     /**
-     * Whether a setup the snapshot failed to give is made without it instead. Only while the snapshot has never given
-     * one: every environment of a process starts the same way, so once one came from the snapshot the others cannot
-     * start another way.
-     */
-    constexpr bool ShouldFallBack(bool snapshotProven) {
-        return !snapshotProven;
-    }
-
-    /**
-     * Where a process's Node environments come from: Node's built-in startup snapshot where libnode has one, which
-     * takes most of the time out of creating an environment, and a full bootstrap otherwise. libnode.dll does not
-     * export the snapshot's class, so Windows always bootstraps.
+     * Where a process's Node environments come from: Node's built-in startup snapshot, which takes most of the time
+     * out of creating an environment, and a full bootstrap on Windows, where libnode.dll does not export the
+     * snapshot's class. Off Windows libnode has to be built with its snapshot, as the pinned one is: Node hands out
+     * a snapshot object either way and offers no way to ask whether anything is in it, and aborts when asked for an
+     * environment from an empty one.
+     *
+     * Node gives every isolate of a process the snapshot blob of the first one created, or none if that one had
+     * none, because V8 shares its read-only heap between them. An isolate created without the blob is therefore what
+     * makes a later start from the snapshot fatal. So the first environment is made alone and decides for all: from
+     * the snapshot, or, if the snapshot gives none that once, bootstrapped from then on.
      *
      * One per process, made after V8 is initialised, against the platform every environment shares.
      *
@@ -47,7 +45,7 @@ namespace Framework::Scripting {
      * (node::CommonEnvironmentSetup holds no lock once constructed), V8 computes the stack limit again for the thread
      * that next takes the v8::Locker, and nothing in Node ties an environment to the thread that made it: an isolate
      * made on one thread and entered by another is V8's contract, which Node neither documents nor tests for its
-     * environment. The tests of node_runtime do. A spare's performance.timeOrigin is when it was made.
+     * environment. The tests of node_runtime do.
      */
     class NodeSetupSource final {
       public:
@@ -100,8 +98,8 @@ namespace Framework::Scripting {
 #ifndef _WIN32
         // Outlives every setup made from it: the engine keeps the source for the life of the process.
         node::EmbedderSnapshotData::Pointer _snapshot;
-        // The snapshot has given an environment, so every later one has to come from it too.
-        bool _snapshotProven = false;
+        // The first environment has been made, and with it the choice of how every one starts.
+        bool _startDecided = false;
 #endif
 
         std::condition_variable _spareChanged;

@@ -227,7 +227,9 @@ namespace Framework::Scripting {
         std::unique_ptr<node::CommonEnvironmentSetup> _setup;
         node::Environment *_env = nullptr;
         v8::Isolate *_isolate   = nullptr;
-        // The resource of every callback scope opened on the environment, which only needs one to exist.
+        // The resource of every callback scope opened on the environment, which only needs one to exist. Under
+        // --no-async-context-frame AsyncLocalStorage.enterWith() keeps its store on it, where it would outlast the
+        // host's call: the flag is not supported.
         v8::Global<v8::Object> _scopeResource;
         std::string _name  = "starting";
         v8::GCType _gcType = static_cast<v8::GCType>(0); // the pause in progress, or 0 outside one

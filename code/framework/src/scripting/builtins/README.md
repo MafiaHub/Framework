@@ -131,10 +131,21 @@ returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
   no `GetClass`, and `v8pp::class_<Vector3>` does not compile for them
   (`unwrap_object`, `import_external`): the error names `ValueClasses::Read`
   and `NewInstance`.
+- **A `std::variant<..., Vector3, ...>` parameter builds and never matches the
+  vector.** For an object, v8pp's variant converter only tries the
+  alternatives that are wrapped classes, which these types no longer are, so
+  the call throws `Error: Unable to convert argument to variant.` It worked
+  while they were v8pp classes. Until MafiaHub's v8pp handles it, bind the
+  vector and the other types as separate overloads, or take a
+  `v8::Local<v8::Value>` and ask `ValueClasses::IsInstance`. Returning such a
+  variant works.
 - **A `Vector3` parameter accepts instances of the class** (a script's subclass
   included) and refuses anything else with a `TypeError`. A **`glm::vec3`
   parameter accepts any object** with the fields, and reads a missing or
-  non-number field as its default.
+  non-number field as its default. A `std::optional<Vector3>` parameter takes
+  `null`, `undefined` and a missing argument as empty, and refuses a value of
+  another type with a plain `Error` (`expected Optional, typeof=...`): v8pp
+  throws it before the vector's converter is asked.
 - **Components are validated where the value reaches C++**, not where they are
   assigned: `v.x = "5"` is an ordinary assignment, and passing `v` afterwards is
   a `TypeError` (`Vector3.x must be a number`). `NaN` and the infinities are

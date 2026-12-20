@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 // The five value types as a script meets them. The tables are what the v8pp classes answered before the types
@@ -430,6 +431,9 @@ namespace ValueClassesTest {
     inline float SumOptional(std::optional<Framework::Scripting::Builtins::Vector3> value) {
         return value ? value->getX() + value->getY() + value->getZ() : -1.0f;
     }
+    inline std::string WhichAlternative(std::variant<Framework::Scripting::Builtins::Vector3, double> value) {
+        return std::holds_alternative<double>(value) ? "number" : "vector";
+    }
     inline Framework::Scripting::Builtins::Vector2 Swap2(const Framework::Scripting::Builtins::Vector2 &value) {
         return Framework::Scripting::Builtins::Vector2(value.getY(), value.getX());
     }
@@ -463,6 +467,7 @@ namespace ValueClassesTest {
         bind("makeGlm", v8pp::wrap_function(isolate, "makeGlm", &MakeGlm));
         bind("sameAsFloat", v8pp::wrap_function(isolate, "sameAsFloat", &SameAsFloat));
         bind("optional", v8pp::wrap_function(isolate, "optional", &SumOptional));
+        bind("variant", v8pp::wrap_function(isolate, "variant", &WhichAlternative));
         bind("swap2", v8pp::wrap_function(isolate, "swap2", &Swap2));
         bind("reverse4", v8pp::wrap_function(isolate, "reverse4", &Reverse4));
         bind("conjugate", v8pp::wrap_function(isolate, "conjugate", &Conjugate));
@@ -499,6 +504,10 @@ namespace ValueClassesTest {
         {"Native.byValue(7)", "<threw> TypeError: expected a Vector3"},
         {"Native.byValue(null)", "<threw> TypeError: expected a Vector3"},
         {"Native.optional({ x: 1, y: 2, z: 3 })", "<threw> Error: expected Optional, typeof=object"},
+        // A known limitation, pinned so that a v8pp that lifts it is noticed: for an object v8pp's variant converter
+        // tries wrapped classes only, so the vector alternative is never reached (README.md, "Value types").
+        {"Native.variant(7)", "number"},
+        {"Native.variant(new Vector3(1, 2, 3))", "<threw> Error: Unable to convert argument to variant."},
         {"Native.pack({ r: 1, g: 1, b: 1, a: 1 })", "<threw> TypeError: expected a Color"},
         {"Native.conjugate(new Vector4(1, 2, 3, 4))", "<threw> TypeError: expected a Quaternion"},
 

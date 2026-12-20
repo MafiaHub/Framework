@@ -90,12 +90,17 @@ a worker thread; what changes is that the worker now dies with its resource.
   Every further environment is created with `kNoCreateInspector`: Node allows
   one inspector agent per process and asserts on a second. A sandboxed engine
   applies its sandbox to every resource's environment, not only its own.
-- An environment starts from Node's built-in startup snapshot where libnode
-  has one (`NodeSetupSource`, `scripting/node_setup.h`), which takes most of
-  the bootstrap out of creating it. `libnode.dll` does not export the
-  snapshot's class, so on Windows every environment runs the full bootstrap.
-  Every environment of a process starts the same way: if the snapshot gives
-  none the first time it is asked, the process bootstraps all of them. Node
+- An environment starts from Node's built-in startup snapshot
+  (`NodeSetupSource`, `scripting/node_setup.h`), which takes most of the
+  bootstrap out of creating it. `libnode.dll` does not export the snapshot's
+  class, so on Windows every environment runs the full bootstrap. Elsewhere
+  libnode has to be built with its snapshot, as the pinned one is: Node
+  aborts when asked for an environment from a snapshot it was built without.
+  Node gives every isolate of a process the snapshot blob of the first
+  isolate created, because V8 shares its read-only heap between them, and a
+  first isolate created without the blob makes a later start from the
+  snapshot fatal. So the first environment is made alone and decides for the
+  process: if the snapshot gives none that once, all are bootstrapped. Node
   leaves the switch that denies process state out of an environment it
   deserialises, unless the environment is a worker's, so `NodeRuntime::Create`
   applies a copy of it (`kNoProcessStateSwitch` in `node_runtime.cpp`). The
@@ -268,7 +273,11 @@ client timers; the others are Node's and the server's alone.
   natives bound with the `glm` types accept any object with the fields. A
   component that is not a number is refused with a `TypeError` when the value
   reaches the native, not when it is assigned. `NaN` and the infinities are
-  numbers and pass.
+  numbers and pass. Two forms answer differently: a native whose parameter
+  is a `std::optional` of a vector refuses a value of another type with a
+  plain `Error`, and one whose parameter is a `std::variant` with a vector
+  among its alternatives no longer takes the vector at all (a known
+  limitation of v8pp, below).
 - **What else a script can tell of the value types.** An error a vector's
   method throws has frames of `framework:value_classes` in its stack, above
   the script's own. `console.log(v)` and `util.inspect(v)` on the server show
@@ -281,15 +290,19 @@ client timers; the others are Node's and the server's alone.
 - **`process.cwd()`** in a resource is the process's working directory at the
   time of the call, not the one the resource started in. `process.chdir()`
   stays refused there.
-- **`UV_THREADPOOL_SIZE`** is set to twice the hardware threads, no fewer than
+- **`UV_THREADPOOL_SIZE`** is set to twice the processors the server may use
+  (its affinity and, on Linux, its cgroup's CPU quota counted), no fewer than
   8 and no more than 64, unless the server's environment has the variable
   already, whatever its value. It shows in `process.env` and child processes
   inherit it.
-- **`performance.timeOrigin`** of a resource whose environment was made ahead
-  is when that environment was made, which is before the resource started.
 - **`async_hooks.executionAsyncResource()`** inside a call the host makes into
   a runtime (an event handler, an export called from another resource) is one
   object shared by every such call into that runtime, not one per call.
+  `AsyncLocalStorage` does not use it, unless Node runs with
+  `--no-async-context-frame` (which `NODE_OPTIONS` can carry): there
+  `enterWith()` keeps its store on that object, so a store entered in one
+  host call would still be there in the next ones into that runtime. The
+  flag is not supported.
 - **Client timers** behave as before, except that two live timers never share
   an id: not after the id counter wraps, and not after a timer callback
   replaces the context (`V8Engine::ResetContext`).
@@ -318,6 +331,15 @@ And for a project's C++:
   (`scripting/builtins/README.md`, "Value types"). `NewInstance` never
   returns an empty handle: where script cannot run (the stack at its limit,
   an isolate being terminated) it builds the instance without.
+- **A `std::variant` parameter with a value type among its alternatives
+  still builds and no longer takes it.** For an object, v8pp's variant
+  converter tries only the alternatives that are wrapped classes, so a
+  vector passed to `std::variant<Vector3, double>` throws `Error: Unable to
+  convert argument to variant.`, where it was accepted before. Until
+  MafiaHub's v8pp handles it, bind the vector and the other types as
+  separate overloads or take a `v8::Local<v8::Value>`. A wrong-typed
+  argument for a `std::optional<Vector3>` parameter is v8pp's plain `Error`,
+  not a `TypeError`.
 - **A repeated per-isolate lookup takes no lock.** `Scripting::IsolateTable`
   (`scripting/isolate_table.h`) is what the Framework keys its own
   per-isolate state with: a thread that asks for the isolate it asked for
@@ -327,7 +349,7 @@ And for a project's C++:
 - **Open a Node callback scope with `Scripting::CallbackScopeGuard`**
   (`scripting/callback_scope.h`), an object on the stack, where `EngineScope`
   is not used. `OpenCallbackScope(isolate)` still compiles and does the same
-  through an allocation; it now returns a
+  through an allocation of the guard; it now returns a
   `std::unique_ptr<CallbackScopeGuard>`, under the old name `CallbackScope`.
 
 ### Monitoring resources

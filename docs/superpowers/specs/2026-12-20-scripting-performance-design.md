@@ -104,10 +104,6 @@ after one is taken, as V2's `nodejs::Spare` does; `NodeRuntime::Create` takes it
 Everything `Create` does after the setup stays on the calling thread. The thread stops with the engine.
 On Windows the loop watcher (`StartWatching`) starts when the runtime joins the schedule, as today.
 
-One thing a script can see, accepted: an environment made ahead has its `performance.timeOrigin` at its
-making, so `performance.now()` does not start near zero when the resource starts. Differences between two
-readings are unaffected, and Node gives an embedder no way to reset the origin.
-
 ### 4. Cheaper entry into a runtime
 
 - `OpenCallbackScope`'s global map and mutex go: what opens a scope is reached from the isolate (an
@@ -139,7 +135,7 @@ pattern `script_gate.cpp`'s `Find` already uses. The locks stay for the miss pat
 
 ### 7. libuv's thread pool
 
-Before Node starts, set `UV_THREADPOOL_SIZE` to twice the hardware threads, between 8 and 64, unless the
+Before Node starts, set `UV_THREADPOOL_SIZE` to twice the processors available to the process, between 8 and 64, unless the
 process environment already has it. V2's `Platform::IoThreadsFor`.
 
 ### 8. Client timers

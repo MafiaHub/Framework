@@ -24,13 +24,14 @@
 #include <thread>
 
 namespace NodeRuntimeTest {
-    // Whether this libnode gives a built-in snapshot: libnode.dll does not export it. Asked out here: a directive
-    // inside MODULE's argument is undefined behaviour, and MSVC rejects it.
-    static bool SnapshotReachable() {
+    // Whether environments start from Node's built-in snapshot: everywhere but on Windows, where libnode.dll does
+    // not export it. Asked out here: a directive inside MODULE's argument is undefined behaviour, and MSVC rejects
+    // it.
+    static bool StartsFromSnapshot() {
 #ifdef _WIN32
         return false;
 #else
-        return node::EmbedderSnapshotData::BuiltinSnapshotData() != nullptr;
+        return true;
 #endif
     }
 
@@ -117,11 +118,11 @@ MODULE(node_runtime, {
         EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(64), 64);
     });
 
-    IT("starts its environments from Node's built-in snapshot, where libnode gives it", {
+    IT("starts its environments from Node's built-in snapshot, off Windows", {
         Framework::Scripting::NodeEngine engine({});
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
-        EQUALS(engine.GetSetupSource().UsesSnapshot(), NodeRuntimeTest::SnapshotReachable());
+        EQUALS(engine.GetSetupSource().UsesSnapshot(), NodeRuntimeTest::StartsFromSnapshot());
 
         engine.Shutdown();
     });
@@ -143,11 +144,6 @@ MODULE(node_runtime, {
 
         runtime.reset();
         engine.Shutdown();
-    });
-
-    IT("falls back from the snapshot only while it has never given an environment", {
-        EQUALS(Framework::Scripting::ShouldFallBack(false), true);
-        EQUALS(Framework::Scripting::ShouldFallBack(true), false);
     });
 
     IT("gives the second resource the environment made ahead, and it works on the thread that took it", {

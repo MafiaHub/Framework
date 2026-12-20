@@ -95,7 +95,8 @@ namespace Framework::Scripting {
     /**
      * Open the scope of the isolate's runtime, or nothing for a runtime without one, as callers outside the
      * Framework wrote it before CallbackScopeGuard: `const auto scope = OpenCallbackScope(isolate);`. Kept for them;
-     * it allocates, and CallbackScopeGuard on the caller's stack does the same without.
+     * it allocates the guard, which CallbackScopeGuard on the caller's stack does not. Node allocates inside every
+     * node::CallbackScope either way.
      */
     inline std::unique_ptr<CallbackScope> OpenCallbackScope(v8::Isolate *isolate) {
         if (detail::CallbackScopeHosts().Find(isolate) == nullptr) {

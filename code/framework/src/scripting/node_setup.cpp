@@ -28,10 +28,7 @@ namespace Framework::Scripting {
     NodeSetupSource::NodeSetupSource(node::MultiIsolatePlatform *platform, std::vector<std::string> args, std::vector<std::string> execArgs): _platform(platform), _args(std::move(args)), _execArgs(std::move(execArgs)) {
 #ifndef _WIN32
         _snapshot     = node::EmbedderSnapshotData::BuiltinSnapshotData();
-        _fromSnapshot = _snapshot != nullptr;
-        if (!_fromSnapshot) {
-            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("This libnode has no built-in snapshot; Node.js environments start without it, which is slower");
-        }
+        _fromSnapshot = true;
 #endif
     }
 
@@ -42,22 +39,24 @@ namespace Framework::Scripting {
     std::unique_ptr<node::CommonEnvironmentSetup> NodeSetupSource::Make(node::EnvironmentFlags::Flags flags, std::string &error) {
         std::vector<std::string> errors;
 #ifndef _WIN32
-        // Held while the first environment is made, so that it alone decides how every other starts. Once that is
-        // known the mutex is let go for the creation, and one made on the spare's thread keeps no other waiting.
+        // Held while the first environment is made, so that no isolate is created beside the one that decides how
+        // every other starts. Once that is known the mutex is let go for the creation, and one made on the spare's
+        // thread keeps no other waiting.
         std::unique_lock lock(_mutex);
         if (_fromSnapshot) {
-            const bool proven = _snapshotProven;
-            if (proven) {
+            const bool decided = _startDecided;
+            if (decided) {
                 lock.unlock();
             }
             auto setup = node::CommonEnvironmentSetup::CreateFromSnapshot(_platform, &errors, _snapshot.get(), _args, _execArgs, flags);
             if (setup) {
-                if (!proven) {
-                    _snapshotProven = true;
+                if (!decided) {
+                    _startDecided = true;
                 }
                 return setup;
             }
-            if (!ShouldFallBack(proven)) {
+            if (decided) {
+                // What failed now would fail a bootstrap too: the choice made with the first is not gone back on.
                 error = "Failed to create Node.js environment setup from the built-in snapshot: " + Join(errors);
                 return nullptr;
             }
