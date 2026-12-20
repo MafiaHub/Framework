@@ -386,8 +386,10 @@ MODULE(voice_positions, {
         };
         // 300 ticks take about as long as a thread takes to start, so they could all be over before the
         // packet thread's first call, which leaves nothing to race and no tier change to check. They go
-        // on until the thread has run alongside them.
-        for (int tick = 0; tick < 300 || rounds.load(std::memory_order_relaxed) < 300; ++tick) {
+        // on until the thread has run alongside them and a tick was told of a change it asked for. The
+        // deadline makes a change that never comes fail the test rather than hang it.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (int tick = 0; (tick < 300 || rounds.load(std::memory_order_relaxed) < 300 || changes == 0) && std::chrono::steady_clock::now() < deadline; ++tick) {
             voice.SyncAvatars(*serverManager);
             relay(voice, alice, alice);
             voice.Update();
@@ -398,6 +400,7 @@ MODULE(voice_positions, {
                 return router.GetPlayerTier(static_cast<uint64_t>(alice));
             });
         }
+        const int changesWhileTicking = changes;
         stop = true;
         packets.join();
 
@@ -423,7 +426,7 @@ MODULE(voice_positions, {
         EQUALS(bobDisabled, true);
         EQUALS(aliceTalking, true);
         EQUALS(static_cast<uint32_t>(aliceTier), lastTier);
-        GREATER(changes, 0);
+        GREATER(changesWhileTicking, 0);
         EQUALS(strayChange, false);
     });
 
