@@ -7,10 +7,12 @@
  */
 
 // What the scripting layer's hot paths cost: starting a resource's runtime, an event and an export
-// call within a resource and across two, and the vector and entity bindings a gamemode calls every
-// tick.
+// call within a resource and across two or three, and the vector and entity bindings a gamemode calls
+// every tick. The rows a server's script thread prices differently are printed a second time with a
+// ScriptGate installed as the server installs one: V8 then reports every call the API makes into
+// script to the gate, which reads the script's stack to tell a nested call from an outermost one.
 //
-// Two resources run from disk, each in its own runtime, set up as a server sets them up. The loops
+// Three resources run from disk, each in its own runtime, set up as a server sets them up. The loops
 // are script, written against the public API; only what a mod would bind itself (a native returning
 // or taking a vector, one wrapping an entity) is bound here, on `Bench`. The entity is a real one, in
 // a server world with no network behind it, so wrapping it asks the world what a server asks it. Build
@@ -18,13 +20,25 @@
 
 #include "../replication_test_world.h"
 #include "core_modules.h"
+#include "integrations/server/scripting/builtins/pending_connection.h"
+#include "integrations/server/scripting/builtins/voice.h"
 #include "logging/logger.h"
 #include "scripting/builtins/builtins.h"
+#include "scripting/builtins/chat.h"
+#include "scripting/builtins/console.h"
 #include "scripting/builtins/entity.h"
+#include "scripting/builtins/execution_environment.h"
 #include "scripting/builtins/exports.h"
 #include "scripting/builtins/imports.h"
+#include "scripting/builtins/messages.h"
+#include "scripting/builtins/player.h"
+#include "scripting/builtins/state_bag.h"
+#include "scripting/event_metadata.h"
 #include "scripting/node_engine.h"
 #include "scripting/resource/resource_manager.h"
+#include "scripting/script_gate.h"
+#include "scripting/scripting_catalog.h"
+#include "scripting/timer_metadata.h"
 
 #include <v8pp/function.hpp>
 
@@ -47,6 +61,7 @@ namespace {
     constexpr int kBindingLoop    = 1000000;
     constexpr const char *kCaller = "bench-caller";
     constexpr const char *kCallee = "bench-callee";
+    constexpr const char *kThird  = "bench-third";
 
     // `expected` is what the row's function returns after `n` iterations; `counter`, when set, names a
     // function whose result the round must have advanced by `n`. A row that got faster by no longer
@@ -57,17 +72,21 @@ namespace {
         int iterations;
         double (*expected)(double n);
         const char *counter = nullptr;
+        // Printed again with a gate installed.
+        bool gated = false;
     };
 
     const Row kRows[] = {
-        {"event, handler in same resource", "emitSame", kCrossingLoop, [](double n) { return n; }, "handledSame"},
-        {"event, handler in other resource", "emitOther", kCrossingLoop, [](double n) { return n; }, "handledOther"},
-        {"export call, 2 numbers", "exportNumbers", kCrossingLoop, [](double n) { return n * (n - 1) / 2 + 2 * n; }},
-        {"export call, small record", "exportRecord", kCrossingLoop, [](double n) { return 100 * n; }},
+        {"event, handler in same resource", "emitSame", kCrossingLoop, [](double n) { return n; }, "handledSame", true},
+        {"event, handler in other resource", "emitOther", kCrossingLoop, [](double n) { return n; }, "handledOther", true},
+        {"event, two other resources in turn", "emitAlternating", kCrossingLoop, [](double n) { return n; }, "handledAlternating", true},
+        {"export call, 2 numbers", "exportNumbers", kCrossingLoop, [](double n) { return n * (n - 1) / 2 + 2 * n; }, nullptr, true},
+        {"export call, small record", "exportRecord", kCrossingLoop, [](double n) { return 100 * n; }, nullptr, true},
+        {"export call, Vector3", "exportVector", kCrossingLoop, [](double n) { return 0.25 * n; }, nullptr, true},
         {"new Vector3(1,2,3)", "construct", kBindingLoop, [](double) { return 6.0; }},
         {"a.add(b)", "add", kBindingLoop, [](double n) { return 1 + 0.5 * n; }},
         {"v.x read", "readX", kBindingLoop, [](double n) { return 0.5 * n; }},
-        {"native returning Vector3", "nativeReturning", kBindingLoop, [](double) { return 2.0; }},
+        {"native returning Vector3", "nativeReturning", kBindingLoop, [](double) { return 2.0; }, nullptr, true},
         {"native taking Vector3", "nativeTaking", kBindingLoop, [](double n) { return 0.25 * n; }},
         {"same entity wrapped again", "wrapEntity", kBindingLoop, [](double) { return 1.0; }},
     };
@@ -78,10 +97,18 @@ namespace {
         Exports.register('handled', () => handled);
         Exports.register('sum', (a, b) => a + b);
         Exports.register('health', (record) => record.health);
+        Exports.register('height', (vector) => vector.y);
+    )";
+
+    const char *kThirdScript = R"(
+        let handled = 0;
+        Events.on('benchThird', () => { ++handled; });
+        Exports.register('handled', () => handled);
     )";
 
     const char *kCallerScript = R"(
         const callee = Imports.get('bench-callee');
+        const third = Imports.get('bench-third');
         let handled = 0;
         Events.on('benchSame', () => { ++handled; });
         const a = new Vector3(1, 2, 3);
@@ -90,8 +117,11 @@ namespace {
         globalThis.__bench = {
             handledSame() { return handled; },
             handledOther() { return callee.handled(); },
+            handledAlternating() { return callee.handled() + third.handled(); },
             emitSame(n) { for (let i = 0; i < n; ++i) Events.emit('benchSame', i); return n; },
             emitOther(n) { for (let i = 0; i < n; ++i) Events.emit('benchOther', i); return n; },
+            emitAlternating(n) { for (let i = 0; i < n; ++i) Events.emit((i & 1) ? 'benchThird' : 'benchOther', i); return n; },
+            exportVector(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.height(b); return sum; },
             exportNumbers(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.sum(i, 2); return sum; },
             exportRecord(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.health(record); return sum; },
             construct(n) { let last; for (let i = 0; i < n; ++i) last = new Vector3(1, 2, 3); return last.x + last.y + last.z; },
@@ -123,7 +153,28 @@ namespace {
         std::ofstream(root / name / "main.js") << script;
     }
 
-    // The bindings a server gives every runtime, as far as the rows reach them, and `Bench`.
+    // A gate for a process whose only thread is the script thread: nothing ever waits for a safe point, so what
+    // is left is what the gate costs a script thread that nobody interrupts.
+    class BenchGate final: public Framework::Scripting::ScriptGate {
+      public:
+        bool OnScriptThread() const override {
+            return true;
+        }
+        void EnterFromOutside() override {}
+        void LeaveFromOutside() override {}
+        void Post(fu2::unique_function<void()> task) override {
+            task();
+        }
+        void Run(fu2::unique_function<void()> task) override {
+            task();
+        }
+        bool SafePointWanted() const override {
+            return false;
+        }
+        void OnSafePoint() override {}
+    };
+
+    // The bindings a server gives every runtime (ServerScriptingModule::RegisterFrameworkBindings), and `Bench`.
     void InstallBindings(Framework::Scripting::Engine *engine, Framework::Scripting::ResourceManager &manager) {
         v8::Isolate *isolate = engine->GetIsolate();
         v8::Locker locker(isolate);
@@ -133,11 +184,24 @@ namespace {
         v8::Context::Scope contextScope(context);
         v8::Local<v8::Object> global = context->Global();
 
+        Framework::Scripting::SetScriptingCatalog(isolate, "framework-server");
+        Framework::Scripting::SetScriptingEnvironment(isolate, /*isClient*/ false);
+        Framework::Scripting::RegisterEventMetadata(Framework::Scripting::GetScriptingCatalog(isolate));
+        Framework::Scripting::RegisterTimerMetadata(Framework::Scripting::GetScriptingCatalog(isolate), /*isClient*/ false);
+
         Framework::Scripting::Builtins::RegisterValueTypes(isolate, global);
         manager.GetEvents().Register(isolate, context, global, &manager);
+        Framework::Scripting::Builtins::Messages::Register(isolate, context, global, &manager);
         Framework::Scripting::Builtins::Imports::Register(isolate, context, global, &manager);
         Framework::Scripting::Builtins::Exports::Register(isolate, context, global, &manager);
+        Framework::Scripting::Builtins::Console::Register(isolate, context, &manager);
+        Framework::Scripting::Builtins::ExecutionEnvironment::Register(isolate, context, global, false, "bench");
+        Framework::Scripting::Builtins::Chat::Register(isolate, global);
+        Framework::Integrations::Server::Scripting::Builtins::Voice::Register(isolate, global);
+        Framework::Integrations::Server::Scripting::Builtins::PendingConnection::Register(isolate);
         Framework::Scripting::Builtins::Entity::GetClass(isolate);
+        Framework::Scripting::Builtins::Player::GetClass(isolate);
+        Framework::Scripting::Builtins::StateBag::GetClass(isolate);
 
         v8::Local<v8::Object> bench = v8::Object::New(isolate);
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "position"), v8pp::wrap_function(isolate, "position", &Position)).Check();
@@ -152,24 +216,39 @@ namespace {
         std::fflush(stdout);
     }
 
-    // A round is kRuntimePairs pairs; the best round's mean.
+    // Time the setup callback took since it was last read, in milliseconds.
+    double gSetupMs = 0;
+
+    // A round is kRuntimePairs pairs; each column is its best round's mean. Create waits for the spare runtime
+    // the engine prepares on another thread, which here is still being made when the next is asked for.
     void MeasureRuntime(Framework::Scripting::NodeEngine &engine) {
-        double best = std::numeric_limits<double>::max();
+        double bestCreate  = std::numeric_limits<double>::max();
+        double bestSetup   = std::numeric_limits<double>::max();
+        double bestDestroy = std::numeric_limits<double>::max();
         for (int round = 0; round < kWarmupRounds + kTimedRounds; ++round) {
-            const auto start = Clock::now();
+            double create  = 0;
+            double destroy = 0;
+            gSetupMs       = 0;
             for (int i = 0; i < kRuntimePairs; ++i) {
+                const auto start = Clock::now();
                 if (!engine.CreateResourceRuntime("bench-spare")) {
                     std::fprintf(stderr, "runtime create failed: %s\n", engine.GetLastError().c_str());
                     std::exit(1);
                 }
+                const auto created = Clock::now();
                 engine.DestroyResourceRuntime("bench-spare");
+                create  += std::chrono::duration<double, std::milli>(created - start).count();
+                destroy += std::chrono::duration<double, std::milli>(Clock::now() - created).count();
             }
-            const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             if (round >= kWarmupRounds) {
-                best = std::min(best, elapsed);
+                bestCreate  = std::min(bestCreate, create);
+                bestSetup   = std::min(bestSetup, gSetupMs);
+                bestDestroy = std::min(bestDestroy, destroy);
             }
         }
-        Print("runtime create+destroy", best / kRuntimePairs, "ms");
+        Print("runtime create", bestCreate / kRuntimePairs, "ms");
+        Print("  of which the bindings (setup callback)", bestSetup / kRuntimePairs, "ms");
+        Print("runtime destroy", bestDestroy / kRuntimePairs, "ms");
     }
 
     // Calls one of the caller's `__bench` functions; the caller's scopes are open.
@@ -221,7 +300,7 @@ namespace {
         return elapsed;
     }
 
-    void Measure(Framework::Scripting::NodeEngine &engine, const Row &row) {
+    void Measure(Framework::Scripting::NodeEngine &engine, const Row &row, const char *suffix = "") {
         double best = std::numeric_limits<double>::max();
         for (int round = 0; round < kWarmupRounds + kTimedRounds; ++round) {
             const double elapsed = RunRound(engine, row);
@@ -231,7 +310,7 @@ namespace {
             // Outside the timing, as between two server ticks: what the round left queued runs here.
             engine.Tick();
         }
-        Print(row.name, best / row.iterations, "ns");
+        Print((std::string(row.name) + suffix).c_str(), best / row.iterations, "ns");
     }
 } // namespace
 
@@ -241,8 +320,9 @@ int main(int, char **argv) {
     // Next to the executable, so inside the build tree.
     const std::filesystem::path resources = std::filesystem::absolute(argv[0]).parent_path() / "scripting_bench_resources";
     std::filesystem::remove_all(resources);
-    WriteResource(resources, kCallee, "\"exports\":[\"handled\",\"sum\",\"health\"]", kCalleeScript);
-    WriteResource(resources, kCaller, "\"resourceDependencies\":[{\"name\":\"bench-callee\"}]", kCallerScript);
+    WriteResource(resources, kCallee, "\"exports\":[\"handled\",\"sum\",\"health\",\"height\"]", kCalleeScript);
+    WriteResource(resources, kThird, "\"exports\":[\"handled\"]", kThirdScript);
+    WriteResource(resources, kCaller, "\"resourceDependencies\":[{\"name\":\"bench-callee\"},{\"name\":\"bench-third\"}]", kCallerScript);
 
     Framework::Scripting::NodeEngine engine;
     if (engine.Init() != Framework::Scripting::ScriptingError::SCRIPTING_NONE) {
@@ -260,7 +340,9 @@ int main(int, char **argv) {
         Framework::Scripting::ResourceManager manager(&engine, config);
         InstallBindings(&engine, manager);
         engine.SetRuntimeSetupCallback([&manager](Framework::Scripting::Engine *target) {
+            const auto start = Clock::now();
             InstallBindings(target, manager);
+            gSetupMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         });
 
         manager.DiscoverResources();
@@ -273,6 +355,16 @@ int main(int, char **argv) {
         for (const Row &row : kRows) {
             Measure(engine, row);
         }
+
+        // As ScriptThread::Start installs it: from here the gate is told of every call into script.
+        BenchGate gate;
+        Framework::Scripting::ScriptGate::Install(&gate);
+        for (const Row &row : kRows) {
+            if (row.gated) {
+                Measure(engine, row, ", gate");
+            }
+        }
+        Framework::Scripting::ScriptGate::Install(nullptr);
         manager.StopAll();
         Framework::CoreModules::SetReplication(nullptr);
     }
