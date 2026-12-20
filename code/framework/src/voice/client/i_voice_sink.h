@@ -21,16 +21,18 @@ namespace Framework::Voice {
       public:
         virtual ~IVoiceSink() = default;
 
-        // `samples` mono int16 at kSampleRate. The buffer is reused after this returns.
+        // `samples` mono int16 at kSampleRate, a whole 20ms frame of them, in the order they are
+        // to be played and at the pace they were spoken. A lost frame arrives rebuilt or
+        // concealed; a pause is simply not submitted. The buffer is reused after this returns.
         virtual void Submit(uint64_t speaker, const int16_t *mono, uint32_t samples) = 0;
 
-        // Speaker fell silent, lost its slot, or disconnected. May name a speaker that was
+        // Speaker fell silent for good or disconnected. May name a speaker that was
         // never submitted, and may be called more than once for the same speaker.
         virtual void ReleaseSpeaker(uint64_t speaker) = 0;
 
         // Once per tick, after that tick's Submits: where the listener is, and where each
-        // speaker still being heard stands. `speakers` covers only those the client admitted
-        // and has a position for, so a sink positions what it is given and leaves the rest
+        // speaker still being heard stands. `speakers` covers only those the client is being
+        // sent and has a position for, so a sink positions what it is given and leaves the rest
         // where it last put them.
         //
         // Optional: a sink whose engine already knows the speaker's entity has no use for it.

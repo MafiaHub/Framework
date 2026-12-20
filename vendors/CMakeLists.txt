@@ -41,6 +41,10 @@ find_package(asio CONFIG REQUIRED)
 get_target_property(FW_ASIO_INCLUDE_DIR asio::asio INTERFACE_INCLUDE_DIRECTORIES)
 set(FW_ASIO_INCLUDE_DIR "${FW_ASIO_INCLUDE_DIR}" CACHE INTERNAL "Standalone Asio headers")
 find_package(sentry CONFIG REQUIRED)
+# The jitter buffer voice plays through (voice/client/speaker_stream.h). The port has no CMake
+# package; cmake/FindSpeexDSP.cmake names what it installs, and ships with the SDK's modules.
+list(APPEND CMAKE_MODULE_PATH "${Framework_SOURCE_DIR}/cmake")
+find_package(SpeexDSP MODULE REQUIRED)
 
 # The crashpad backend launches this helper out-of-process, so it has to sit next to the binaries.
 # The vendored drop staged it from a POST_BUILD; the port puts it under tools/.

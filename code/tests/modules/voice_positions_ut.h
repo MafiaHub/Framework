@@ -513,6 +513,76 @@ MODULE(voice_positions, {
         EQUALS(nearTakesItBack, true);
     });
 
+    IT("relays a whole class to a listener, the lecturer included, with no setting touched", {
+        const MafiaNet::PeerGuid listener = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(940));
+        const MafiaNet::PeerGuid lecturer = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(941));
+
+        Framework::Voice::VoiceServer voice;
+        voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+            router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(0, 0, 0));
+            router.SetPlayerPosition(static_cast<uint64_t>(lecturer), glm::vec3(6, 0, 0));
+            for (uint64_t classmate = 0; classmate < 29; classmate++) {
+                router.SetPlayerPosition(static_cast<uint64_t>(MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(950 + classmate))), glm::vec3(1.0f + 0.1f * static_cast<float>(classmate), 1, 0));
+            }
+        });
+
+        // Everyone has their microphone open at once.
+        relay(voice, lecturer, lecturer);
+        for (uint64_t classmate = 0; classmate < 29; classmate++) {
+            const MafiaNet::PeerGuid guid = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(950 + classmate));
+            relay(voice, guid, guid);
+        }
+        voice.Update();
+
+        int reaching = relayedTo(voice, lecturer, listener) ? 1 : 0;
+        for (uint64_t classmate = 0; classmate < 29; classmate++) {
+            reaching += relayedTo(voice, MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(950 + classmate)), listener) ? 1 : 0;
+        }
+
+        EQUALS(voice.GetMaxTalkersPerListener(), 0u);
+        EQUALS(relayedTo(voice, lecturer, listener), true);
+        EQUALS(reaching, 30);
+    });
+
+    IT("keeps relaying a talker through a pause between words to a listener with nearer silent speakers", {
+        const MafiaNet::PeerGuid listener = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(921));
+        const MafiaNet::PeerGuid lecturer = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(922));
+        const MafiaNet::PeerGuid neighbor = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(923));
+
+        Framework::Voice::VoiceServer voice;
+        voice.SetMaxTalkersPerListener(1);
+        voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+            router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(0, 0, 0));
+            router.SetPlayerPosition(static_cast<uint64_t>(lecturer), glm::vec3(4, 0, 0));
+            router.SetPlayerPosition(static_cast<uint64_t>(neighbor), glm::vec3(1, 0, 0));
+        });
+
+        // The neighbor said something a while ago; the lecturer is the one talking.
+        relay(voice, neighbor, neighbor);
+        voice.Update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kRelaySlotHoldMs + 50));
+        voice.Update();
+        relay(voice, lecturer, lecturer);
+        voice.Update();
+        const bool heardWhileTalking = relayedTo(voice, lecturer, listener);
+
+        // A breath: past the talking timeout, with a table rebuild inside it.
+        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kTalkingTimeoutMs + Framework::Voice::kRecipientRefreshMs + 50));
+        voice.Update();
+        const bool talkingInPause = voice.IsPlayerTalking(static_cast<uint64_t>(lecturer));
+        const bool heardInPause   = relayedTo(voice, lecturer, listener);
+
+        // Silent for good, the slot goes back to whoever is nearest.
+        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kRelaySlotHoldMs + Framework::Voice::kRecipientRefreshMs + 50));
+        voice.Update();
+        const bool heldForever = relayedTo(voice, lecturer, listener);
+
+        EQUALS(heardWhileTalking, true);
+        EQUALS(talkingInPause, false);
+        EQUALS(heardInPause, true);
+        EQUALS(heldForever, false);
+    });
+
     IT("leaves the table to the refresh when a talker starts and no listener is over the cap", {
         const MafiaNet::PeerGuid listener = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(911));
         const MafiaNet::PeerGuid talker   = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(912));
@@ -535,7 +605,7 @@ MODULE(voice_positions, {
 
             // A rule change rebuilds the table now, which starts the clock.
             const auto built = std::chrono::steady_clock::now();
-            voice.SetMaxTalkersPerListener(Framework::Voice::kMaxRelayedTalkers);
+            voice.SetMaxTalkersPerListener(8);
             voice.Update();
             heardFirst = relayedTo(voice, talker, listener);
 
