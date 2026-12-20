@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <system_error>
 #include <utility>
 #include <cmath>
 
@@ -97,6 +98,10 @@ namespace Framework::Voice {
     }
 
     bool VoiceClient::Init(Networking::NetworkClient *client) {
+        // Initialized already: a second capture thread would terminate the process. Shutdown first.
+        if (_captureThread.joinable()) {
+            return false;
+        }
         if (client == nullptr || client->GetPeer() == nullptr) {
             return false;
         }
@@ -120,9 +125,15 @@ namespace Framework::Voice {
         // booting. Waiting for the session means the host has established its own apartment first
         // and miniaudio inherits it.
         _captureRun.store(true);
-        _captureThread = std::thread([this] {
-            RunCapture();
-        });
+        try {
+            _captureThread = std::thread([this] {
+                RunCapture();
+            });
+        }
+        catch (const std::system_error &) {
+            Shutdown();
+            return false;
+        }
 
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Voice client attached; devices open with the session");
         return true;
@@ -147,6 +158,8 @@ namespace Framework::Voice {
 
         _capture.Stop();
         _localSink.Stop();
+        _sourceRunning = false;
+        ClearPendingCapture();
 
         if (_attached && _client != nullptr && _client->GetPeer() != nullptr) {
             _client->GetPeer()->DetachPlugin(&_transport);
@@ -232,11 +245,14 @@ namespace Framework::Voice {
         if (!_source->Start()) {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: no microphone; push-to-talk will do nothing");
         }
+        RefreshSourceRunning();
     }
 
     void VoiceClient::StopDevices() {
         _source->Stop();
         _localSink.Stop();
+        RefreshSourceRunning();
+        ClearPendingCapture();
     }
 
     void VoiceClient::UpdateSession() {
@@ -332,11 +348,14 @@ namespace Framework::Voice {
         }
     }
 
+    // Not under _captureMutex: enumerating devices can take long enough to overflow the capture ring, and
+    // IVoiceSource lets ListDevices run beside ReadFrame.
     std::vector<std::string> VoiceClient::ListCaptureDevices() const {
         return _source != nullptr ? _source->ListDevices() : std::vector<std::string> {};
     }
 
     std::string VoiceClient::GetCaptureDevice() const {
+        const std::lock_guard capture(_captureMutex);
         return _source != nullptr ? _source->GetSelectedDevice() : std::string {};
     }
 
@@ -358,6 +377,8 @@ namespace Framework::Voice {
                 Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: the chosen microphone would not open; continuing listen-only");
             }
         }
+        RefreshSourceRunning();
+        ClearPendingCapture();
     }
 
     void VoiceClient::CutGates() {
@@ -448,7 +469,7 @@ namespace Framework::Voice {
         while (_captureRun.load()) {
             {
                 const std::lock_guard capture(_captureMutex);
-                if (_source != nullptr && _source->IsRunning()) {
+                if (_sourceRunning) {
                     DrainCapture(Utils::Time::GetTime());
                 }
             }
@@ -518,12 +539,13 @@ namespace Framework::Voice {
     // The main thread's half: what the capture thread drained since the last tick becomes the
     // talking state and the meters. With _captureMutex held.
     void VoiceClient::PumpCapture() {
-        if (!_source->IsRunning()) {
-            _localLevel    = 0.0f;
-            _inputLevel    = 0.0f;
-            _localTalking  = false;
-            _pendingFrames = 0;
-            _pendingSent   = false;
+        // A source may stop on its own (a device unplugged): the capture thread learns it here.
+        RefreshSourceRunning();
+        if (!_sourceRunning) {
+            _localLevel   = 0.0f;
+            _inputLevel   = 0.0f;
+            _localTalking = false;
+            ClearPendingCapture();
             return;
         }
 
@@ -555,6 +577,17 @@ namespace Framework::Voice {
         else if (!gateOpen) {
             _localLevel = FollowEnvelope(_localLevel, 0.0f, _envelopeStep);
         }
+    }
+
+    void VoiceClient::RefreshSourceRunning() {
+        _sourceRunning = _source != nullptr && _source->IsRunning();
+    }
+
+    void VoiceClient::ClearPendingCapture() {
+        _pendingFrames  = 0;
+        _pendingLoudest = 0.0f;
+        _pendingHeard   = 0.0f;
+        _pendingSent    = false;
     }
 
     void VoiceClient::KeepPreRoll(const int16_t *frame) {
@@ -879,5 +912,7 @@ namespace Framework::Voice {
         if (_sessionOpen && !_source->Start()) {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: no microphone; push-to-talk will do nothing");
         }
+        RefreshSourceRunning();
+        ClearPendingCapture();
     }
 } // namespace Framework::Voice

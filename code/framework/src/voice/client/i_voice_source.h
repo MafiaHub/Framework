@@ -20,8 +20,9 @@ namespace Framework::Voice {
     // that already owns an audio device does not open a second one.
     //
     // Start/Stop are called with the relay session rather than at init. ReadFrame runs on
-    // VoiceClient's capture thread, every other method on the main thread; VoiceClient never
-    // calls two of them at once.
+    // VoiceClient's capture thread, every other method on the main thread. VoiceClient never
+    // calls two of them at once, except ListDevices, which may run beside ReadFrame: listing
+    // devices can take long enough to overflow a capture ring, so it must not touch capture state.
     class IVoiceSource {
       public:
         virtual ~IVoiceSource() = default;

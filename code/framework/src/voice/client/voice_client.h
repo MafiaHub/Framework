@@ -246,7 +246,8 @@ namespace Framework::Voice {
         // False outside a session, and inside one when the installed source found no
         // microphone -- the client is listen-only.
         bool HasMicrophone() const {
-            return _source != nullptr && _source->IsRunning();
+            const std::lock_guard capture(_captureMutex);
+            return _sourceRunning;
         }
 
         bool IsTransmitting() const {
@@ -408,6 +409,9 @@ namespace Framework::Voice {
         // The capture thread's loop and its drain of the microphone: gate, denoise, encode, send.
         void RunCapture();
         void DrainCapture(int64_t nowMs);
+        // Main thread, with _captureMutex held: after the source started, stopped or changed.
+        void RefreshSourceRunning();
+        void ClearPendingCapture();
         // Whichever gate the mode uses, closed at once.
         void CutGates();
         void CutPushToTalk();
@@ -469,7 +473,10 @@ namespace Framework::Voice {
         // _captureMutex covers what that thread shares with the main one: the source, the gates, the
         // denoiser, the encoder and the session; the main thread holds it only for a setter or the
         // short session and envelope step of Update. Recursive: a setter that holds it cuts the gates.
-        std::recursive_mutex _captureMutex;
+        mutable std::recursive_mutex _captureMutex;
+        // Whether _source runs, as the main thread last saw it (IVoiceSource is asked on the main thread only):
+        // what the capture thread drains by.
+        bool _sourceRunning = false;
         std::thread _captureThread;
         std::atomic<bool> _captureRun {false};
         // What the capture thread drained since the main thread last looked (PumpCapture).
