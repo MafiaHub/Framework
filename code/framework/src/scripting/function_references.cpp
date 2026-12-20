@@ -196,6 +196,7 @@ namespace Framework::Scripting {
             return it != runtimes.end() ? it->second.name : std::string("a stopped resource");
         }
 
+        // The caller is inside `isolate`, or on the thread that removes runtimes: nothing else keeps the entry alive.
         uint32_t FindRuntime(v8::Isolate *isolate) const {
             const Runtime *runtime = runtimeByIsolate.Find(isolate);
             return runtime != nullptr ? runtime->id : 0;

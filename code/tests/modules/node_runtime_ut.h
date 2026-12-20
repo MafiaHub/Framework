@@ -447,6 +447,58 @@ MODULE(node_runtime, {
         engine.Shutdown();
     });
 
+    IT("opens through OpenCallbackScope the scope CallbackScopeGuard opens, and nothing where there is none", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+
+        std::string error;
+        auto runtime = engine.CreateRuntime(error);
+        NEQUALS(runtime.get(), nullptr);
+
+        NodeTest::Eval(*runtime, "globalThis.order = [];"
+                                 "globalThis.queue = () => {"
+                                 "  process.nextTick(() => order.push('tick'));"
+                                 "  new Promise((resolve) => process.nextTick(resolve)).then(() => order.push('then'));"
+                                 "};"
+                                 "globalThis.take = () => order.splice(0).join();");
+        NodeRuntimeTest::CallGlobal(*runtime, "queue");
+        runtime->Tick();
+        NodeRuntimeTest::CallGlobal(*runtime, "take");
+
+        // No tick between the call and the reading: only the scope closing can have run the queue.
+        std::string withShim;
+        std::string withGuard;
+        bool opened = false;
+        {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Context::Scope contextScope(runtime->GetContext());
+            {
+                const auto scope = Framework::Scripting::OpenCallbackScope(isolate);
+                opened           = scope != nullptr;
+                NodeRuntimeTest::CallGlobal(*runtime, "queue");
+            }
+            withShim = NodeRuntimeTest::CallGlobal(*runtime, "take");
+            {
+                const Framework::Scripting::CallbackScopeGuard scope(isolate);
+                NodeRuntimeTest::CallGlobal(*runtime, "queue");
+            }
+            withGuard = NodeRuntimeTest::CallGlobal(*runtime, "take");
+        }
+        EQUALS(opened, true);
+        STREQUALS(withShim.c_str(), "tick,then");
+        STREQUALS(withGuard.c_str(), withShim.c_str());
+
+        v8::Isolate *isolate = runtime->GetIsolate();
+        runtime.reset();
+        // An isolate with no runtime behind it has no scope to open.
+        EQUALS(Framework::Scripting::OpenCallbackScope(isolate) == nullptr, true);
+
+        engine.Shutdown();
+    });
+
     IT("stops a running worker thread when its runtime is destroyed", {
         Framework::Scripting::NodeEngine engine({});
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);

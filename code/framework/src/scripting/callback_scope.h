@@ -13,6 +13,7 @@
 #include <v8.h>
 
 #include <cstddef>
+#include <memory>
 
 namespace Framework::Scripting {
 
@@ -87,5 +88,20 @@ namespace Framework::Scripting {
         CallbackScopeHost *_host;
         alignas(std::max_align_t) unsigned char _storage[kCallbackScopeStorage];
     };
+
+    // What OpenCallbackScope() gives, under the name it had.
+    using CallbackScope = CallbackScopeGuard;
+
+    /**
+     * Open the scope of the isolate's runtime, or nothing for a runtime without one, as callers outside the
+     * Framework wrote it before CallbackScopeGuard: `const auto scope = OpenCallbackScope(isolate);`. Kept for them;
+     * it allocates, and CallbackScopeGuard on the caller's stack does the same without.
+     */
+    inline std::unique_ptr<CallbackScope> OpenCallbackScope(v8::Isolate *isolate) {
+        if (detail::CallbackScopeHosts().Find(isolate) == nullptr) {
+            return nullptr;
+        }
+        return std::make_unique<CallbackScopeGuard>(isolate);
+    }
 
 } // namespace Framework::Scripting

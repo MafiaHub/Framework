@@ -1056,6 +1056,7 @@ namespace Framework::Scripting {
     }
 
     std::string NodeEngine::GetResourceForIsolate(v8::Isolate *isolate) const {
+        // The caller is inside `isolate`, or on the thread that destroys runtimes: nothing else keeps the entry alive.
         const ResourceRuntime *runtime = _runtimeByIsolate.Find(isolate);
         return runtime != nullptr ? runtime->resourceName : std::string();
     }
