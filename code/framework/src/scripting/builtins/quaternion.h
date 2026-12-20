@@ -8,10 +8,11 @@
 
 #pragma once
 
-#include "../class_cache.h"
+#include "value_classes.h"
 
-#include <v8pp/class.hpp>
-#include <v8pp/property.hpp>
+#include <type_traits>
+#include <v8pp/convert.hpp>
+#include <v8pp/metadata.hpp>
 
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/glm.hpp>
@@ -20,7 +21,6 @@
 
 #include <memory>
 #include <string>
-#include <unordered_map>
 
 namespace Framework::Scripting::Builtins {
 
@@ -28,8 +28,9 @@ namespace Framework::Scripting::Builtins {
     class Vector3;
 
     /**
-     * Quaternion wrapper class for V8 bindings using v8pp.
-     * Provides a clean C++ interface that wraps glm::quat.
+     * The C++ side of the script class Quaternion (value_classes.h): wraps glm::quat.
+     * A script's Quaternion is a script object; this is the copy v8pp makes of it for a
+     * bound function, and what such a function returns to be made into one.
      * Uses (w, x, y, z) order internally matching GLM.
      */
     class Quaternion final {
@@ -125,15 +126,46 @@ namespace Framework::Scripting::Builtins {
             return _quat;
         }
 
-        // V8 Registration
+        // Script side
+        // From what ValueClasses::Read gives, in its order.
+        static Quaternion FromComponents(const double *components) {
+            return Quaternion(static_cast<float>(components[0]), static_cast<float>(components[1]), static_cast<float>(components[2]), static_cast<float>(components[3]));
+        }
+
+        // The script class is ValueClasses'; this publishes it on `global`.
         static void Register(v8::Isolate *isolate, v8::Local<v8::Object> global);
-        static v8pp::class_<Quaternion> &GetClass(v8::Isolate *isolate);
+        // What the generated type declarations say of the class.
+        static void Declare(v8pp::metadata::registry &catalog);
         static v8::Local<v8::Object> NewInstance(v8::Isolate *isolate, const glm::quat &value);
-        static void UnregisterIsolate(v8::Isolate *isolate);
 
       private:
         glm::quat _quat;
-        static ClassCache<Quaternion> _classes;
     };
 
 } // namespace Framework::Scripting::Builtins
+
+namespace v8pp {
+    // By value: a script's Quaternion is a script object, and this type its C++ copy.
+    template <>
+    struct convert<Framework::Scripting::Builtins::Quaternion> {
+        using from_type = Framework::Scripting::Builtins::Quaternion;
+        using to_type   = v8::Local<v8::Object>;
+
+        static bool is_valid(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            return Framework::Scripting::Builtins::ValueClasses::IsInstance(isolate, value, Framework::Scripting::Builtins::ValueClasses::Kind::Quaternion);
+        }
+
+        static from_type from_v8(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            double components[4];
+            Framework::Scripting::Builtins::ValueClasses::ReadOrThrow(isolate, value, Framework::Scripting::Builtins::ValueClasses::Kind::Quaternion, components);
+            return from_type::FromComponents(components);
+        }
+
+        static to_type to_v8(v8::Isolate *isolate, const Framework::Scripting::Builtins::Quaternion &value) {
+            return Framework::Scripting::Builtins::Quaternion::NewInstance(isolate, value.quat());
+        }
+    };
+
+    template <>
+    struct is_wrapped_class<Framework::Scripting::Builtins::Quaternion>: std::false_type {};
+} // namespace v8pp

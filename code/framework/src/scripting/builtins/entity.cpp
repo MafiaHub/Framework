@@ -131,8 +131,7 @@ namespace Framework::Scripting::Builtins {
                 auto rotationGetter = v8::FunctionTemplate::New(isolate, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
                     auto *self = v8pp::class_<Entity>::unwrap_object(info.GetIsolate(), info.This());
                     if (self) {
-                        auto &quatCls = Quaternion::GetClass(info.GetIsolate());
-                        info.GetReturnValue().Set(quatCls.import_external(info.GetIsolate(), new Quaternion(self->GetRotation())));
+                        info.GetReturnValue().Set(Quaternion::NewInstance(info.GetIsolate(), self->GetRotation().quat()));
                     }
                 });
                 auto rotationSetter = v8::FunctionTemplate::New(isolate, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
@@ -140,14 +139,18 @@ namespace Framework::Scripting::Builtins {
                     if (!self || info.Length() < 1)
                         return;
 
-                    auto *vec = v8pp::class_<Vector3>::unwrap_object(info.GetIsolate(), info[0]);
-                    if (vec) {
-                        self->SetRotationFromEuler(*vec);
+                    // A vector or quaternion with a component that is no number is refused by Read's own TypeError.
+                    double components[ValueClasses::kMaxComponents];
+                    if (ValueClasses::IsInstance(info.GetIsolate(), info[0], ValueClasses::Kind::Vector3)) {
+                        if (ValueClasses::Read(info.GetIsolate(), info[0], ValueClasses::Kind::Vector3, components)) {
+                            self->SetRotationFromEuler(Vector3::FromComponents(components));
+                        }
                         return;
                     }
-                    auto *quat = v8pp::class_<Quaternion>::unwrap_object(info.GetIsolate(), info[0]);
-                    if (quat) {
-                        self->SetRotationFromQuaternion(*quat);
+                    if (ValueClasses::IsInstance(info.GetIsolate(), info[0], ValueClasses::Kind::Quaternion)) {
+                        if (ValueClasses::Read(info.GetIsolate(), info[0], ValueClasses::Kind::Quaternion, components)) {
+                            self->SetRotationFromQuaternion(Quaternion::FromComponents(components));
+                        }
                         return;
                     }
                     ThrowTypeError(info.GetIsolate(), "rotation must be a Vector3 (euler degrees) or Quaternion");

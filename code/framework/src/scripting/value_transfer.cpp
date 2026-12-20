@@ -36,7 +36,11 @@ namespace Framework::Scripting {
             return types;
         }
 
-        const std::vector<HostType> kNoHostTypes;
+        // The same, for RegisterScriptType.
+        std::vector<HostType> &ScriptTypes() {
+            static std::vector<HostType> types;
+            return types;
+        }
 
         template <typename T>
         v8::Local<v8::ArrayBufferView> MakeView(v8::Local<v8::ArrayBuffer> buffer, size_t length) {
@@ -309,9 +313,9 @@ namespace Framework::Scripting {
                     return true;
                 }
 
-                // Native-backed objects carry internal fields; a plain object has none and skips the lookups. Checked last:
-                // array buffers and views carry them too.
-                const auto &types = object->InternalFieldCount() > 0 ? HostTypes() : kNoHostTypes;
+                // Native-backed objects carry internal fields; a plain object has none and is asked only whether it is
+                // an instance of a script class. Checked last: array buffers and views carry fields too.
+                const auto &types = object->InternalFieldCount() > 0 ? HostTypes() : ScriptTypes();
                 for (auto it = types.rbegin(); it != types.rend(); ++it) {
                     if (it->copy(_isolate, object, out.bytes)) {
                         out.kind = TransferredValue::Kind::HostObject;
@@ -566,9 +570,11 @@ namespace Framework::Scripting {
             }
 
             v8::MaybeLocal<v8::Value> BuildHostObject(const TransferredValue &value) {
-                for (const auto &type : HostTypes()) {
-                    if (type.name == value.text) {
-                        return type.rebuild(_isolate, _context, value.bytes);
+                for (const auto *types : {&HostTypes(), &ScriptTypes()}) {
+                    for (const auto &type : *types) {
+                        if (type.name == value.text) {
+                            return type.rebuild(_isolate, _context, value.bytes);
+                        }
                     }
                 }
                 return Throw("Unknown host type " + value.text);
@@ -603,6 +609,14 @@ namespace Framework::Scripting {
     void ValueTransfer::RegisterHostType(std::string name, HostCopy copy, HostRebuild rebuild) {
         auto &types = HostTypes();
         // Registering a name again replaces it, so a project can override how a framework type crosses.
+        std::erase_if(types, [&](const HostType &type) {
+            return type.name == name;
+        });
+        types.push_back({std::move(name), std::move(copy), std::move(rebuild)});
+    }
+
+    void ValueTransfer::RegisterScriptType(std::string name, HostCopy copy, HostRebuild rebuild) {
+        auto &types = ScriptTypes();
         std::erase_if(types, [&](const HostType &type) {
             return type.name == name;
         });

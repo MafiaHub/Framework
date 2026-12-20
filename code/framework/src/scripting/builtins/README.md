@@ -53,7 +53,7 @@ capitalized for that reason: `Exports`, not `exports`.
 There are two legitimate `Register` shapes; a builtin uses the one that matches
 what it needs, and nothing else diverges:
 
-- **Value / handle types** — pure v8pp classes attached to a target object:
+- **Value / handle types** — classes attached to a target object:
 
   ```cpp
   static void Register(v8::Isolate *isolate, v8::Local<v8::Object> target);
@@ -62,8 +62,9 @@ what it needs, and nothing else diverges:
   These need nothing from the runtime. The pure value types
   (`Vector2/3/4`, `Quaternion`, `Color`) are registered together by
   `Builtins::RegisterValueTypes`. Handle types (`Entity`, `Player`, `TextLabel`)
-  register individually because they pull in networking/replication and are
-  wired up by the integration layer, not by the value-type helper.
+  are v8pp classes and register individually because they pull in
+  networking/replication and are wired up by the integration layer, not by the
+  value-type helper.
 
 - **Service APIs** — need the context and the `ResourceManager`:
 
@@ -79,6 +80,41 @@ what it needs, and nothing else diverges:
 `RegisterValueTypes` registers **only** the pure value types — its name says so.
 It is the counterpart to `UnregisterAll`, which additionally drops the handle
 types' cached class wrappers on isolate disposal.
+
+## Value types
+
+`Vector2/3/4`, `Quaternion` and `Color` are not v8pp classes. In script they are
+JavaScript classes, defined by the script in `value_classes.cpp` that
+`ValueClasses::Install` runs once per context: components are plain number
+fields (doubles), and every method is script, so `v.x` and `a.add(b)` never
+enter C++. The C++ types of the same names are what a bound function takes and
+returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
+`ValueClasses::New`).
+
+- **Binding a function** needs nothing special: take a `Vector3` by value or by
+  `const &`, return one by value, or use the `glm` types. A `Vector3 *` or a
+  non-const `Vector3 &` parameter does not build: there is no C++ object
+  behind the script's vector to point at.
+- **A `Vector3` parameter accepts instances of the class** (a script's subclass
+  included) and refuses anything else with a `TypeError`. A **`glm::vec3`
+  parameter accepts any object** with the fields, and reads a missing or
+  non-number field as its default.
+- **Components are validated where the value reaches C++**, not where they are
+  assigned: `v.x = "5"` is an ordinary assignment, and passing `v` afterwards is
+  a `TypeError` (`Vector3.x must be a number`; `NaN` is refused too). C++
+  receives floats.
+- **From a raw callback**, ask with `ValueClasses::IsInstance` and
+  `ValueClasses::Read` (which throws that `TypeError` itself and returns false),
+  and build with `Vector3::NewInstance(isolate, glm)`. `v8pp::from_v8<Vector3>`
+  is for v8pp's own use: it throws a C++ exception that leaves a `TypeError`
+  behind (see `ValueClasses::Refused`).
+- **Changing a class** means changing three things together: the script, the
+  type's `Declare` (what the generated type declarations say) and the C++
+  type's own method, which stays for C++ callers. `value_classes_ut.h` lists
+  what every member answers and `scripting_catalog_ut.h` holds the declared
+  surface.
+- **Between resources** a value crosses as its kind and its components
+  (`RegisterTransferTypes`), and arrives as the receiving runtime's class.
 
 ## Color representations
 

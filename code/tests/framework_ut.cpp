@@ -113,6 +113,7 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/run_until_ut.h"
 #include "modules/resource_ut.h"
 #include "modules/timer_context_ut.h"
+#include "modules/value_classes_ut.h"
 // Starts and stops whole servers, which shuts the logger down with each: kept last.
 #include "modules/packet_drain_ut.h"
 #include "modules/server_threading_ut.h"
@@ -188,6 +189,7 @@ int main() {
     UNIT_MODULE(node_runtime);
     UNIT_MODULE(isolate_table);
     UNIT_MODULE(value_transfer);
+    UNIT_MODULE(value_classes);
     UNIT_MODULE(function_references);
     UNIT_MODULE(resource);
     UNIT_MODULE(resource_manager);

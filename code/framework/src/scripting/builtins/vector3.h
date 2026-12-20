@@ -8,20 +8,21 @@
 
 #pragma once
 
-#include "../class_cache.h"
+#include "value_classes.h"
 
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
-#include <unordered_map>
-#include <v8pp/class.hpp>
-#include <v8pp/property.hpp>
+#include <type_traits>
+#include <v8pp/convert.hpp>
+#include <v8pp/metadata.hpp>
 
 namespace Framework::Scripting::Builtins {
 
     /**
-     * Vector3 wrapper class for V8 bindings using v8pp.
-     * Provides a clean C++ interface that wraps glm::vec3.
+     * The C++ side of the script class Vector3 (value_classes.h): wraps glm::vec3.
+     * A script's Vector3 is a script object; this is the copy v8pp makes of it for a
+     * bound function, and what such a function returns to be made into one.
      */
     class Vector3 final {
       public:
@@ -122,15 +123,46 @@ namespace Framework::Scripting::Builtins {
             return _vec;
         }
 
-        // V8 Registration
+        // Script side
+        // From what ValueClasses::Read gives, in its order.
+        static Vector3 FromComponents(const double *components) {
+            return Vector3(static_cast<float>(components[0]), static_cast<float>(components[1]), static_cast<float>(components[2]));
+        }
+
+        // The script class is ValueClasses'; this publishes it on `global`.
         static void Register(v8::Isolate *isolate, v8::Local<v8::Object> global);
-        static v8pp::class_<Vector3> &GetClass(v8::Isolate *isolate);
+        // What the generated type declarations say of the class.
+        static void Declare(v8pp::metadata::registry &catalog);
         static v8::Local<v8::Object> NewInstance(v8::Isolate *isolate, const glm::vec3 &value);
-        static void UnregisterIsolate(v8::Isolate *isolate);
 
       private:
         glm::vec3 _vec;
-        static ClassCache<Vector3> _classes;
     };
 
 } // namespace Framework::Scripting::Builtins
+
+namespace v8pp {
+    // By value: a script's Vector3 is a script object, and this type its C++ copy.
+    template <>
+    struct convert<Framework::Scripting::Builtins::Vector3> {
+        using from_type = Framework::Scripting::Builtins::Vector3;
+        using to_type   = v8::Local<v8::Object>;
+
+        static bool is_valid(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            return Framework::Scripting::Builtins::ValueClasses::IsInstance(isolate, value, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3);
+        }
+
+        static from_type from_v8(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            double components[3];
+            Framework::Scripting::Builtins::ValueClasses::ReadOrThrow(isolate, value, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3, components);
+            return from_type::FromComponents(components);
+        }
+
+        static to_type to_v8(v8::Isolate *isolate, const Framework::Scripting::Builtins::Vector3 &value) {
+            return Framework::Scripting::Builtins::Vector3::NewInstance(isolate, value.vec());
+        }
+    };
+
+    template <>
+    struct is_wrapped_class<Framework::Scripting::Builtins::Vector3>: std::false_type {};
+} // namespace v8pp

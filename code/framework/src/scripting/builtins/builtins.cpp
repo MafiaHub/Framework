@@ -12,37 +12,45 @@
 #include "player.h"
 #include "state_bag.h"
 #include "text_label.h"
+#include "value_classes.h"
 #include "wrapper_cache.h"
 
 #include "../value_transfer.h"
 
+#include <algorithm>
 #include <cstring>
 #include <exception>
-#include <type_traits>
+#include <optional>
+#include <vector>
 
 namespace Framework::Scripting::Builtins {
     namespace {
-        // A value type crosses as its glm value, byte for byte; both sides are this process.
-        template <typename T, typename Glm, const Glm &(T::*Get)() const>
-        void RegisterValueTransfer(const char *name) {
-            static_assert(std::is_trivially_copyable_v<Glm>);
-            ValueTransfer::RegisterHostType(
-                name,
+        // A value type crosses as its kind and its components, the doubles the script holds. One with a component
+        // that is not a number is no value any more, and crosses as the plain object it is.
+        void RegisterValueTransfer() {
+            ValueTransfer::RegisterScriptType(
+                "Value",
                 [](v8::Isolate *isolate, v8::Local<v8::Object> object, std::vector<uint8_t> &bytes) {
-                    T::GetClass(isolate);
-                    const auto value = v8pp::class_<T>::unwrap_object(isolate, object);
-                    if (value == nullptr) {
+                    const std::optional<ValueClasses::Kind> kind = ValueClasses::KindOf(isolate, object);
+                    double components[ValueClasses::kMaxComponents];
+                    if (!kind || !ValueClasses::ReadForTransfer(isolate, object, *kind, components)) {
                         return false;
                     }
-                    const Glm &raw = ((*value).*Get)();
-                    bytes.resize(sizeof(Glm));
-                    std::memcpy(bytes.data(), &raw, sizeof(Glm));
+                    const size_t size = ValueClasses::ComponentCount(*kind) * sizeof(double);
+                    bytes.resize(1 + size);
+                    bytes[0] = static_cast<uint8_t>(*kind);
+                    std::memcpy(bytes.data() + 1, components, size);
                     return true;
                 },
                 [](v8::Isolate *isolate, v8::Local<v8::Context>, const std::vector<uint8_t> &bytes) -> v8::MaybeLocal<v8::Value> {
-                    Glm raw {};
-                    std::memcpy(&raw, bytes.data(), std::min(bytes.size(), sizeof(Glm)));
-                    return T::NewInstance(isolate, raw);
+                    if (bytes.empty() || bytes[0] >= ValueClasses::kKinds) {
+                        isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(isolate, "Unknown value type")));
+                        return {};
+                    }
+                    const ValueClasses::Kind kind = static_cast<ValueClasses::Kind>(bytes[0]);
+                    double components[ValueClasses::kMaxComponents] {};
+                    std::memcpy(components, bytes.data() + 1, std::min(bytes.size() - 1, ValueClasses::ComponentCount(kind) * sizeof(double)));
+                    return ValueClasses::New(isolate, kind, components);
                 });
         }
 
@@ -56,11 +64,7 @@ namespace Framework::Scripting::Builtins {
         }
         registered = true;
 
-        RegisterValueTransfer<Vector2, glm::vec2, &Vector2::vec>("Vector2");
-        RegisterValueTransfer<Vector3, glm::vec3, &Vector3::vec>("Vector3");
-        RegisterValueTransfer<Vector4, glm::vec4, &Vector4::vec>("Vector4");
-        RegisterValueTransfer<Quaternion, glm::quat, &Quaternion::quat>("Quaternion");
-        RegisterValueTransfer<Color, glm::vec4, &Color::vec>("Color");
+        RegisterValueTransfer();
 
         // Bases before the handles derived from them: the transfer tries the newest registration first.
         RegisterHandleTransfer<Entity>("Entity");
@@ -70,11 +74,6 @@ namespace Framework::Scripting::Builtins {
     }
 
     void UnregisterAll(v8::Isolate *isolate) {
-        Vector2::UnregisterIsolate(isolate);
-        Vector3::UnregisterIsolate(isolate);
-        Vector4::UnregisterIsolate(isolate);
-        Quaternion::UnregisterIsolate(isolate);
-        Color::UnregisterIsolate(isolate);
         Entity::UnregisterIsolate(isolate);
         StateBag::UnregisterIsolate(isolate);
         Player::UnregisterIsolate(isolate);
@@ -87,6 +86,7 @@ namespace Framework::Scripting::Builtins {
         v8::HandleScope handleScope(isolate);
         // The cached wrappers go first: v8pp frees the C++ handles behind them.
         WrapperCache::UnregisterIsolate(isolate);
+        ValueClasses::Uninstall(isolate);
         v8pp::cleanup(isolate);
     }
 } // namespace Framework::Scripting::Builtins

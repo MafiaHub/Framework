@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "../class_cache.h"
+#include "value_classes.h"
 
 #include <cstdint>
 #include <glm/glm.hpp>
@@ -16,15 +16,16 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <v8pp/class.hpp>
-#include <v8pp/property.hpp>
+#include <type_traits>
+#include <v8pp/convert.hpp>
+#include <v8pp/metadata.hpp>
 
 namespace Framework::Scripting::Builtins {
 
     /**
-     * Color wrapper class for V8 bindings using v8pp.
-     * Provides a clean C++ interface that wraps glm::vec4 for RGBA colors.
+     * The C++ side of the script class Color (value_classes.h): wraps glm::vec4 for RGBA colors.
+     * A script's Color is a script object; this is the copy v8pp makes of it for a
+     * bound function, and what such a function returns to be made into one.
      * Components are stored as floats in range [0, 1].
      */
     class Color final {
@@ -124,17 +125,48 @@ namespace Framework::Scripting::Builtins {
         uint32_t toRGBA() const; // 0xRRGGBBAA
         uint32_t toARGB() const; // 0xAARRGGBB
 
-        // V8 Registration
+        // Script side
+        // From what ValueClasses::Read gives, in its order.
+        static Color FromComponents(const double *components) {
+            return Color(static_cast<float>(components[0]), static_cast<float>(components[1]), static_cast<float>(components[2]), static_cast<float>(components[3]));
+        }
+
+        // The script class is ValueClasses'; this publishes it on `global`.
         static void Register(v8::Isolate *isolate, v8::Local<v8::Object> global);
-        static v8pp::class_<Color> &GetClass(v8::Isolate *isolate);
+        // What the generated type declarations say of the class.
+        static void Declare(v8pp::metadata::registry &catalog);
         // Wrap a native color as a JS Color, so C++ (e.g. the native SDK) can return
         // one to script. Mirrors Vector3/Quaternion::NewInstance.
         static v8::Local<v8::Object> NewInstance(v8::Isolate *isolate, const glm::vec4 &value);
-        static void UnregisterIsolate(v8::Isolate *isolate);
 
       private:
         glm::vec4 _color;
-        static ClassCache<Color> _classes;
     };
 
 } // namespace Framework::Scripting::Builtins
+
+namespace v8pp {
+    // By value: a script's Color is a script object, and this type its C++ copy.
+    template <>
+    struct convert<Framework::Scripting::Builtins::Color> {
+        using from_type = Framework::Scripting::Builtins::Color;
+        using to_type   = v8::Local<v8::Object>;
+
+        static bool is_valid(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            return Framework::Scripting::Builtins::ValueClasses::IsInstance(isolate, value, Framework::Scripting::Builtins::ValueClasses::Kind::Color);
+        }
+
+        static from_type from_v8(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            double components[4];
+            Framework::Scripting::Builtins::ValueClasses::ReadOrThrow(isolate, value, Framework::Scripting::Builtins::ValueClasses::Kind::Color, components);
+            return from_type::FromComponents(components);
+        }
+
+        static to_type to_v8(v8::Isolate *isolate, const Framework::Scripting::Builtins::Color &value) {
+            return Framework::Scripting::Builtins::Color::NewInstance(isolate, value.vec());
+        }
+    };
+
+    template <>
+    struct is_wrapped_class<Framework::Scripting::Builtins::Color>: std::false_type {};
+} // namespace v8pp

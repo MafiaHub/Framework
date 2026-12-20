@@ -20,6 +20,9 @@
 #include <thread>
 
 #include "modules/fonts_ut.h"
+// The Node half of that file belongs to FrameworkTests: the two engines cannot share a process.
+#define FW_VALUE_CLASSES_NO_NODE
+#include "modules/value_classes_ut.h"
 #ifdef _WIN32
 #include "modules/keybinds_ut.h"
 #endif
@@ -42,6 +45,47 @@ void operator delete(void *block) noexcept {
 void operator delete(void *block, std::size_t) noexcept {
     std::free(block);
 }
+
+namespace ClientValueClasses {
+    // Runs `fn` with the engine's isolate held and its context entered.
+    template <typename Fn>
+    static void In(Framework::Scripting::V8Engine &engine, Fn &&fn) {
+        v8::Isolate *isolate = engine.GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = engine.GetContext();
+        v8::Context::Scope contextScope(context);
+        fn(isolate, context);
+    }
+
+    // The value types and the natives of value_classes_ut.h, as a client's context gets them.
+    static void Install(Framework::Scripting::V8Engine &engine) {
+        In(engine, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            Framework::Scripting::Builtins::RegisterValueTypes(isolate, context->Global());
+            ValueClassesTest::InstallNatives(isolate, context);
+        });
+    }
+
+    static ValueClassesTest::Eval Eval(Framework::Scripting::V8Engine &engine) {
+        return [&engine](const std::string &source) {
+            std::string text;
+            In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+                v8::TryCatch tryCatch(isolate);
+                v8::Local<v8::Script> script;
+                v8::Local<v8::Value> result;
+                if (!v8::Script::Compile(context, v8::String::NewFromUtf8(isolate, source.c_str()).ToLocalChecked()).ToLocal(&script) || !script->Run(context).ToLocal(&result)) {
+                    v8::String::Utf8Value thrown(isolate, tryCatch.Exception());
+                    text = std::string("<threw> ") + (*thrown ? *thrown : "");
+                    return;
+                }
+                v8::String::Utf8Value value(isolate, result);
+                text = *value ? *value : "";
+            });
+            return text;
+        };
+    }
+} // namespace ClientValueClasses
 
 MODULE(client_scripting, {
     IT("restarts packaged client scripts and timers without restarting other resources", {
@@ -303,6 +347,7 @@ MODULE(client_scripting, {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         const auto beforeFirst = std::chrono::steady_clock::now();
         engine.Tick();
+        const auto afterFirst = std::chrono::steady_clock::now();
         EQUALS(engine.Execute("if (fired !== 1) throw Error('first pass: ' + fired);"), true);
 
         // It was re-armed somewhere between those two times, so it is due between one period after each. Counted from
@@ -376,7 +421,6 @@ MODULE(client_scripting, {
         engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         {
-        const auto afterFirst = std::chrono::steady_clock::now();
             Framework::Scripting::ResourceManagerConfig config;
             config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
             config.isClient      = true;
@@ -449,6 +493,50 @@ MODULE(client_scripting, {
         engine.Tick();
         EQUALS(engine.GetLastTimerVisits() <= 1, true);
         engine.Shutdown();
+    });
+    IT("keeps every member of the five value types as a client script saw it", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kVector2, eval).c_str(), "");
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kVector3, eval).c_str(), "");
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kVector4, eval).c_str(), "");
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kQuaternion, eval).c_str(), "");
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kColor, eval).c_str(), "");
+        engine.Shutdown();
+    });
+    IT("converts the value types by value at a client native bound with v8pp", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kNatives, ClientValueClasses::Eval(engine)).c_str(), "");
+        // Registered again in the same context, the classes are the same ones.
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+        STREQUALS(eval("globalThis.before = new Vector3(1, 2, 3); globalThis.Before = Vector3; 0").c_str(), "0");
+        ClientValueClasses::Install(engine);
+        STREQUALS(eval("[Vector3 === Before, before instanceof Vector3, Native.byValue(before), Native.make() instanceof Before].join()").c_str(), "true,true,6,true");
+        engine.Shutdown();
+    });
+    IT("gives a replaced client context value types of its own", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+        STREQUALS(eval("Vector3.prototype.old = 1; Native.make().old").c_str(), "1");
+
+        EQUALS(engine.ResetContext(), true);
+        ClientValueClasses::Install(engine);
+        STREQUALS(eval("[typeof Vector3, String(new Vector3(1, 2, 3).old), String(Native.make().old), Native.make() instanceof Vector3, Native.byValue(new Vector3(1, 2, 3))].join()").c_str(), "function,undefined,undefined,true,6");
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kNatives, eval).c_str(), "");
+        engine.Shutdown();
+
+        // And an engine after that one, whose isolate may sit where the last one did.
+        Framework::Scripting::V8Engine next;
+        EQUALS(next.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(next);
+        STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kVector3, ClientValueClasses::Eval(next)).c_str(), "");
+        next.Shutdown();
     });
 
 });
