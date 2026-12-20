@@ -352,17 +352,14 @@ namespace Framework::Scripting {
             Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Timer limit ({}) reached, ignoring new timer", kMaxTimers);
             return 0;
         }
-        uint32_t id = _nextTimerId++;
-        if (_nextTimerId == 0) {
-            _nextTimerId = 1;
-        }
         // Only once the counter has wrapped can an id still be in use.
-        while (_timers.contains(id)) {
+        uint32_t id = 0;
+        do {
             id = _nextTimerId++;
             if (_nextTimerId == 0) {
                 _nextTimerId = 1;
             }
-        }
+        } while (_timers.contains(id));
         entry->id       = id;
         entry->sequence = _nextTimerSequence++;
         if (!entry->cancelled) {

@@ -187,6 +187,7 @@ namespace Framework::Scripting {
         std::unordered_map<uint32_t, std::unique_ptr<TimerEntry>> _timers;
         // The ones still to fire, soonest first: fire time, creation sequence, id.
         std::set<std::tuple<std::chrono::steady_clock::time_point, uint64_t, uint32_t>> _pendingTimers;
+        // The cancelled and the fired, which the end of the next pass takes out of _timers.
         std::vector<uint32_t> _retiredTimers;
         uint32_t _nextTimerId       = 1;
         uint64_t _nextTimerSequence = 0;
