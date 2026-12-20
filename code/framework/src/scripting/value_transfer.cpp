@@ -463,7 +463,11 @@ namespace Framework::Scripting {
             // repeats the same few names for every record, and making each again means decoding it and looking it up
             // in the string table every time.
             v8::Local<v8::String> Key(const std::string &name) {
-                // Made for the first name: a value without properties, as most arguments are, never clears it.
+                // A value with one object, as a record passed on its own is, makes each of its names once whatever
+                // is kept, and the cache is 3 KB to clear: it is made for the second object with properties.
+                if (_objects < 2) {
+                    return MakeKey(name);
+                }
                 if (!_keys) {
                     _keys.emplace();
                 }
@@ -490,6 +494,9 @@ namespace Framework::Scripting {
             // Writes the copied properties onto `object` as its own, leaving out the one named `skip`. Defined, not
             // assigned: assigning an own "__proto__" would run Object.prototype's setter and replace the prototype.
             v8::MaybeLocal<v8::Value> BuildProperties(v8::Local<v8::Object> object, const TransferredValue &value, const char *skip) {
+                if (!value.properties.empty()) {
+                    ++_objects;
+                }
                 for (const auto &[name, field] : value.properties) {
                     if (skip != nullptr && name == skip) {
                         continue;
@@ -602,6 +609,8 @@ namespace Framework::Scripting {
             v8::Local<v8::Context> _context;
             const TransferFunctions &_functions;
             std::optional<std::array<KeyEntry, kKeyCacheSize>> _keys;
+            // Objects with properties built so far.
+            size_t _objects = 0;
             std::vector<v8::Local<v8::Value>> _elements;
         };
     } // namespace

@@ -249,6 +249,13 @@ MODULE(value_transfer, {
         STREQUALS(NodeTest::Eval(*pair.target, "JSON.stringify(received)").c_str(), "[[1,[2,[3,[]]]],[{\"id\":0,\"tags\":[\"a\",\"b\"]},{\"id\":1,\"tags\":[\"a\",\"b\"]},{\"id\":2,\"tags\":[\"a\",\"b\"]}]]");
     });
 
+    IT("gives an object nested in a record its names, the record's own among them", {
+        ValueTransferTest::Pair pair;
+        // The first object's names are made as they come, later objects' are kept: one name is in both.
+        STREQUALS(ValueTransferTest::Send(pair, "{ id: 1, inner: { id: 2, deeper: { id: 3, name: 'n' }, name: 'm' }, name: 'o', empty: {} }").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "JSON.stringify(received)").c_str(), "{\"id\":1,\"inner\":{\"id\":2,\"deeper\":{\"id\":3,\"name\":\"n\"},\"name\":\"m\"},\"name\":\"o\",\"empty\":{}}");
+    });
+
     IT("replaces a lone surrogate and keeps every other character", {
         ValueTransferTest::Pair pair;
         STREQUALS(ValueTransferTest::Send(pair, "{ text: 'caf\\u00e9 \\ud83d\\ude00 \\ud800!', ['\\u00fcber']: 1 }").c_str(), "");
