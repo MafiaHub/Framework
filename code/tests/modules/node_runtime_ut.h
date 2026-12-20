@@ -22,6 +22,14 @@
 #include <thread>
 
 namespace NodeRuntimeTest {
+    // libnode.dll does not export the built-in snapshot. Chosen out here: a directive inside MODULE's argument is
+    // undefined behaviour, and MSVC rejects it.
+#ifdef _WIN32
+    static constexpr bool kSnapshotReachable = false;
+#else
+    static constexpr bool kSnapshotReachable = true;
+#endif
+
     // Ticks the runtime until `condition` holds or `timeoutMs` passes.
     template <typename Condition>
     static bool TickUntil(Framework::Scripting::NodeRuntime &runtime, Condition &&condition, int timeoutMs = 5000) {
@@ -98,16 +106,14 @@ MODULE(node_runtime, {
         EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(64), 64);
     });
 
-#ifndef _WIN32
-    IT("starts its environments from Node's built-in snapshot", {
+    IT("starts its environments from Node's built-in snapshot, where libnode gives it", {
         Framework::Scripting::NodeEngine engine({});
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
 
-        EQUALS(engine.GetSetupSource().UsesSnapshot(), true);
+        EQUALS(engine.GetSetupSource().UsesSnapshot(), NodeRuntimeTest::kSnapshotReachable);
 
         engine.Shutdown();
     });
-#endif
 
     IT("gives a runtime from the setup source a working Node", {
         Framework::Scripting::NodeEngine engine({});
