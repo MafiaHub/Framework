@@ -142,7 +142,8 @@ process environment already has it. V2's `Platform::IoThreadsFor`.
 
 `V8Engine::ProcessTimers` and `CancelTimer` stop scanning every timer every tick and re-finding each by id
 twice: timers are found by id through a map and due ones through an ordered structure. Order of firing
-(by fire time, then by creation) and behaviour when a callback adds or cancels timers stay as tested.
+(the timers due in one pass run in the order they were created, whichever was due first) and behaviour when
+a callback adds or cancels timers stay as tested.
 
 ### 9. Entity wrappers are cached (visible)
 

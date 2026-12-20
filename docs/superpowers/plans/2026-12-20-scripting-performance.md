@@ -193,7 +193,7 @@
 **Interfaces:**
 - Unchanged public API: `AddTimer`, `CancelTimer`, `ClearResourceTimers`, `ProcessTimers`, `kMaxTimers`.
 
-- [ ] **Step 1: Failing tests** (they should pass today for ordering; add them first to pin behaviour, then one that fails): timers due in the same tick fire by fire time then creation order; a callback that cancels a later due timer prevents it; a callback that adds a 0 ms timer does not run it in the same `ProcessTimers`; an interval re-arms; cancelling inside its own callback stops an interval. Failing one: with 4,000 pending far-future timers and one due, `ProcessTimers` visits at most 2 entries (expose `size_t V8Engine::GetLastTimerVisits() const` for the test).
+- [ ] **Step 1: Failing tests** (they should pass today for ordering; add them first to pin behaviour, then one that fails): timers due in the same tick fire in creation order, whichever was due first; a callback that cancels a later due timer prevents it; a callback that adds a 0 ms timer does not run it in the same `ProcessTimers`; an interval re-arms; cancelling inside its own callback stops an interval. Failing one: with 4,000 pending far-future timers and one due, `ProcessTimers` visits at most 2 entries (expose `size_t V8Engine::GetLastTimerVisits() const` for the test).
 - [ ] **Step 2:** Verify the last fails.
 - [ ] **Step 3: Implement:** `std::unordered_map<uint32_t, std::unique_ptr<TimerEntry>>` by id and a `std::set<std::tuple<time_point, uint64_t /*sequence*/, uint32_t /*id*/>>` of pending timers; collect the due ids first, then run each, looking it up by id.
 - [ ] **Step 4:** `build/bin/FrameworkClientScriptingTests` passes.
