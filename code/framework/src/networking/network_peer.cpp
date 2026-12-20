@@ -44,6 +44,14 @@ namespace Framework::Networking {
         _buildToken = token;
     }
 
+    bool NetworkPeer::SetUnreliableTimeout(uint32_t timeoutMs) {
+        if (_peer == nullptr) {
+            return false;
+        }
+        _peer->SetUnreliableTimeout(static_cast<MafiaNet::TimeMS>(timeoutMs));
+        return true;
+    }
+
     void NetworkPeer::SetIdentifierSalt(std::uint64_t salt) {
         if (salt == _identifierSalt) {
             return;

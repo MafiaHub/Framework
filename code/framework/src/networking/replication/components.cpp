@@ -14,6 +14,8 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 
 namespace Framework::Networking::Replication {
@@ -37,6 +39,151 @@ namespace Framework::Networking::Replication {
             }
             value = static_cast<E>(raw);
             return true;
+        }
+
+        // The quantized Transform codec (MakeTransformCodec with a step): positions in 22 bits a
+        // component (+-2^21 steps), velocities in 16 (+-2^15 steps a second), rotations as the
+        // "smallest three" in 10 bits each. A vector out of range, or not finite, goes as full floats
+        // behind its flag bit, so nothing is ever clamped.
+        constexpr int kQPosBits     = 22;
+        constexpr int32_t kQPosHalf = 1 << (kQPosBits - 1);
+        constexpr int kQVelBits     = 16;
+        constexpr int32_t kQVelHalf = 1 << (kQVelBits - 1);
+        constexpr int kQRotBits     = 10;
+        constexpr float kQRotRange  = 0.70710678f; // the largest a component other than the largest can be
+        // Even, so that 0 has an exact code (the middle one).
+        constexpr uint32_t kQRotMaxCode = (1u << kQRotBits) - 2;
+
+        // The low `bits` of `value`, least significant byte first whatever the host's byte order.
+        void PutBits(MafiaNet::BitStream &out, uint32_t value, int bits) {
+            const unsigned char bytes[4] = {static_cast<unsigned char>(value), static_cast<unsigned char>(value >> 8), static_cast<unsigned char>(value >> 16), static_cast<unsigned char>(value >> 24)};
+            out.WriteBits(bytes, static_cast<MafiaNet::BitSize_t>(bits));
+        }
+
+        bool GetBits(MafiaNet::BitStream &in, uint32_t &value, int bits) {
+            unsigned char bytes[4] = {0, 0, 0, 0};
+            if (!in.ReadBits(bytes, static_cast<MafiaNet::BitSize_t>(bits))) {
+                return false;
+            }
+            value = static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) | (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
+            return true;
+        }
+
+        bool FitsSigned(float value, int32_t half) {
+            if (!std::isfinite(value)) {
+                return false;
+            }
+            const float rounded = std::round(value);
+            return rounded >= -static_cast<float>(half) && rounded < static_cast<float>(half);
+        }
+
+        // In whole steps of `step` world units, or as full floats when a component does not fit.
+        void WriteQVec3(MafiaNet::BitStream &out, const glm::vec3 &value, float step, int bits, int32_t half) {
+            const glm::vec3 q = value / step;
+            if (FitsSigned(q.x, half) && FitsSigned(q.y, half) && FitsSigned(q.z, half)) {
+                out.Write(true);
+                PutBits(out, static_cast<uint32_t>(static_cast<int32_t>(std::lround(q.x)) + half), bits);
+                PutBits(out, static_cast<uint32_t>(static_cast<int32_t>(std::lround(q.y)) + half), bits);
+                PutBits(out, static_cast<uint32_t>(static_cast<int32_t>(std::lround(q.z)) + half), bits);
+            }
+            else {
+                out.Write(false);
+                WriteVec3(out, value);
+            }
+        }
+
+        bool ReadQVec3(MafiaNet::BitStream &in, glm::vec3 &value, float step, int bits, int32_t half) {
+            bool quantized = false;
+            if (!in.Read(quantized)) {
+                return false;
+            }
+            if (!quantized) {
+                return ReadVec3(in, value);
+            }
+            uint32_t x = 0, y = 0, z = 0;
+            if (!GetBits(in, x, bits) || !GetBits(in, y, bits) || !GetBits(in, z, bits)) {
+                return false;
+            }
+            value.x = static_cast<float>(static_cast<int32_t>(x) - half) * step;
+            value.y = static_cast<float>(static_cast<int32_t>(y) - half) * step;
+            value.z = static_cast<float>(static_cast<int32_t>(z) - half) * step;
+            return true;
+        }
+
+        void WriteQRotation(MafiaNet::BitStream &out, const glm::quat &rotation) {
+            float c[4] = {rotation.x, rotation.y, rotation.z, rotation.w};
+            // The norm in double: a finite but huge quaternion (past 1.8e19) would overflow in float.
+            const double length = std::sqrt(static_cast<double>(c[0]) * c[0] + static_cast<double>(c[1]) * c[1] + static_cast<double>(c[2]) * c[2] + static_cast<double>(c[3]) * c[3]);
+            if (!std::isfinite(length) || length < 1e-6) {
+                // A zero or broken rotation goes as the identity.
+                c[0] = c[1] = c[2] = 0.0f;
+                c[3]               = 1.0f;
+            }
+            else {
+                for (float &component : c) {
+                    component = static_cast<float>(component / length);
+                }
+            }
+            int largest = 0;
+            for (int i = 1; i < 4; ++i) {
+                if (std::fabs(c[i]) > std::fabs(c[largest])) {
+                    largest = i;
+                }
+            }
+            // q and -q are the same rotation: the largest is sent positive, and left out.
+            const float sign = c[largest] < 0.0f ? -1.0f : 1.0f;
+            PutBits(out, static_cast<uint32_t>(largest), 2);
+            for (int i = 0; i < 4; ++i) {
+                if (i == largest) {
+                    continue;
+                }
+                const float v = std::clamp(c[i] * sign, -kQRotRange, kQRotRange);
+                PutBits(out, static_cast<uint32_t>(std::lround((v + kQRotRange) / (2.0f * kQRotRange) * static_cast<float>(kQRotMaxCode))), kQRotBits);
+            }
+        }
+
+        bool ReadQRotation(MafiaNet::BitStream &in, glm::quat &rotation) {
+            uint32_t largest = 0;
+            if (!GetBits(in, largest, 2)) {
+                return false;
+            }
+            float c[4] = {0, 0, 0, 0};
+            float sum  = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                if (i == static_cast<int>(largest)) {
+                    continue;
+                }
+                uint32_t raw = 0;
+                if (!GetBits(in, raw, kQRotBits) || raw > kQRotMaxCode) {
+                    return false;
+                }
+                c[i] = static_cast<float>(raw) / static_cast<float>(kQRotMaxCode) * (2.0f * kQRotRange) - kQRotRange;
+                sum += c[i] * c[i];
+            }
+            // The three smallest components of a unit quaternion square to at most 0.75 (0.7531 at
+            // worst once quantized): past that the stream is broken or hostile.
+            if (sum > 0.76f) {
+                return false;
+            }
+            c[largest] = std::sqrt(std::max(0.0f, 1.0f - sum));
+            rotation.x = c[0];
+            rotation.y = c[1];
+            rotation.z = c[2];
+            rotation.w = c[3];
+            return true;
+        }
+
+        MafiaNet::ecs::Codec QuantizedTransformCodec(float step) {
+            return MafiaNet::ecs::Codec::Of<Transform>(
+                [step](const Transform &value, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
+                    WriteQVec3(out, value.position, step, kQPosBits, kQPosHalf);
+                    WriteQVec3(out, value.velocity, step, kQVelBits, kQVelHalf);
+                    WriteQRotation(out, value.rotation);
+                },
+                [step](Transform &value, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
+                    return ReadQVec3(in, value.position, step, kQPosBits, kQPosHalf) && ReadQVec3(in, value.velocity, step, kQVelBits, kQVelHalf) && ReadQRotation(in, value.rotation);
+                },
+                TransformCodecTag(step));
         }
 
         MafiaNet::ecs::Codec TransformCodec() {
@@ -207,5 +354,23 @@ namespace Framework::Networking::Replication {
 
         RegisterStateBag(world);
         RegisterNametag(world);
+    }
+
+    bool IsValidTransformQuantizationStep(float step) {
+        return step == 0.0f || (std::isfinite(step) && step > 0.0f);
+    }
+
+    std::string TransformCodecTag(float quantizationStep) {
+        if (!(quantizationStep > 0.0f)) {
+            return {};
+        }
+        // The shortest text that reads back as the same float, so equal steps give equal tags.
+        char text[32];
+        const auto written = std::to_chars(text, text + sizeof(text), quantizationStep);
+        return "fw.transform.q:" + std::string(text, written.ptr);
+    }
+
+    MafiaNet::ecs::Codec MakeTransformCodec(float quantizationStep) {
+        return quantizationStep > 0.0f ? QuantizedTransformCodec(quantizationStep) : TransformCodec();
     }
 } // namespace Framework::Networking::Replication

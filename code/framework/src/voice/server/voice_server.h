@@ -114,6 +114,14 @@ namespace Framework::Voice {
         void SetMaxTalkersPerListener(uint32_t count);
         uint32_t GetMaxTalkersPerListener() const;
 
+        // The relay packs what it forwards to one listener into one datagram per `maxDelayMs`
+        // (RakVoice::SetRelayBatching) instead of one per frame: fewer datagrams for the network thread
+        // in a crowd, for at most that much more latency. Every client must read batches. 0, the
+        // default, relays each frame alone. Before Init: false once the relay is attached, and false for
+        // anything but 0 when this MafiaNet build has no relay batching (RAKVOICE_HAS_RELAY_BATCHING).
+        bool SetRelayBatching(uint32_t maxDelayMs);
+        uint32_t GetRelayBatching() const;
+
         // The radius a voice tier carries, likewise mirrored. <= 0 makes the tier carry the
         // server-wide range.
         void SetTierRange(VoiceTier tier, float meters);
@@ -183,6 +191,8 @@ namespace Framework::Voice {
         VoiceRouter::RelayTable _tableScratch;
         // Someone started talking since the table was built; see PublishRelayTable.
         bool _talkerStarted = false;
+        // See SetRelayBatching; applied when Init attaches the relay.
+        uint32_t _relayBatchMs = 0;
         // Every player heard this session: the relay can only forward for a talker in the table,
         // so it covers everyone who has spoken, not just who is talking now. A talker's very
         // first frame lands before they are in it and is dropped.

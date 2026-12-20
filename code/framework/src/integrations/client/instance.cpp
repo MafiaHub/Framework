@@ -658,10 +658,14 @@ namespace Framework::Integrations::Client {
     void Instance::InitNetworkingMessages() {
         const auto net = _networkingEngine->GetNetworkClient();
         net->SetIdentifierSalt(_opts.rpcIdentifierSalt);
+        // The server's step, or the replication protocols differ (see InstanceOptions).
+        if (auto *replication = net->GetReplicationManager(); replication == nullptr || !replication->SetTransformQuantization(_opts.transformQuantizationStep)) {
+            Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("Transform quantization step {} was not applied; the server will refuse this client if it uses another", _opts.transformQuantizationStep);
+        }
         // Build gate: the token rides the session request (ClientIdentity::buildToken); the server
         // refuses a mismatch, which NetworkClient reports as WRONG_VERSION.
         if (_opts.verifyBuildToken) {
-            net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(_opts.gameName, _opts.gameVersion, Utils::Version::rel, _opts.modVersion, _opts.rpcIdentifierSalt));
+            net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(_opts.gameName, _opts.gameVersion, Utils::Version::rel, _opts.modVersion, _opts.rpcIdentifierSalt, Framework::Networking::Replication::TransformCodecTag(_opts.transformQuantizationStep)));
         }
         else {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Build token verification DISABLED; connecting to any server version");

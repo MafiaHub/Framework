@@ -14,6 +14,7 @@
 #include "world.h"
 
 #include <mafianet/ecs.h>
+#include <mafianet/interest_grid.h>
 #include <mafianet/peer_interface.h>
 
 #include <flecs.h>
@@ -86,6 +87,15 @@ namespace Framework::Networking::Replication {
         // Configuration of MafiaNet's replication, before or after Start (setting it again updates it).
         void ConfigureServer(const std::function<void(MafiaNet::ecs::ServerConfig &)> &edit);
         void ConfigureClient(const std::function<void(MafiaNet::ecs::ClientConfig &)> &edit);
+
+        // How Transform travels (MakeTransformCodec): 0, the default, as full floats; above 0, quantized
+        // to that step in world units. Part of the protocol, so both peers must set the same step before
+        // Start; it holds across a client's reconnections. False, and nothing changes, for an invalid
+        // step or once the protocol is frozen.
+        bool SetTransformQuantization(float step);
+        float GetTransformQuantization() const {
+            return _transformQuantizationStep;
+        }
 
         bool IsServer() const {
             return _isServer;
@@ -165,6 +175,12 @@ namespace Framework::Networking::Replication {
         }
         // Holds a type to each entity's own streaming range instead of the viewer's.
         void SetInterestUsesEntityRange(uint32_t typeId, bool usesEntityRange);
+        // A viewer whose own moves are small has its view rebuilt only once every `passes` passes, unless
+        // it moved more than `moveFraction` of its stream-out margin (MafiaNet::InterestGrid::
+        // SetObserverRefresh): something entering range can then appear up to `passes` - 1 passes late.
+        // Unset, the grid's own default (1, 0) rebuilds every pass. Before or after Start.
+        void SetObserverRefresh(uint32_t passes, float moveFraction);
+
         // How far past its streaming range an entity stays in view, as a fraction of the range.
         void SetInterestStreamOutMargin(float fraction) {
             _streamOutMargin = fraction;
@@ -222,7 +238,10 @@ namespace Framework::Networking::Replication {
         std::unordered_map<uint32_t, uint16_t> _categories;
         std::unordered_map<uint16_t, uint32_t> _categoryLimits;
         std::unordered_map<uint16_t, bool> _categoryUsesEntityRange;
+        std::optional<MafiaNet::ObserverRefresh> _observerRefresh;
         bool _categoriesApplied = false;
+
+        float _transformQuantizationStep = 0.0f;
 
         mutable std::mutex _viewersMutex;
         std::unordered_map<MafiaNet::PeerGuid, EntityId> _viewers;

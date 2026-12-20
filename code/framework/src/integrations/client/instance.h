@@ -105,6 +105,12 @@ namespace Framework::Integrations::Client {
 
         bool verifyBuildToken = true; // false bypasses the build/version mismatch challenge
 
+        // How Transform travels: 0 as full floats, above 0 quantized to that step in world units (see
+        // Replication::MakeTransformCodec). Part of the protocol: it must be the server's
+        // InstanceOptions::transformQuantizationStep, and it joins the build token, so a client built
+        // with another step is refused as WRONG_VERSION.
+        float transformQuantizationStep = 0.0f;
+
         // Deployment salt keying every RPC identifier (see networking/rpc/rpc_identifier.h). Must be
         // the same on client and server; a release build sets it from its own secret.
         uint64_t rpcIdentifierSalt = Framework::Networking::RPC::kDefaultIdentifierSalt;
