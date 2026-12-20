@@ -298,8 +298,12 @@ namespace Framework::Scripting::Builtins {
         world.observer<const MafiaNet::ecs::Remote>("fw::Scripting::WrapperLeaving").with<MafiaNet::ecs::Despawning>().event(flecs::OnAdd).each([](flecs::entity, const MafiaNet::ecs::Remote &remote) {
             WrapperCache::Forget(remote.networkId);
         });
-        world.observer<const MafiaNet::ecs::Remote>(kGone).event(flecs::OnRemove).each([](flecs::entity, const MafiaNet::ecs::Remote &remote) {
-            WrapperCache::Forget(remote.networkId);
+        world.observer<const MafiaNet::ecs::Remote>(kGone).event(flecs::OnRemove).each([](flecs::entity entity, const MafiaNet::ecs::Remote &remote) {
+            // A despawning one was forgotten as it left, and nothing has been kept for it since. The entity may
+            // be back in view by now, as a new one with the same id, and what is kept under that id is its.
+            if (!entity.has<MafiaNet::ecs::Despawning>()) {
+                WrapperCache::Forget(remote.networkId);
+            }
         });
     }
 

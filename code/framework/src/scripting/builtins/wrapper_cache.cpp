@@ -98,8 +98,8 @@ namespace Framework::Scripting::Builtins {
         }
         // Not left noted when nothing came of it, unless an object made before is still there.
         const auto nothingMade = [&] {
-            for (const auto &family : wrappers.objects) {
-                if (family.contains(id)) {
+            for (const auto &objects : wrappers.objects) {
+                if (objects.contains(id)) {
                     return;
                 }
             }

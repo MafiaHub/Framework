@@ -610,4 +610,52 @@ MODULE(entity_handle, {
         EQUALS(leavingKept, false);
         EQUALS(stayingKept, true);
     });
+    // Its old copy is still drawn, despawning, when the entity comes back into view as a new one with the same id.
+    IT("keeps the object of an entity that streamed back in when its old copy is deleted", {
+        flecs::world world;
+        Framework::Scripting::Builtins::Entity::ForgetStreamedOut(world);
+        const uint64_t id   = 0x100000007ull;
+        flecs::entity first = world.entity().set<MafiaNet::ecs::Remote>({id});
+
+        Framework::Scripting::NodeEngine engine;
+        engine.Init();
+        std::string error;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> runtime = engine.CreateRuntime(error);
+        bool forgotLeaving = false, keptReturned = false, forgotDeleted = false;
+        {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Context::Scope contextScope(runtime->GetContext());
+            const auto wrap = [&](uint64_t wrapped) {
+                return Framework::Scripting::Builtins::WrapperCache::Get(
+                    isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, wrapped,
+                    [](v8::Local<v8::Object>) {
+                        return true;
+                    },
+                    [&]() -> v8::Local<v8::Value> {
+                        return v8::Object::New(isolate);
+                    });
+            };
+            const v8::Local<v8::Value> old = wrap(id);
+            first.add<MafiaNet::ecs::Despawning>();
+            const v8::Local<v8::Value> returned = wrap(id);
+            forgotLeaving                       = !old->StrictEquals(returned);
+
+            flecs::entity second = world.entity().set<MafiaNet::ecs::Remote>({id});
+            first.destruct();
+            keptReturned = returned->StrictEquals(wrap(id));
+
+            // One deleted without having despawned first (a disconnect) is forgotten by its Remote.
+            second.destruct();
+            forgotDeleted = !returned->StrictEquals(wrap(id));
+        }
+        Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
+        runtime.reset();
+        engine.Shutdown();
+        EQUALS(forgotLeaving, true);
+        EQUALS(keptReturned, true);
+        EQUALS(forgotDeleted, true);
+    });
 });
