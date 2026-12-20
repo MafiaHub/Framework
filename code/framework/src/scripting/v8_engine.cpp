@@ -296,9 +296,7 @@ namespace Framework::Scripting {
     }
 
     void V8Engine::InstallGlobals() {
-        auto engineContext = GetContext();
-        auto engineKey     = v8::Private::ForApi(_isolate, v8::String::NewFromUtf8Literal(_isolate, "Framework.v8Engine"));
-        (void)engineContext->Global()->SetPrivate(engineContext, engineKey, v8::External::New(_isolate, this)).FromMaybe(false);
+        GetContext()->SetAlignedPointerInEmbedderData(kContextEngineIndex, this, v8::kEmbedderDataTypeTagDefault);
         v8::Local<v8::Context> context = _context.Get(_isolate);
         v8::Local<v8::Object> global   = context->Global();
 
@@ -696,12 +694,10 @@ namespace Framework::Scripting {
     V8Engine *V8Engine::FromContext(v8::Local<v8::Context> context) {
         if (context.IsEmpty())
             return nullptr;
-        auto *isolate = v8::Isolate::GetCurrent();
-        auto key      = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "Framework.v8Engine"));
-        v8::Local<v8::Value> value;
-        if (!context->Global()->GetPrivate(context, key).ToLocal(&value) || !value->IsExternal())
+        // A context no engine set up has nothing at the index, or no such index.
+        if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kContextEngineIndex))
             return nullptr;
-        return static_cast<V8Engine *>(value.As<v8::External>()->Value());
+        return static_cast<V8Engine *>(context->GetAlignedPointerFromEmbedderData(kContextEngineIndex, v8::kEmbedderDataTypeTagDefault));
     }
 
     void V8Engine::OnPromiseReject(v8::PromiseRejectMessage message) {

@@ -92,6 +92,8 @@ namespace {
         {"export call, 2 numbers", "exportNumbers", kCrossingLoop, [](double n) { return n * (n - 1) / 2 + 2 * n; }, nullptr, true},
         {"export call, small record", "exportRecord", kCrossingLoop, [](double n) { return 100 * n; }, nullptr, true},
         {"export call, Vector3", "exportVector", kCrossingLoop, [](double n) { return 0.25 * n; }, nullptr, true},
+        {"export call, function", "exportFunction", kCrossingLoop, [](double n) { return n; }},
+        {"export call, object with a method", "exportMethod", kCrossingLoop, [](double n) { return n; }},
         {"new Vector3(1,2,3)", "construct", kBindingLoop, [](double) { return 6.0; }},
         {"a.add(b)", "add", kBindingLoop, [](double n) { return 1 + 0.5 * n; }},
         {"v.x read", "readX", kBindingLoop, [](double n) { return 0.5 * n; }},
@@ -107,6 +109,8 @@ namespace {
         Exports.register('sum', (a, b) => a + b);
         Exports.register('health', (record) => record.health);
         Exports.register('height', (vector) => vector.y);
+        Exports.register('take', (callback) => typeof callback === 'function' ? 1 : 0);
+        Exports.register('takeMethod', (target) => typeof target.run === 'function' ? 1 : 0);
     )";
 
     const char *kThirdScript = R"(
@@ -123,6 +127,8 @@ namespace {
         const a = new Vector3(1, 2, 3);
         const b = new Vector3(0.5, 0.25, 0.125);
         const record = { id: 7, name: 'player7', health: 100 };
+        const callback = () => 1;
+        const target = { run() { return 1; } };
         globalThis.__bench = {
             handledSame() { return handled; },
             handledOther() { return callee.handled(); },
@@ -131,6 +137,8 @@ namespace {
             emitOther(n) { for (let i = 0; i < n; ++i) Events.emit('benchOther', i); return n; },
             emitAlternating(n) { for (let i = 0; i < n; ++i) Events.emit((i & 1) ? 'benchThird' : 'benchOther', i); return n; },
             exportVector(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.height(b); return sum; },
+            exportFunction(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.take(callback); return sum; },
+            exportMethod(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.takeMethod(target); return sum; },
             exportNumbers(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.sum(i, 2); return sum; },
             exportRecord(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.health(record); return sum; },
             construct(n) { let last; for (let i = 0; i < n; ++i) last = new Vector3(1, 2, 3); return last.x + last.y + last.z; },
@@ -352,7 +360,7 @@ int main(int, char **argv) {
     // Next to the executable, so inside the build tree.
     const std::filesystem::path resources = std::filesystem::absolute(argv[0]).parent_path() / "scripting_bench_resources";
     std::filesystem::remove_all(resources);
-    WriteResource(resources, kCallee, "\"exports\":[\"handled\",\"sum\",\"health\",\"height\"]", kCalleeScript);
+    WriteResource(resources, kCallee, "\"exports\":[\"handled\",\"sum\",\"health\",\"height\",\"take\",\"takeMethod\"]", kCalleeScript);
     WriteResource(resources, kThird, "\"exports\":[\"handled\"]", kThirdScript);
     WriteResource(resources, kCaller, "\"resourceDependencies\":[{\"name\":\"bench-callee\"},{\"name\":\"bench-third\"}]", kCallerScript);
 

@@ -334,6 +334,23 @@ MODULE(client_scripting, {
         engine.Shutdown();
         vfs.Unmount("spinner.zip");
     });
+    IT("finds the engine from its context, and none from a context it did not set up", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::V8Engine *ofOwn    = nullptr;
+        Framework::Scripting::V8Engine *ofOther  = &engine;
+        Framework::Scripting::V8Engine *ofCalled = nullptr;
+        ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            ofOwn    = Framework::Scripting::V8Engine::FromContext(context);
+            ofCalled = Framework::Scripting::V8Engine::FromContext(context);
+            ofOther  = Framework::Scripting::V8Engine::FromContext(v8::Context::New(isolate));
+        });
+        EQUALS(ofOwn, &engine);
+        EQUALS(ofCalled, &engine);
+        EQUALS(ofOther, static_cast<Framework::Scripting::V8Engine *>(nullptr));
+        engine.Shutdown();
+    });
+
     IT("fires client timers due in one pass in the order they were created", {
         Framework::Scripting::V8Engine engine;
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);

@@ -127,6 +127,9 @@ namespace Framework::Scripting {
         // Queue failures while JS is executing; dispatch after it unwinds.
         void OnPromiseReject(v8::PromiseRejectMessage message);
         static V8Engine *FromContext(v8::Local<v8::Context> context);
+        // Where an engine's context points back to it (v8::Context::SetAlignedPointerInEmbedderData). Index 0 is
+        // the inspector's; a mod that keeps something in a client context takes another.
+        static constexpr int kContextEngineIndex = 1;
 
         v8::Local<v8::Private> PromiseOwnerKey() const {
             return _promiseOwnerKey.Get(_isolate);

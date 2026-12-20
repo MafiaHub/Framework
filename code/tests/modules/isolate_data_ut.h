@@ -9,6 +9,7 @@
 #pragma once
 
 #include "scripting/isolate_data.h"
+#include "scripting/isolate_private.h"
 #include "scripting/node_engine.h"
 #include "scripting/node_runtime.h"
 
@@ -110,6 +111,36 @@ MODULE(isolate_data, {
         IsolateDataTest::Numbers().Erase(isolate);
         IsolateDataTest::Numbers().Erase(isolate, &value);
         EQUALS(value, 1);
+    });
+
+    IT("gives the API's private symbol of a name, the same each time and each isolate its own", {
+        IsolateDataTest::Pair pair;
+        static const Framework::Scripting::IsolatePrivate key("fw::isolateDataTest");
+        bool sameAsApi = false, sameAgain = false, readsWhatApiSet = false;
+        for (Framework::Scripting::NodeRuntime *runtime : {pair.first.get(), pair.second.get(), pair.first.get()}) {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Local<v8::Context> context = runtime->GetContext();
+            v8::Context::Scope contextScope(context);
+
+            const v8::Local<v8::Private> api    = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "fw::isolateDataTest"));
+            const v8::Local<v8::Private> first  = key.Get(isolate);
+            const v8::Local<v8::Private> second = key.Get(isolate);
+            sameAsApi                           = first == api;
+            sameAgain                           = first == second;
+            // A property set under the API's symbol is read under the kept one.
+            v8::Local<v8::Object> object = v8::Object::New(isolate);
+            object->SetPrivate(context, api, v8::True(isolate)).Check();
+            readsWhatApiSet = object->HasPrivate(context, second).FromMaybe(false);
+            if (!sameAsApi || !sameAgain || !readsWhatApiSet) {
+                break;
+            }
+        }
+        EQUALS(sameAsApi, true);
+        EQUALS(sameAgain, true);
+        EQUALS(readsWhatApiSet, true);
     });
 
     IT("keeps a pointer whose key is past the ones kept in the block", {

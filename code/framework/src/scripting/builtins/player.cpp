@@ -7,6 +7,7 @@
  */
 
 #include "player.h"
+#include "../isolate_private.h"
 #include "../scripting_catalog.h"
 
 #include <core_modules.h>
@@ -198,7 +199,8 @@ namespace Framework::Scripting::Builtins {
         }
         // What `make` made, or was found to make, carries this: an Entity handle of the player without it may be
         // of another class (the plain Entity an entityStateChange was given).
-        const v8::Local<v8::Private> madeAsPlayer = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "fw::ScriptPlayer"));
+        static const IsolatePrivate madeAsPlayerKey("fw::ScriptPlayer");
+        const v8::Local<v8::Private> madeAsPlayer = madeAsPlayerKey.Get(isolate);
         const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
         // The player of this id as it is now, which the cache gives again without asking while that is what it
         // last gave. An object that could not be marked is asked about again, so it is not remembered as one.

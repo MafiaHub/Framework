@@ -11,6 +11,7 @@
 #include "callback_scope.h"
 #include "engine_helpers.h"
 #include "isolate_data.h"
+#include "isolate_private.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
 
@@ -296,7 +297,7 @@ namespace Framework::Scripting {
 
         void ExportFunction(uint32_t runtime, v8::Isolate *isolate, v8::Local<v8::Function> function, v8::Local<v8::Object> holder, TransferredValue &out) {
             v8::Local<v8::Context> context = isolate->GetCurrentContext();
-            v8::Local<v8::Private> key     = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "framework.functionReference"));
+            v8::Local<v8::Private> key     = ReferenceKey(isolate);
             DropRetired(runtime);
 
             // A stand-in carries the id of the export it forwards to: sending it on refers to the original instead of
@@ -371,14 +372,23 @@ namespace Framework::Scripting {
             return name;
         }
 
+        // The private symbols below are asked for on every function that crosses: each is kept per isolate.
         static v8::Local<v8::Private> ExportNameKey(v8::Isolate *isolate) {
-            return v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "framework.exportName"));
+            static const IsolatePrivate key("framework.exportName");
+            return key.Get(isolate);
+        }
+
+        // On a function, the id of the export it is or stands in for.
+        static v8::Local<v8::Private> ReferenceKey(v8::Isolate *isolate) {
+            static const IsolatePrivate key("framework.functionReference");
+            return key.Get(isolate);
         }
 
         // The table of methods an object has had exported, function to export id, kept on the object itself. Empty
         // when the object takes no private properties.
         static v8::Local<v8::Map> MethodsOf(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> holder) {
-            v8::Local<v8::Private> key = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "framework.methodReferences"));
+            static const IsolatePrivate methodReferences("framework.methodReferences");
+            v8::Local<v8::Private> key = methodReferences.Get(isolate);
             v8::Local<v8::Value> existing;
             if (holder->GetPrivate(context, key).ToLocal(&existing) && existing->IsMap()) {
                 return existing.As<v8::Map>();
@@ -469,7 +479,7 @@ namespace Framework::Scripting {
             if (!v8::Function::New(context, CallStandIn, CallbackData(isolate, standIn->key)).ToLocal(&function)) {
                 return {};
             }
-            v8::Local<v8::Private> key = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "framework.functionReference"));
+            v8::Local<v8::Private> key = ReferenceKey(isolate);
             function->SetPrivate(context, key, v8::Number::New(isolate, static_cast<double>(id))).Check();
             standIn->handle.Reset(isolate, function);
             standIn->handle.SetWeak(standIn.get(), OnStandInCollected, v8::WeakCallbackType::kParameter);
