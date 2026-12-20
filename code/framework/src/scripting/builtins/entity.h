@@ -10,10 +10,12 @@
 
 #include "quaternion.h"
 #include "vector3.h"
+#include "wrapper_cache.h"
 
 #include "../class_cache.h"
 
 #include <core_modules.h>
+#include <function2/function2.hpp>
 #include <networking/replication/components.h>
 #include <networking/replication/replication_manager.h>
 #include <networking/replication/world.h>
@@ -101,6 +103,37 @@ namespace Framework::Scripting::Builtins {
         static void Register(v8::Isolate *isolate, v8::Local<v8::Object> global);
 
         static void UnregisterIsolate(v8::Isolate *isolate);
+
+        // The script object for the entity in this isolate, as a T (Entity or a handle derived from it): the one
+        // made before while it is a T and names the entity the id names now, a new one in its place otherwise
+        // (see WrapperCache). So a script is given the same object each time, and one made as a base class
+        // gives way to the derived class asked for later. Like the constructor, it takes no handle and wraps an
+        // id whose entity is gone; whatever T's constructor throws comes through.
+        template <typename T>
+        static v8::Local<v8::Value> Wrap(v8::Isolate *isolate, uint64_t networkId) {
+            v8pp::class_<T> &cls                      = T::GetClass(isolate);
+            const std::optional<uint64_t> incarnation = IncarnationOf(networkId);
+            return WrapperCache::Get(
+                isolate, WrapperCache::Family::Entity, networkId,
+                [&](v8::Local<v8::Object> cached) {
+                    const T *handle = v8pp::class_<T>::unwrap_object(isolate, cached);
+                    return handle != nullptr && handle->GetIncarnation() == incarnation;
+                },
+                [&]() -> v8::Local<v8::Value> {
+                    return cls.import_external(isolate, new T(networkId));
+                });
+        }
+
+        // The same for an object something else makes (a game's WrapScriptEntity): the cached one when it is
+        // any Entity handle naming the entity the id names now, what `make` returns otherwise.
+        static v8::Local<v8::Value> WrapWith(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make);
+
+        // Whether the object is an Entity handle (of any derived class) naming the entity the id names now.
+        static bool IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId);
+
+        // Client: has the world forget an entity's cached objects when it streams out (WrapperCache::Forget).
+        // Once per world; asking again changes nothing.
+        static void ForgetStreamedOut(flecs::world &world);
 
         // What `new T(id)` runs in a script, for T an Entity or a handle derived from it: unlike a
         // wrapper made natively, it refuses an id that names no entity, since a script that types one

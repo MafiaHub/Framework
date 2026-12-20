@@ -12,9 +12,12 @@
 //
 // Two resources run from disk, each in its own runtime, set up as a server sets them up. The loops
 // are script, written against the public API; only what a mod would bind itself (a native returning
-// or taking a vector, one wrapping an entity) is bound here, on `Bench`. Build it in RelWithDebInfo
-// or Release; a Debug number says little.
+// or taking a vector, one wrapping an entity) is bound here, on `Bench`. The entity is a real one, in
+// a server world with no network behind it, so wrapping it asks the world what a server asks it. Build
+// it in RelWithDebInfo or Release; a Debug number says little.
 
+#include "../replication_test_world.h"
+#include "core_modules.h"
 #include "logging/logger.h"
 #include "scripting/builtins/builtins.h"
 #include "scripting/builtins/entity.h"
@@ -96,7 +99,7 @@ namespace {
             readX(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += b.x; return sum; },
             nativeReturning(n) { let last; for (let i = 0; i < n; ++i) last = Bench.position(); return last.y; },
             nativeTaking(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += Bench.height(b); return sum; },
-            wrapEntity(n) { let last; for (let i = 0; i < n; ++i) last = Bench.entity(); return last.id; },
+            wrapEntity(n) { let last; for (let i = 0; i < n; ++i) last = Bench.entity(); return last.id === Bench.entityId ? 1 : 0; },
         };
     )";
 
@@ -108,8 +111,10 @@ namespace {
         return position.getY();
     }
 
+    uint64_t gEntity = 0;
+
     v8::Local<v8::Value> WrapEntity(v8::Isolate *isolate) {
-        return Framework::Scripting::Builtins::Entity::GetClass(isolate).import_external(isolate, new Framework::Scripting::Builtins::Entity(1));
+        return Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, gEntity);
     }
 
     void WriteResource(const std::filesystem::path &root, const std::string &name, const std::string &mafiahub, const char *script) {
@@ -138,6 +143,7 @@ namespace {
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "position"), v8pp::wrap_function(isolate, "position", &Position)).Check();
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "height"), v8pp::wrap_function(isolate, "height", &Height)).Check();
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "entity"), v8pp::wrap_function(isolate, "entity", &WrapEntity)).Check();
+        bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "entityId"), v8::Number::New(isolate, static_cast<double>(gEntity))).Check();
         global->Set(context, v8::String::NewFromUtf8Literal(isolate, "Bench"), bench).Check();
     }
 
@@ -245,6 +251,10 @@ int main(int, char **argv) {
     }
     Framework::Scripting::Builtins::RegisterTransferTypes();
     {
+        TestWorld::Server world;
+        Framework::CoreModules::SetReplication(world.manager);
+        gEntity = world.Make();
+
         Framework::Scripting::ResourceManagerConfig config;
         config.resourcesPath = resources.generic_string();
         Framework::Scripting::ResourceManager manager(&engine, config);
@@ -264,6 +274,7 @@ int main(int, char **argv) {
             Measure(engine, row);
         }
         manager.StopAll();
+        Framework::CoreModules::SetReplication(nullptr);
     }
     engine.Shutdown();
     std::filesystem::remove_all(resources);

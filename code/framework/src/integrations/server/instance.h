@@ -509,6 +509,10 @@ namespace Framework::Integrations::Server {
         // this to hand scripts the specific one.
         virtual v8::Local<v8::Value> WrapScriptEntity(v8::Isolate *isolate, uint64_t networkId);
 
+        // The player's one object in the isolate, which is what the Framework hands to handlers: what
+        // WrapScriptPlayer answered for it before, or answers now (WrapperCache). For a game's own events.
+        v8::Local<v8::Value> ScriptPlayer(v8::Isolate *isolate, uint64_t networkId);
+
         void Update() override;
 
         void Run();

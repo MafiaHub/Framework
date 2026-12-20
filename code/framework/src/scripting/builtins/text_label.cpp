@@ -1435,7 +1435,7 @@ namespace Framework::Scripting::Builtins {
             id = created.Id();
         }
 
-        auto wrapped = v8pp::class_<TextLabel>::create_object(isolate, id);
+        auto wrapped = Entity::Wrap<TextLabel>(isolate, id);
         auto *handle = v8pp::class_<TextLabel>::unwrap_object(isolate, wrapped);
 
         if (withOptions) {

@@ -10,15 +10,25 @@
 
 #include "../replication_test_world.h"
 #include "core_modules.h"
+#include "node_test_helpers.h"
+#include "replication_ut.h"
 #include "networking/replication/components.h"
 #include "networking/replication/entities/text_label_entity.h"
 #include "networking/replication/entity_registry.h"
 #include "networking/replication/replication_manager.h"
 #include "networking/replication/world.h"
+#include "scripting/builtins/builtins.h"
 #include "scripting/builtins/entity.h"
+#include "scripting/builtins/entity_collection.h"
+#include "scripting/builtins/player.h"
 #include "scripting/builtins/text_label.h"
+#include "scripting/builtins/wrapper_cache.h"
+#include "scripting/node_engine.h"
 
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <thread>
 #include <vector>
 
 // An id names one entity for good: MafiaNet gives a freed index to a new entity once its quarantine is
@@ -56,6 +66,62 @@ class EntityHandleWorld {
 
     glm::vec3 Position(uint64_t id) {
         return server.Entity(id).try_get<Framework::Networking::Replication::Transform>()->position;
+    }
+};
+
+// A server world and two runtimes with the entity classes, as two resources have them: what a script is handed for
+// an entity (Entity::Wrap) is one object per entity and isolate.
+class EntityWrapRig {
+  public:
+    using AllEntities = Framework::Scripting::Builtins::EntityCollection<Framework::Scripting::Builtins::Entity, Framework::Networking::Replication::AnyEntity>;
+
+    EntityHandleWorld world;
+    Framework::Scripting::NodeEngine engine;
+    std::unique_ptr<Framework::Scripting::NodeRuntime> first;
+    std::unique_ptr<Framework::Scripting::NodeRuntime> second;
+
+    EntityWrapRig() {
+        engine.Init();
+        std::string error;
+        first  = engine.CreateRuntime(error);
+        second = engine.CreateRuntime(error);
+        for (auto *runtime : {first.get(), second.get()}) {
+            In(*runtime, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+                v8::Local<v8::Object> global = context->Global();
+                Framework::Scripting::Builtins::RegisterValueTypes(isolate, global);
+                Framework::Scripting::Builtins::Entity::Register(isolate, global);
+                Framework::Scripting::Builtins::Player::Register(isolate, global);
+                global->Set(context, v8::String::NewFromUtf8Literal(isolate, "all"), Framework::Scripting::Builtins::CreateCollectionObject<AllEntities>(isolate)).Check();
+            });
+        }
+    }
+
+    ~EntityWrapRig() {
+        for (auto *runtime : {first.get(), second.get()}) {
+            Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
+        }
+        first.reset();
+        second.reset();
+        engine.Shutdown();
+    }
+
+    template <typename Fn>
+    static void In(Framework::Scripting::NodeRuntime &runtime, Fn &&fn) {
+        v8::Isolate *isolate = runtime.GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = runtime.GetContext();
+        v8::Context::Scope contextScope(context);
+        fn(isolate, context);
+    }
+
+    // Wraps the entity as a T and leaves the object in globalThis[name].
+    template <typename T>
+    static void Keep(Framework::Scripting::NodeRuntime &runtime, uint64_t id, const char *name) {
+        In(runtime, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            context->Global()->Set(context, v8::String::NewFromUtf8(isolate, name).ToLocalChecked(), Framework::Scripting::Builtins::Entity::Wrap<T>(isolate, id)).Check();
+        });
     }
 };
 
@@ -171,5 +237,231 @@ MODULE(entity_handle, {
         EQUALS(rig.server.world.Exists(second), true);
         Framework::Scripting::Builtins::TextLabel(second).Destroy();
         EQUALS(rig.server.world.Exists(second), false);
+    });
+
+    IT("hands a script the same object each time it wraps an entity", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === b").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.id === " + std::to_string(id)).c_str(), "true");
+        STREQUALS(NodeTest::Eval(*rig.first, "all.find((e) => e.id === a.id) === a").c_str(), "true");
+        const uint64_t other = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, other, "c");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === c").c_str(), "false");
+    });
+
+    IT("keeps what a script set on the object though the script kept no reference", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::In(*rig.first, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            v8::Local<v8::Object> wrapper = Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, id).As<v8::Object>();
+            wrapper->Set(context, v8::String::NewFromUtf8Literal(isolate, "tag"), v8::Number::New(isolate, 7)).Check();
+        });
+        EntityWrapRig::In(*rig.first, [](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            isolate->LowMemoryNotification();
+        });
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.tag").c_str(), "7");
+    });
+
+    IT("makes a new object once the entity was forgotten", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        Framework::Scripting::Builtins::WrapperCache::Forget(id);
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === b").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.id === b.id").c_str(), "true");
+        // And keeps that one.
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "c");
+        STREQUALS(NodeTest::Eval(*rig.first, "b === c").c_str(), "true");
+    });
+
+    IT("replaces an object made as Entity by the Player asked for later, and keeps the Player", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.first, id, "p");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === p").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.first, "p instanceof Player && !(a instanceof Player)").c_str(), "true");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "c");
+        STREQUALS(NodeTest::Eval(*rig.first, "c === p").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*rig.first, "all.find((e) => e.id === p.id) === p").c_str(), "true");
+
+        // What a game's own wrap would make is not asked for while an Entity handle is cached.
+        bool asked = false;
+        EntityWrapRig::In(*rig.first, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            v8::Local<v8::Value> given = Framework::Scripting::Builtins::Entity::WrapWith(isolate, id, [&]() -> v8::Local<v8::Value> {
+                asked = true;
+                return v8::Object::New(isolate);
+            });
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "given"), given).Check();
+        });
+        EQUALS(asked, false);
+        STREQUALS(NodeTest::Eval(*rig.first, "given === p").c_str(), "true");
+    });
+
+    // The rig hooks nothing to the entity's destruction, so nothing was forgotten: the incarnation alone tells.
+    IT("makes a new object for an id whose entity is gone, never the destroyed one's", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        EQUALS(rig.world.server.world.Destroy(id), true);
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === b").c_str(), "false");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "c");
+        STREQUALS(NodeTest::Eval(*rig.first, "b === c").c_str(), "true");
+
+        const uint64_t next = rig.world.MakeWithReusedIndex(id);
+        EQUALS(next != 0 && next != id, true);
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, next, "d");
+        STREQUALS(NodeTest::Eval(*rig.first, "d !== a && d !== b && d.id !== a.id").c_str(), "true");
+    });
+
+    IT("gives an entity the same state object each time", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.state === a.state").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.state.mark = 1; a.state.mark").c_str(), "1");
+        const uint64_t other = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, other, "b");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.state === b.state").c_str(), "false");
+        // Forgotten with its entity.
+        STREQUALS(NodeTest::Eval(*rig.first, "globalThis.before = a.state; true").c_str(), "true");
+        Framework::Scripting::Builtins::WrapperCache::Forget(id);
+        STREQUALS(NodeTest::Eval(*rig.first, "before === a.state").c_str(), "false");
+    });
+
+    // As the packet thread's runtime meets it: the entity is destroyed and forgotten on another thread while this
+    // isolate is not held, and its wrapper is asked for again at once.
+    IT("makes a new object after the entity was destroyed and forgotten on another thread", {
+        EntityWrapRig rig;
+        const uint64_t destroyed = rig.world.server.Make();
+        const uint64_t forgotten = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.second, destroyed, "a");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.second, forgotten, "f");
+        std::thread([&] {
+            rig.world.server.world.Destroy(destroyed);
+            Framework::Scripting::Builtins::WrapperCache::Forget(destroyed);
+            // With the world held for writing, as a destruction's observer may run.
+            if (const auto held = rig.world.server.world.Write(forgotten)) {
+                Framework::Scripting::Builtins::WrapperCache::Forget(forgotten);
+            }
+        }).join();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.second, destroyed, "b");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.second, forgotten, "g");
+        STREQUALS(NodeTest::Eval(*rig.second, "a === b").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.second, "f === g").c_str(), "false");
+        // The destroyed one's object still answers, with nothing.
+        STREQUALS(NodeTest::Eval(*rig.second, "a.position.x + b.position.x").c_str(), "0");
+    });
+
+    IT("never shares an object between two isolates", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.second, id, "a");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.tag = 3; a.tag").c_str(), "3");
+        STREQUALS(NodeTest::Eval(*rig.second, "typeof a.tag").c_str(), "undefined");
+        STREQUALS(NodeTest::Eval(*rig.second, "a.id === " + std::to_string(id)).c_str(), "true");
+        // Forgotten in both.
+        Framework::Scripting::Builtins::WrapperCache::Forget(id);
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.second, id, "b");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === b").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.second, "a === b").c_str(), "false");
+    });
+
+    IT("leaves what a script constructs itself out of it", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        const std::string made = "new Entity(" + std::to_string(id) + ")";
+        STREQUALS(NodeTest::Eval(*rig.first, made + " === a").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.first, made + ".id === a.id").c_str(), "true");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        STREQUALS(NodeTest::Eval(*rig.first, "a === b").c_str(), "true");
+    });
+
+    IT("caches what another wrap makes only while it is a handle of that entity", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        int asked         = 0;
+        bool same         = true;
+        EntityWrapRig::In(*rig.first, [&](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            const auto plain = [&]() -> v8::Local<v8::Value> {
+                ++asked;
+                return v8::Object::New(isolate);
+            };
+            v8::Local<v8::Value> one = Framework::Scripting::Builtins::Entity::WrapWith(isolate, id, plain);
+            v8::Local<v8::Value> two = Framework::Scripting::Builtins::Entity::WrapWith(isolate, id, plain);
+            same                     = one->StrictEquals(two);
+            // Not an object: handed on, and nothing is kept.
+            const auto nothing = [&]() -> v8::Local<v8::Value> {
+                ++asked;
+                return v8::Undefined(isolate);
+            };
+            same = same || !Framework::Scripting::Builtins::Entity::WrapWith(isolate, id, nothing)->IsUndefined();
+        });
+        EQUALS(asked, 3);
+        EQUALS(same, false);
+    });
+
+    // A client has no incarnation to tell by: its entities are forgotten as they leave its world.
+    IT("forgets a client's entity when it streams out", {
+        ReplicationTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        Framework::Scripting::Builtins::Entity::ForgetStreamedOut(net.Client()->Flecs());
+        Framework::Scripting::Builtins::Entity::ForgetStreamedOut(net.Client()->Flecs());
+
+        Framework::Networking::Replication::World &world = net.replication->GetWorld();
+        const uint64_t leaving                           = world.Create<ReplicationTest::Walker>().Id();
+        const uint64_t staying                           = world.Create<ReplicationTest::Walker>().Id();
+        EQUALS(net.rig.PumpUntil([&] {
+            return static_cast<bool>(net.OnClient(leaving)) && static_cast<bool>(net.OnClient(staying));
+        }),
+            true);
+
+        Framework::Scripting::NodeEngine engine;
+        engine.Init();
+        std::string error;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> runtime = engine.CreateRuntime(error);
+        bool cachedBefore = false, leavingKept = true, stayingKept = false;
+        {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Context::Scope contextScope(runtime->GetContext());
+            const auto wrap = [&](uint64_t id) {
+                return Framework::Scripting::Builtins::WrapperCache::Get(
+                    isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, id,
+                    [](v8::Local<v8::Object>) {
+                        return true;
+                    },
+                    [&]() -> v8::Local<v8::Value> {
+                        return v8::Object::New(isolate);
+                    });
+            };
+            const v8::Local<v8::Value> leavingObject = wrap(leaving);
+            const v8::Local<v8::Value> stayingObject = wrap(staying);
+            cachedBefore                             = leavingObject->StrictEquals(wrap(leaving));
+
+            world.Destroy(leaving);
+            const bool gone = net.rig.PumpUntil([&] {
+                return !net.OnClient(leaving);
+            });
+            leavingKept = !gone || leavingObject->StrictEquals(wrap(leaving));
+            stayingKept = stayingObject->StrictEquals(wrap(staying));
+        }
+        Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
+        runtime.reset();
+        engine.Shutdown();
+        EQUALS(cachedBefore, true);
+        EQUALS(leavingKept, false);
+        EQUALS(stayingKept, true);
     });
 });

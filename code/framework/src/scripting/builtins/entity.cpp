@@ -227,6 +227,38 @@ namespace Framework::Scripting::Builtins {
         return replication->GetWorld().Incarnation(networkId);
     }
 
+    bool Entity::IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId) {
+        GetClass(isolate);
+        const Entity *handle = v8pp::class_<Entity>::unwrap_object(isolate, object);
+        return handle != nullptr && handle->GetId() == networkId && handle->GetIncarnation() == IncarnationOf(networkId);
+    }
+
+    v8::Local<v8::Value> Entity::WrapWith(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make) {
+        return WrapperCache::Get(
+            isolate, WrapperCache::Family::Entity, networkId,
+            [&](v8::Local<v8::Object> cached) {
+                return IsWrapperOf(isolate, cached, networkId);
+            },
+            make);
+    }
+
+    void Entity::ForgetStreamedOut(flecs::world &world) {
+        static constexpr const char *kGone = "fw::Scripting::WrapperGone";
+        if (world.lookup(kGone)) {
+            return;
+        }
+        // Out of view is out for a script (World::Find no longer answers), though the entity is drawn a
+        // little longer; one deleted without that step (a disconnect) goes by its Remote.
+        world.observer<const MafiaNet::ecs::Remote>("fw::Scripting::WrapperLeaving").with<MafiaNet::ecs::Despawning>().event(flecs::OnAdd).each([](flecs::entity, const MafiaNet::ecs::Remote &remote) {
+            WrapperCache::Forget(remote.networkId);
+        });
+        world.observer<const MafiaNet::ecs::Remote>(kGone).event(flecs::OnRemove).each([](flecs::entity entity, const MafiaNet::ecs::Remote &remote) {
+            if (!entity.has<MafiaNet::ecs::Despawning>()) {
+                WrapperCache::Forget(remote.networkId);
+            }
+        });
+    }
+
     Entity::Held Entity::Resolve() const {
         return ResolveAs<Networking::Replication::AnyEntity>();
     }

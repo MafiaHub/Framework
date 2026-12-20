@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "entity.h"
+
 #include <core_modules.h>
 #include <networking/replication/components.h>
 #include <networking/replication/replication_manager.h>
@@ -22,6 +24,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <type_traits>
 #include <vector>
 
 namespace Framework::Scripting::Builtins {
@@ -171,14 +174,19 @@ namespace Framework::Scripting::Builtins {
         static bool InvokeCallback(v8::Isolate *isolate, v8::Local<v8::Context> ctx, v8::Local<v8::Function> callback, uint64_t e, Visit &&visit) {
             Scope iterationScope(isolate);
             // Destroyed since the ids were taken, by an earlier callback or another thread: skipped.
-            JsType *wrapper = nullptr;
+            v8::Local<v8::Object> jsEntity;
             try {
-                wrapper = new JsType(e);
+                // The entity's one object in this isolate (Entity::Wrap), for a wrapper that is an Entity handle.
+                if constexpr (std::is_base_of_v<Entity, JsType>) {
+                    jsEntity = Entity::Wrap<JsType>(isolate, e).template As<v8::Object>();
+                }
+                else {
+                    jsEntity = JsType::GetClass(isolate).import_external(isolate, new JsType(e));
+                }
             }
             catch (const std::exception &) {
                 return true;
             }
-            v8::Local<v8::Object> jsEntity = JsType::GetClass(isolate).import_external(isolate, wrapper);
             v8::Local<v8::Value> argv[1]   = {jsEntity};
             v8::TryCatch tryCatch(isolate);
             v8::Local<v8::Value> result;

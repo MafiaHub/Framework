@@ -12,6 +12,7 @@
 #include "player.h"
 #include "state_bag.h"
 #include "text_label.h"
+#include "wrapper_cache.h"
 
 #include "../value_transfer.h"
 
@@ -84,6 +85,8 @@ namespace Framework::Scripting::Builtins {
         v8::Locker locker(isolate);
         v8::Isolate::Scope isolateScope(isolate);
         v8::HandleScope handleScope(isolate);
+        // The cached wrappers go first: v8pp frees the C++ handles behind them.
+        WrapperCache::UnregisterIsolate(isolate);
         v8pp::cleanup(isolate);
     }
 } // namespace Framework::Scripting::Builtins

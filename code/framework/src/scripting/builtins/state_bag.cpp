@@ -8,6 +8,7 @@
 
 #include "state_bag.h"
 #include "entity.h"
+#include "wrapper_cache.h"
 
 #include "../callback_scope.h"
 #include "../engine_helpers.h"
@@ -539,11 +540,21 @@ namespace Framework::Scripting::Builtins {
     }
 
     v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId) {
-        return GetClass(isolate).import_external(isolate, new StateBag(networkId));
+        return NewInstance(isolate, networkId, Entity::IncarnationOf(networkId));
     }
 
     v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId, std::optional<uint64_t> incarnation) {
-        return GetClass(isolate).import_external(isolate, new StateBag(networkId, incarnation));
+        v8pp::class_<StateBag> &cls = GetClass(isolate);
+        return WrapperCache::Get(
+            isolate, WrapperCache::Family::StateBag, networkId,
+            [&](v8::Local<v8::Object> cached) {
+                const StateBag *bag = v8pp::class_<StateBag>::unwrap_object(isolate, cached);
+                return bag != nullptr && bag->GetIncarnation() == incarnation;
+            },
+            [&]() -> v8::Local<v8::Value> {
+                return cls.import_external(isolate, new StateBag(networkId, incarnation));
+            })
+            .As<v8::Object>();
     }
 
     void StateBag::UnregisterIsolate(v8::Isolate *isolate) {

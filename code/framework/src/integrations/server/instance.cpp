@@ -46,6 +46,7 @@
 #include "scripting/builtins/events.h"
 #include "scripting/builtins/player.h"
 #include "scripting/builtins/text_label.h"
+#include "scripting/builtins/wrapper_cache.h"
 #include "scripting/engine_scope.h"
 #include "scripting/node_engine.h"
 #include "scripting/resource/resource_manager.h"
@@ -420,6 +421,7 @@ namespace Framework::Integrations::Server {
             });
             replication->SetOnEntityDestroyed([resourceManager](uint64_t networkId) {
                 resourceManager->OnEntityDestroyed(networkId);
+                Framework::Scripting::Builtins::WrapperCache::Forget(networkId);
             });
         }
 
@@ -1121,7 +1123,7 @@ namespace Framework::Integrations::Server {
         v8::Local<v8::Context> context = scope.Context();
 
         std::vector<v8::Local<v8::Value>> args;
-        args.push_back(WrapScriptPlayer(isolate, senderNetworkId));
+        args.push_back(ScriptPlayer(isolate, senderNetworkId));
 
         // The payload is untrusted. Parse it under a TryCatch: v8 rejects (and schedules an exception
         // for) inputs like too-deeply-nested JSON, so on any failure drop the whole event — continuing
@@ -1138,6 +1140,25 @@ namespace Framework::Integrations::Server {
         }
 
         resourceManager->GetEvents().EmitClient(isolate, context, eventName, args);
+    }
+
+    v8::Local<v8::Value> Instance::ScriptPlayer(v8::Isolate *isolate, uint64_t networkId) {
+        // An object WrapScriptPlayer made carries this, which tells it from one made for the same entity as a plain
+        // Entity (an entityStateChange argument): that one is replaced, and later given the player's.
+        const v8::Local<v8::Private> madeAsPlayer = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "fw::ScriptPlayer"));
+        const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
+        return Framework::Scripting::Builtins::WrapperCache::Get(
+            isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, networkId,
+            [&](v8::Local<v8::Object> cached) {
+                return cached->HasPrivate(context, madeAsPlayer).FromMaybe(false) && Framework::Scripting::Builtins::Entity::IsWrapperOf(isolate, cached, networkId);
+            },
+            [&]() {
+                const v8::Local<v8::Value> player = WrapScriptPlayer(isolate, networkId);
+                if (!player.IsEmpty() && player->IsObject()) {
+                    player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)).Check();
+                }
+                return player;
+            });
     }
 
     v8::Local<v8::Value> Instance::WrapScriptPlayer(v8::Isolate *isolate, uint64_t networkId) {
@@ -1833,14 +1854,14 @@ namespace Framework::Integrations::Server {
 
         for (const Voice::TalkingChange &change : _voiceTalkingChanges) {
             if (const std::optional<uint64_t> networkId = networkIdOf(change.guid)) {
-                std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(isolate, *networkId)};
+                std::vector<v8::Local<v8::Value>> args {ScriptPlayer(isolate, *networkId)};
                 resourceManager->GetEvents().EmitReserved(isolate, context, change.talking ? "playerVoiceStart" : "playerVoiceStop", args);
             }
         }
 
         for (const Voice::TierChange &change : _voiceTierChanges) {
             if (const std::optional<uint64_t> networkId = networkIdOf(change.guid)) {
-                std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(isolate, *networkId), v8pp::to_v8(isolate, static_cast<uint32_t>(change.tier))};
+                std::vector<v8::Local<v8::Value>> args {ScriptPlayer(isolate, *networkId), v8pp::to_v8(isolate, static_cast<uint32_t>(change.tier))};
                 resourceManager->GetEvents().EmitReserved(isolate, context, "playerVoiceTierChange", args);
             }
         }
