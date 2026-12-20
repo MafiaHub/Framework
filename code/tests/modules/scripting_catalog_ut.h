@@ -374,17 +374,26 @@ MODULE(scripting_catalog, {
             }
             return std::string("<missing>");
         };
-        EQUALS(catalog.symbols().size() == 5, true);
-        STREQUALS(declared("Vector2").c_str(), ValueClassesCatalogGolden::kVector2);
-        STREQUALS(declared("Vector3").c_str(), ValueClassesCatalogGolden::kVector3);
-        STREQUALS(declared("Vector4").c_str(), ValueClassesCatalogGolden::kVector4);
-        STREQUALS(declared("Quaternion").c_str(), ValueClassesCatalogGolden::kQuaternion);
-        STREQUALS(declared("Color").c_str(), ValueClassesCatalogGolden::kColor);
+        const size_t symbols         = catalog.symbols().size();
+        const std::string vector2    = declared("Vector2");
+        const std::string vector3    = declared("Vector3");
+        const std::string vector4    = declared("Vector4");
+        const std::string quaternion = declared("Quaternion");
+        const std::string color      = declared("Color");
 
+        // Before anything is compared: a failed comparison leaves the test, and what is keyed by this isolate's
+        // address must not stay for a later isolate at the same one.
         Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
         Framework::Scripting::ClearScriptingCatalog(runtime->GetIsolate());
         runtime.reset();
         engine.Shutdown();
+
+        EQUALS(symbols, 5u);
+        STREQUALS(vector2.c_str(), ValueClassesCatalogGolden::kVector2);
+        STREQUALS(vector3.c_str(), ValueClassesCatalogGolden::kVector3);
+        STREQUALS(vector4.c_str(), ValueClassesCatalogGolden::kVector4);
+        STREQUALS(quaternion.c_str(), ValueClassesCatalogGolden::kQuaternion);
+        STREQUALS(color.c_str(), ValueClassesCatalogGolden::kColor);
     });
 
     IT("declares the value types once in each catalog, whichever runtime comes to it first", {

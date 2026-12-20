@@ -706,12 +706,9 @@ MODULE(value_classes, {
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "stopAndMake"), v8::Function::New(context, ValueClassesTest::StopAndMake).ToLocalChecked()).Check();
         });
         // The native returns its vector to a script that goes no further than V8's next look at the request.
-        STREQUALS(NodeTest::Eval(*pair.source, "globalThis.after = 0; globalThis.got = stopAndMake(); for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;").c_str(), "<threw> null");
-        EQUALS(state.made, true);
-        EQUALS(state.instance, true);
-        EQUALS(state.read, true);
-        // Asked for again rather than landed: what the native does with its vector next still works.
-        EQUALS(state.terminating, false);
+        const std::string stopped = NodeTest::Eval(*pair.source, "globalThis.after = 0; globalThis.got = stopAndMake(); for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;");
+        // Let go before anything is compared: a failed comparison leaves the test, and the handle would outlive
+        // its isolate.
         EntityWrapRig::In(*pair.source, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
             isolate->CancelTerminateExecution();
             if (state.made) {
@@ -719,6 +716,12 @@ MODULE(value_classes, {
             }
             state.object.Reset();
         });
+        STREQUALS(stopped.c_str(), "<threw> null");
+        EQUALS(state.made, true);
+        EQUALS(state.instance, true);
+        EQUALS(state.read, true);
+        // Asked for again rather than landed: what the native does with its vector next still works.
+        EQUALS(state.terminating, false);
         STREQUALS(NodeTest::Eval(*pair.source, "[after, kept instanceof Vector3, Object.keys(kept).join(''), kept.add(new Vector3(1, 1, 1)).toString()].join('|')").c_str(), "0|true|xyz|Vector3(2, 3, 4)");
         // And it crosses to another resource as the vector it is.
         STREQUALS(ValueTransferTest::Send(pair, "kept").c_str(), "");
@@ -732,12 +735,8 @@ MODULE(value_classes, {
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "stopNow"), v8::Function::New(context, ValueClassesTest::StopNow).ToLocalChecked()).Check();
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "callThenMake"), v8::Function::New(context, ValueClassesTest::CallThenMake).ToLocalChecked()).Check();
         });
-        STREQUALS(NodeTest::Eval(*pair.source, "globalThis.after = 0; callThenMake(() => { stopNow(); for (;;) {} }); for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;").c_str(), "<threw> null");
-        EQUALS(state.stopped, true);
-        EQUALS(state.made, true);
-        EQUALS(state.instance, true);
-        // Still the termination itself, not one asked for again: nothing the native does next can run script.
-        EQUALS(state.terminating, true);
+        const std::string stopped = NodeTest::Eval(*pair.source, "globalThis.after = 0; callThenMake(() => { stopNow(); for (;;) {} }); for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;");
+        // Let go before anything is compared, as above.
         EntityWrapRig::In(*pair.source, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
             isolate->CancelTerminateExecution();
             if (state.made) {
@@ -745,6 +744,12 @@ MODULE(value_classes, {
             }
             state.object.Reset();
         });
+        STREQUALS(stopped.c_str(), "<threw> null");
+        EQUALS(state.stopped, true);
+        EQUALS(state.made, true);
+        EQUALS(state.instance, true);
+        // Still the termination itself, not one asked for again: nothing the native does next can run script.
+        EQUALS(state.terminating, true);
         STREQUALS(NodeTest::Eval(*pair.source, "[after, kept instanceof Vector3, kept.x, kept.y, kept.z].join('|')").c_str(), "0|true|1|2|3");
     });
 
@@ -826,9 +831,10 @@ MODULE(value_classes, {
         EntityWrapRig::In(*bare, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
             ValueClassesTest::InstallNatives(isolate, context);
         });
-        STREQUALS(NodeTest::Eval(*bare, "typeof Vector3 + ',' + JSON.stringify(Native.make()) + ',' + Native.byValue(Native.make())").c_str(), R"js(undefined,{"x":1,"y":2.5,"z":-3},0.5)js");
+        const std::string made = NodeTest::Eval(*bare, "typeof Vector3 + ',' + JSON.stringify(Native.make()) + ',' + Native.byValue(Native.make())");
         Framework::Scripting::Builtins::UnregisterAll(bare->GetIsolate());
         bare.reset();
+        STREQUALS(made.c_str(), R"js(undefined,{"x":1,"y":2.5,"z":-3},0.5)js");
     });
 
     IT("carries a value between runtimes as the same class, components exact", {
