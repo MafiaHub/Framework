@@ -386,4 +386,42 @@ MODULE(scripting_catalog, {
         runtime.reset();
         engine.Shutdown();
     });
+
+    IT("declares the value types once in each catalog, whichever runtime comes to it first", {
+        Framework::Scripting::NodeEngine engine;
+        engine.Init();
+        std::string error;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> runtimes[3] = {engine.CreateRuntime(error), engine.CreateRuntime(error), engine.CreateRuntime(error)};
+        // The first and the third share a catalog; the second is the first to reach its own.
+        const char *names[3] = {"value-classes-once-a", "value-classes-once-b", "value-classes-once-a"};
+        size_t symbols[3]    = {0, 0, 0};
+        for (size_t i = 0; i < 3; ++i) {
+            v8::Isolate *isolate = runtimes[i]->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Local<v8::Context> context = runtimes[i]->GetContext();
+            v8::Context::Scope contextScope(context);
+            Framework::Scripting::SetScriptingCatalog(isolate, names[i]);
+            Framework::Scripting::Builtins::RegisterValueTypes(isolate, context->Global());
+            symbols[i] = v8pp::metadata::catalog(names[i]).symbols().size();
+        }
+        EQUALS(symbols[0], size_t {5});
+        EQUALS(symbols[1], size_t {5});
+        EQUALS(symbols[2], size_t {5});
+
+        const auto written = [](const char *name) {
+            std::ostringstream text;
+            v8pp::metadata::write_json(text, v8pp::metadata::catalog(name));
+            return text.str();
+        };
+        STREQUALS(written("value-classes-once-a").c_str(), written("value-classes-once-b").c_str());
+
+        for (auto &runtime : runtimes) {
+            Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
+            Framework::Scripting::ClearScriptingCatalog(runtime->GetIsolate());
+            runtime.reset();
+        }
+        engine.Shutdown();
+    });
 })

@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace Framework::Scripting::Builtins::ValueClasses {
@@ -906,6 +907,12 @@ return [
         void Declare(v8::Isolate *isolate) {
             const CatalogWriteLock declaring;
             v8pp::metadata::registry &catalog = GetScriptingCatalog(isolate);
+            // Once per catalog: every runtime of a server shares one, and declaring again only writes the same
+            // entries over themselves. Under the lock above.
+            static std::unordered_set<const v8pp::metadata::registry *> declared;
+            if (!declared.insert(&catalog).second) {
+                return;
+            }
             Vector2::Declare(catalog);
             Vector3::Declare(catalog);
             Vector4::Declare(catalog);
