@@ -605,6 +605,40 @@ namespace ValueClassesTest {
         state.object.Reset(isolate, made);
         info.GetReturnValue().Set(made);
     }
+
+    // What CallThenMake saw of the vector it built after the script it called was stopped.
+    struct Interrupted {
+        bool stopped     = false;
+        bool made        = false;
+        bool instance    = false;
+        bool terminating = false;
+        v8::Global<v8::Object> object;
+    };
+    inline Interrupted &InterruptedState() {
+        static Interrupted state;
+        return state;
+    }
+
+    inline void StopNow(const v8::FunctionCallbackInfo<v8::Value> &info) {
+        info.GetIsolate()->TerminateExecution();
+    }
+
+    // A native that calls the function it is given, which is stopped while it runs, and builds a vector before it
+    // returns: the termination is on its way out through this native.
+    inline void CallThenMake(const v8::FunctionCallbackInfo<v8::Value> &info) {
+        v8::Isolate *isolate = info.GetIsolate();
+        Interrupted &state   = InterruptedState();
+        v8::Local<v8::Value> result;
+        state.stopped = !info[0].As<v8::Function>()->Call(isolate->GetCurrentContext(), v8::Undefined(isolate), 0, nullptr).ToLocal(&result) && isolate->IsExecutionTerminating();
+        const v8::Local<v8::Object> made = Framework::Scripting::Builtins::Vector3::NewInstance(isolate, glm::vec3(1.0f, 2.0f, 3.0f));
+        state.terminating                = isolate->IsExecutionTerminating();
+        state.made                       = !made.IsEmpty();
+        if (!state.made) {
+            return;
+        }
+        state.instance = Framework::Scripting::Builtins::ValueClasses::IsInstance(isolate, made, Framework::Scripting::Builtins::ValueClasses::Kind::Vector3);
+        state.object.Reset(isolate, made);
+    }
 } // namespace ValueClassesTest
 
 MODULE(value_classes, {
@@ -674,6 +708,44 @@ MODULE(value_classes, {
         // And it crosses to another resource as the vector it is.
         STREQUALS(ValueTransferTest::Send(pair, "kept").c_str(), "");
         STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, received.x, received.y, received.z].join()").c_str(), "true,2,3,4");
+    });
+
+    IT("builds a vector for a native whose script call was stopped, and leaves the stop on its way out", {
+        ValueTransferTest::Pair pair;
+        ValueClassesTest::Interrupted &state = ValueClassesTest::InterruptedState();
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "stopNow"), v8::Function::New(context, ValueClassesTest::StopNow).ToLocalChecked()).Check();
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "callThenMake"), v8::Function::New(context, ValueClassesTest::CallThenMake).ToLocalChecked()).Check();
+        });
+        STREQUALS(NodeTest::Eval(*pair.source, "globalThis.after = 0; callThenMake(() => { stopNow(); for (;;) {} }); for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;").c_str(), "<threw> null");
+        EQUALS(state.stopped, true);
+        EQUALS(state.made, true);
+        EQUALS(state.instance, true);
+        // Still the termination itself, not one asked for again: nothing the native does next can run script.
+        EQUALS(state.terminating, true);
+        EntityWrapRig::In(*pair.source, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            isolate->CancelTerminateExecution();
+            if (state.made) {
+                context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "kept"), state.object.Get(isolate)).Check();
+            }
+            state.object.Reset();
+        });
+        STREQUALS(NodeTest::Eval(*pair.source, "[after, kept instanceof Vector3, kept.x, kept.y, kept.z].join('|')").c_str(), "0|true|1|2|3");
+    });
+
+    IT("leaves a runtime stopping when the stop lands in a getter a script gave its vector", {
+        ValueTransferTest::Pair pair;
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            ValueClassesTest::InstallNatives(isolate, context);
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "stopNow"), v8::Function::New(context, ValueClassesTest::StopNow).ToLocalChecked()).Check();
+        });
+        // The script may catch what v8pp threw for the argument, and goes no further than V8's next look at the
+        // request for all that.
+        STREQUALS(NodeTest::Eval(*pair.source, "globalThis.after = 0; const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'x', { get() { stopNow(); for (;;) {} } }); try { Native.byValue(v); } catch (e) {} for (let i = 0; i < 1e7; ++i) {} globalThis.after = 1;").c_str(), "<threw> null");
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            isolate->CancelTerminateExecution();
+        });
+        STREQUALS(NodeTest::Eval(*pair.source, "after + ',' + Native.byValue(new Vector3(1, 2, 3))").c_str(), "0,6");
     });
 
     IT("carries a value between runtimes past a project's host type named Value", {

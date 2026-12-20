@@ -75,13 +75,19 @@ namespace Framework::Scripting::Builtins::ValueClasses {
     // argument is the caller's TypeError (README.md, "Throwing"), and v8pp has no way to be told so. So this throws
     // the TypeError itself, last: as it is destroyed, once v8pp's handler is done with it and has thrown its own.
     // Whoever else catches one and carries on leaves that TypeError to the script: use Read to ask without it.
+    // One made with `terminating` throws nothing: the isolate was being stopped while the value was read, v8pp's
+    // throw takes that back, and this asks for it again instead. Moved, not copied, so that one object throws.
     class Refused final: public std::invalid_argument {
       public:
-        Refused(v8::Isolate *isolate, const std::string &message);
+        Refused(v8::Isolate *isolate, const std::string &message, bool terminating = false);
+        Refused(Refused &&other) noexcept;
+        Refused(const Refused &)            = delete;
+        Refused &operator=(const Refused &) = delete;
         ~Refused() override;
 
       private:
         v8::Isolate *_isolate;
+        bool _terminating;
     };
 
     // Read for a v8pp converter, which can refuse only by throwing: returns with the components, or throws Refused

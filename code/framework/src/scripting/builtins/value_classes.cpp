@@ -1043,12 +1043,23 @@ return [
         delete classes;
     }
 
+    namespace {
+        // Built without script: the class's prototype and its components, which is all Read, IsInstance and a
+        // transfer ask of one. Without the classes it is a plain object with the components. Nothing here goes
+        // through a V8 scope that clears what the isolate has thrown.
+        v8::Local<v8::Object> NewWithoutScript(v8::Isolate *isolate, const Classes *classes, size_t index, v8::Local<v8::Value> *values) {
+            const size_t count = kInfo[index].count;
+            v8::Local<v8::Name> names[kMaxComponents];
+            for (size_t component = 0; component < count; ++component) {
+                names[component] = classes != nullptr ? classes->components[index][component].Get(isolate) : v8::String::NewFromUtf8(isolate, kInfo[index].components[component], v8::NewStringType::kInternalized).ToLocalChecked();
+            }
+            const v8::Local<v8::Value> prototype = classes != nullptr ? classes->prototypes[index].Get(isolate).As<v8::Value>() : v8::Object::New(isolate)->GetPrototypeV2();
+            return v8::Object::New(isolate, prototype, names, values, count);
+        }
+    } // namespace
+
     v8::Local<v8::Object> New(v8::Isolate *isolate, Kind kind, const double *components) {
         v8::EscapableHandleScope scope(isolate);
-        // A call that ends outside any other is where V8 runs the microtasks of an isolate left to its own policy
-        // (the client's), and host code building a vector between two passes is such a call. They wait for the
-        // next checkpoint, as they did when a vector was built without script.
-        const v8::Isolate::SuppressMicrotaskExecutionScope noMicrotasks(isolate);
         const size_t index = static_cast<size_t>(kind);
         const size_t count = kInfo[index].count;
         v8::Local<v8::Value> arguments[kMaxComponents];
@@ -1056,37 +1067,40 @@ return [
             arguments[component] = v8::Number::New(isolate, components[component]);
         }
 
-        // An isolate already terminating runs no script, and is left as it is.
-        const bool terminating = isolate->IsExecutionTerminating();
-        bool terminated        = false;
+        // An isolate already terminating runs no script, and is left as it is. Asked before anything else: the
+        // scope below, like every call that may run script, takes back a termination on its way out, and the
+        // script being stopped would carry on.
+        if (isolate->IsExecutionTerminating()) {
+            return scope.Escape(NewWithoutScript(isolate, Table().Find(isolate), index, arguments));
+        }
+
+        // A call that ends outside any other is where V8 runs the microtasks of an isolate left to its own policy
+        // (the client's), and host code building a vector between two passes is such a call. They wait for the
+        // next checkpoint, as they did when a vector was built without script.
+        const v8::Isolate::SuppressMicrotaskExecutionScope noMicrotasks(isolate);
+        bool terminated = false;
         v8::Local<v8::Object> object;
         {
             v8::TryCatch caught(isolate);
-            const Classes *classes = terminating ? Table().Find(isolate) : CurrentClasses(isolate);
+            const Classes *classes = CurrentClasses(isolate);
             // Through a function of the script that calls `new`, measured faster than Function::NewInstance on the
             // constructor. Either way the object has the shape of one a script made.
             v8::Local<v8::Value> made;
-            if (classes != nullptr && !terminating && classes->factories[index].Get(isolate)->Call(isolate->GetCurrentContext(), v8::Undefined(isolate), static_cast<int>(count), arguments).ToLocal(&made) && made->IsObject()) {
+            if (classes != nullptr && classes->factories[index].Get(isolate)->Call(isolate->GetCurrentContext(), v8::Undefined(isolate), static_cast<int>(count), arguments).ToLocal(&made) && made->IsObject()) {
                 return scope.Escape(made.As<v8::Object>());
             }
 
             // The script did not run: the stack is at its limit, or the isolate was told to stop. Callers put what
             // this returns straight into an array or a property (v8pp's converters do), so they get the object all
-            // the same, built without script: the class's prototype and its components, which is all Read,
-            // IsInstance and a transfer ask of one. Without the classes it is a plain object with the components.
-            // A termination that landed in the call is taken back and asked for again, to land once the caller has
-            // returned, where it would have without that call; anything else thrown is dropped.
-            terminated = !terminating && (caught.HasTerminated() || isolate->IsExecutionTerminating());
+            // the same, built without script. A termination that landed in the call is taken back and asked for
+            // again, to land once the caller has returned, where it would have without that call; anything else
+            // thrown is dropped.
+            terminated = caught.HasTerminated() || isolate->IsExecutionTerminating();
             if (terminated) {
                 isolate->CancelTerminateExecution();
             }
             caught.Reset();
-            v8::Local<v8::Name> names[kMaxComponents];
-            for (size_t component = 0; component < count; ++component) {
-                names[component] = classes != nullptr ? classes->components[index][component].Get(isolate) : v8::String::NewFromUtf8(isolate, kInfo[index].components[component], v8::NewStringType::kInternalized).ToLocalChecked();
-            }
-            const v8::Local<v8::Value> prototype = classes != nullptr ? classes->prototypes[index].Get(isolate).As<v8::Value>() : v8::Object::New(isolate)->GetPrototypeV2();
-            object                               = v8::Object::New(isolate, prototype, names, arguments, count);
+            object = NewWithoutScript(isolate, classes, index, arguments);
         }
         if (terminated) {
             isolate->TerminateExecution();
@@ -1137,9 +1151,21 @@ return [
         return classes != nullptr && ReadComponents(isolate, *classes, object, static_cast<size_t>(kind), components, failed) == ReadResult::Read;
     }
 
-    Refused::Refused(v8::Isolate *isolate, const std::string &message): std::invalid_argument(message), _isolate(isolate) {}
+    Refused::Refused(v8::Isolate *isolate, const std::string &message, bool terminating): std::invalid_argument(message), _isolate(isolate), _terminating(terminating) {}
+
+    Refused::Refused(Refused &&other) noexcept: std::invalid_argument(other), _isolate(other._isolate), _terminating(other._terminating) {
+        other._isolate = nullptr;
+    }
 
     Refused::~Refused() {
+        if (_isolate == nullptr) {
+            return;
+        }
+        if (_terminating) {
+            // v8pp's own throw took the termination back. Asked for again, it lands at V8's next look.
+            _isolate->TerminateExecution();
+            return;
+        }
         v8::HandleScope scope(_isolate);
         _isolate->ThrowException(TypeError(_isolate, what()));
     }
@@ -1151,8 +1177,10 @@ return [
         case ReadResult::Read: return;
         case ReadResult::NotInstance: throw Refused(isolate, std::string("expected a ") + kInfo[index].name);
         case ReadResult::NotNumber: throw Refused(isolate, NotNumber(index, failed));
-        // The getter's own exception cannot be taken back from the isolate to be thrown again after v8pp's.
-        case ReadResult::Threw: throw Refused(isolate, std::string(kInfo[index].name) + ": a component could not be read");
+        // What the getter threw is replaced, by choice: it could be held and thrown again after v8pp's, and a
+        // native's caller is told the same thing whatever went wrong inside its argument. A termination is no
+        // exception of the script's, and is kept.
+        case ReadResult::Threw: throw Refused(isolate, std::string(kInfo[index].name) + ": a component could not be read", isolate->IsExecutionTerminating());
         }
     }
 } // namespace Framework::Scripting::Builtins::ValueClasses
