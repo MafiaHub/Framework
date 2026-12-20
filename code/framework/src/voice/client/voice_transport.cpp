@@ -21,15 +21,10 @@
 
 namespace Framework::Voice {
     namespace {
-        // A relay host's batch, as MafiaNet's RakVoice::SetRelayBatching builds it: [id][2], then
-        // [u16 length][a frame exactly as relayed alone] for each frame. Named here because the
-        // MafiaNet this tree pins predates the format; a client must read it before any server
-        // can turn it on.
-        constexpr unsigned char kRelayBatchVersion = 2;
-        constexpr uint32_t kRelayBatchHeaderSize   = 2;
-        constexpr uint32_t kRelayBatchMaxBytes     = 1100;
-        // More frames than a full batch of the smallest frames holds is not one a relay built.
-        constexpr uint32_t kRelayBatchMaxFrames = kRelayBatchMaxBytes / (sizeof(uint16_t) + MafiaNet::RAKVOICE_RELAY_HEADER_SIZE + 1);
+        // A relay host's batch, as RakVoice::SetRelayBatching builds it: [id][2], then
+        // [u16 length][a frame exactly as relayed alone] for each frame. More frames than a full
+        // batch of the smallest frames holds is not one a relay built.
+        constexpr uint32_t kRelayBatchMaxFrames = MafiaNet::RAKVOICE_RELAY_BATCH_MAX_BYTES / (sizeof(uint16_t) + MafiaNet::RAKVOICE_RELAY_HEADER_SIZE + 1);
     } // namespace
 
     void VoiceTransport::Open(MafiaNet::RakNetGUID server, MafiaNet::RakNetGUID self) {
@@ -90,7 +85,7 @@ namespace Framework::Voice {
         }
 
         const int64_t nowMs = Utils::Time::GetTime();
-        if (packet->data[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] != kRelayBatchVersion) {
+        if (packet->data[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] != MafiaNet::RAKVOICE_RELAY_BATCH_VERSION) {
             TakeFrame(packet->data, packet->length, nowMs);
             return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
         }
@@ -98,7 +93,7 @@ namespace Framework::Voice {
         // A length that runs past the end ends the batch; what is not a plain frame (a batch
         // inside a batch among them) is skipped.
         uint32_t frames = 0;
-        uint32_t offset = kRelayBatchHeaderSize;
+        uint32_t offset = MafiaNet::RAKVOICE_RELAY_BATCH_HEADER_SIZE;
         while (offset + sizeof(uint16_t) <= packet->length && frames++ < kRelayBatchMaxFrames) {
             uint16_t frameLength = 0;
             std::memcpy(&frameLength, packet->data + offset, sizeof(frameLength));
