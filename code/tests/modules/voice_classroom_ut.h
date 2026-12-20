@@ -442,6 +442,10 @@ MODULE(voice_classroom, {
         // storage the game thread has since replaced is a report.
         Framework::Voice::VoiceStreams streams;
         Framework::Voice::SpatialMix mix;
+        // One world before the device asks, so the first block has speaker 7 whenever the game
+        // thread gets going.
+        const Framework::Voice::SpeakerPlacement first {7, glm::vec3(0, 0, -1), 15.0f};
+        mix.Publish({}, &first, 1);
         std::atomic<bool> stop {false};
         std::thread game([&] {
             std::vector<Framework::Voice::SpeakerPlacement> placed;
