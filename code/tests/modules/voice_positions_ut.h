@@ -361,6 +361,7 @@ MODULE(voice_positions, {
 
         Framework::Voice::VoiceServer voice;
         std::atomic<bool> stop {false};
+        std::atomic<int> rounds {0};
         // What a thread handling packets does with the two voice RPCs and a connection closing.
         std::thread packets([&] {
             for (int i = 0; !stop; ++i) {
@@ -368,6 +369,7 @@ MODULE(voice_positions, {
                 voice.OnTierRequest(static_cast<uint64_t>(alice), static_cast<uint8_t>(i % 2));
                 voice.SetPlayerRange(static_cast<uint64_t>(alice), 10.0f + static_cast<float>(i % 5));
                 voice.OnPlayerDisconnect(static_cast<uint64_t>(MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(900 + i % 3))));
+                rounds.fetch_add(1, std::memory_order_relaxed);
             }
         });
         std::vector<Framework::Voice::TierChange> tiers;
@@ -382,7 +384,10 @@ MODULE(voice_positions, {
                 ++changes;
             }
         };
-        for (int tick = 0; tick < 300; ++tick) {
+        // 300 ticks take about as long as a thread takes to start, so they could all be over before the
+        // packet thread's first call, which leaves nothing to race and no tier change to check. They go
+        // on until the thread has run alongside them.
+        for (int tick = 0; tick < 300 || rounds.load(std::memory_order_relaxed) < 300; ++tick) {
             voice.SyncAvatars(*serverManager);
             relay(voice, alice, alice);
             voice.Update();
