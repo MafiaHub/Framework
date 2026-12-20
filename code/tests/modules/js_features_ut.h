@@ -743,14 +743,14 @@ MODULE(js_features, {
 
         EQUALS(RunJS(engine, R"(
             globalThis.__order = '';
-            globalThis.__seen = '';
+            globalThis.__seen = [];
             for (let i = 0; i < 7; ++i) {
-                Events.on('many', (...args) => { __order += i; __seen = args.join(''); });
-                Events.onLocal('manyLocal', (...args) => { __order += i; __seen += args.length; });
+                Events.on('many', (...args) => { __order += i; __seen.push(args.length + ':' + args.join('')); });
+                Events.onLocal('manyLocal', (...args) => { __order += i; __seen.push(args.length + ':' + args.join('')); });
             }
             Events.emit('many', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 'a', 'b');
             Events.emitLocal('manyLocal', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 'a', 'b');
-            (__order === '01234560123456' && __seen === '0123456789ab' + '12'.repeat(7)) ? 1 : 0
+            (__order === '01234560123456' && __seen.length === 14 && __seen.every((seen) => seen === '12:0123456789ab')) ? 1 : 0
         )"),
             1);
 
