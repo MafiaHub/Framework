@@ -8,16 +8,50 @@
 
 #pragma once
 
+#include "isolate_table.h"
+
 #include <v8.h>
 
-#include <function2/function2.hpp>
-
-#include <memory>
-#include <mutex>
-#include <unordered_map>
-#include <utility>
+#include <cstddef>
 
 namespace Framework::Scripting {
+
+    // Room for the scope a runtime opens, on the stack of whoever enters it.
+    inline constexpr size_t kCallbackScopeStorage = 128;
+
+    /**
+     * How to open a scope on a runtime, which the runtime implements: Node's headers stay out of this one, which
+     * a bare V8 client shares.
+     */
+    class CallbackScopeHost {
+      public:
+        // Constructs the scope in `storage`: kCallbackScopeStorage bytes, aligned for any object.
+        virtual void OpenScope(void *storage) = 0;
+        // Destroys it, which runs script.
+        virtual void CloseScope(void *storage) = 0;
+
+      protected:
+        ~CallbackScopeHost() = default;
+    };
+
+    namespace detail {
+        inline IsolateTable<CallbackScopeHost> &CallbackScopeHosts() {
+            static IsolateTable<CallbackScopeHost> hosts;
+            return hosts;
+        }
+    } // namespace detail
+
+    /**
+     * The host of an isolate's runtime. The engine registers it before the runtime runs anything on the host's
+     * behalf and removes it before the isolate is disposed.
+     */
+    inline void RegisterCallbackScope(v8::Isolate *isolate, CallbackScopeHost *host) {
+        detail::CallbackScopeHosts().Set(isolate, host);
+    }
+
+    inline void UnregisterCallbackScope(v8::Isolate *isolate) {
+        detail::CallbackScopeHosts().Erase(isolate);
+    }
 
     /**
      * What a call into a runtime from outside its JavaScript runs inside.
@@ -26,63 +60,32 @@ namespace Framework::Scripting {
      * scope on it closes, as it does after its own callbacks, so what a call made inside one queues runs as the call
      * returns, before the host does anything else. A scope opened inside another on the same runtime leaves that to
      * the outer one, so the entries that nest (a handler emitting to its own runtime, a builtin entering the engine
-     * from inside a script) drain once, when the outermost returns. A bare V8 runtime has no such queue, and no scope.
+     * from inside a script) drain once, when the outermost returns. A bare V8 runtime has no such queue, and no scope:
+     * this is empty for an isolate with no host.
+     *
+     * The caller holds the locker and the isolate, handle and context scopes, and keeps this until it leaves them:
+     * closing it runs script.
      */
-    class CallbackScope {
+    class CallbackScopeGuard final {
       public:
-        virtual ~CallbackScope() = default;
-
-        CallbackScope(const CallbackScope &)            = delete;
-        CallbackScope &operator=(const CallbackScope &) = delete;
-
-      protected:
-        CallbackScope() = default;
-    };
-
-    using CallbackScopeOpener = fu2::function<std::unique_ptr<CallbackScope>() const>;
-
-    namespace detail {
-        inline std::mutex &CallbackScopeMutex() {
-            static std::mutex mutex;
-            return mutex;
-        }
-
-        inline std::unordered_map<v8::Isolate *, CallbackScopeOpener> &CallbackScopeOpeners() {
-            static std::unordered_map<v8::Isolate *, CallbackScopeOpener> openers;
-            return openers;
-        }
-    } // namespace detail
-
-    /**
-     * How to open a scope on an isolate's runtime. The engine registers it before the runtime runs anything on the
-     * host's behalf and removes it before the isolate is disposed.
-     */
-    inline void RegisterCallbackScope(v8::Isolate *isolate, CallbackScopeOpener opener) {
-        std::scoped_lock lock(detail::CallbackScopeMutex());
-        detail::CallbackScopeOpeners()[isolate] = std::move(opener);
-    }
-
-    inline void UnregisterCallbackScope(v8::Isolate *isolate) {
-        std::scoped_lock lock(detail::CallbackScopeMutex());
-        detail::CallbackScopeOpeners().erase(isolate);
-    }
-
-    /**
-     * Open the scope registered for the isolate, or nothing for a runtime without one. The caller holds the locker and
-     * the isolate, handle and context scopes, and keeps the result until it leaves them: closing it runs script.
-     */
-    inline std::unique_ptr<CallbackScope> OpenCallbackScope(v8::Isolate *isolate) {
-        CallbackScopeOpener opener;
-        {
-            std::scoped_lock lock(detail::CallbackScopeMutex());
-            const auto &openers = detail::CallbackScopeOpeners();
-            const auto it       = openers.find(isolate);
-            if (it == openers.end()) {
-                return nullptr;
+        explicit CallbackScopeGuard(v8::Isolate *isolate): _host(detail::CallbackScopeHosts().Find(isolate)) {
+            if (_host != nullptr) {
+                _host->OpenScope(_storage);
             }
-            opener = it->second;
         }
-        return opener();
-    }
+
+        ~CallbackScopeGuard() {
+            if (_host != nullptr) {
+                _host->CloseScope(_storage);
+            }
+        }
+
+        CallbackScopeGuard(const CallbackScopeGuard &)            = delete;
+        CallbackScopeGuard &operator=(const CallbackScopeGuard &) = delete;
+
+      private:
+        CallbackScopeHost *_host;
+        alignas(std::max_align_t) unsigned char _storage[kCallbackScopeStorage];
+    };
 
 } // namespace Framework::Scripting

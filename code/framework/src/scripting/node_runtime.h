@@ -16,6 +16,7 @@
 #include <node.h>
 #include <uv.h>
 
+#include "callback_scope.h"
 #include "node_setup.h"
 #include "runtime_sample.h"
 
@@ -92,7 +93,7 @@ namespace Framework::Scripting {
      * loop is always alive: uv_run then runs whatever reaches it, the platform's tasks and their delayed timers
      * included, and a runtime with nothing due can be left alone until its loop says otherwise.
      */
-    class NodeRuntime final {
+    class NodeRuntime final: public CallbackScopeHost {
       public:
         /**
          * Create the environment from `source` and run `bootstrap` as its main script.
@@ -193,6 +194,11 @@ namespace Framework::Scripting {
         // Something ran in the runtime or entered it, so what its loop has due may have changed.
         void ScheduleChanged();
 
+        // Node's own scope on the environment, as Node opens around its callbacks and the platform's tasks: closing
+        // it runs the nextTick queue, the microtasks and the unhandled rejections.
+        void OpenScope(void *storage) override;
+        void CloseScope(void *storage) override;
+
       private:
         friend class RuntimeSchedule;
 
@@ -221,8 +227,10 @@ namespace Framework::Scripting {
         std::unique_ptr<node::CommonEnvironmentSetup> _setup;
         node::Environment *_env = nullptr;
         v8::Isolate *_isolate   = nullptr;
-        std::string _name       = "starting";
-        v8::GCType _gcType      = static_cast<v8::GCType>(0); // the pause in progress, or 0 outside one
+        // The resource of every callback scope opened on the environment, which only needs one to exist.
+        v8::Global<v8::Object> _scopeResource;
+        std::string _name  = "starting";
+        v8::GCType _gcType = static_cast<v8::GCType>(0); // the pause in progress, or 0 outside one
         std::chrono::steady_clock::time_point _gcStart;
         uint64_t _gcPauses = 0;
         double _gcPauseMs  = 0.0;

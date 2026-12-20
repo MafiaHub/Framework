@@ -10,6 +10,7 @@
 
 #include "callback_scope.h"
 #include "engine_helpers.h"
+#include "isolate_table.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
 
@@ -42,6 +43,7 @@ namespace Framework::Scripting {
         };
 
         struct Runtime {
+            uint32_t id          = 0;
             v8::Isolate *isolate = nullptr;
             v8::Global<v8::Context> context;
             std::string name;
@@ -101,7 +103,7 @@ namespace Framework::Scripting {
         // Enters a runtime for the lifetime of the object, in the order V8 requires, inside its callback scope: what
         // the stay queues there runs as the object goes, before the code that entered carries on.
         struct Entered {
-            explicit Entered(Runtime &runtime): locker(runtime.isolate), isolateScope(runtime.isolate), handleScope(runtime.isolate), context(runtime.context.Get(runtime.isolate)), contextScope(context), callbackScope(OpenCallbackScope(runtime.isolate)) {}
+            explicit Entered(Runtime &runtime): locker(runtime.isolate), isolateScope(runtime.isolate), handleScope(runtime.isolate), context(runtime.context.Get(runtime.isolate)), contextScope(context), callbackScope(runtime.isolate) {}
 
             // First in, last out: a call from a script into another runtime holds safe points off for its length.
             RuntimeEntry entry;
@@ -110,7 +112,7 @@ namespace Framework::Scripting {
             v8::HandleScope handleScope;
             v8::Local<v8::Context> context;
             v8::Context::Scope contextScope;
-            std::unique_ptr<CallbackScope> callbackScope;
+            CallbackScopeGuard callbackScope;
         };
 
         // Guards every table below, and what their entries hold, against the threads that copy arguments at the
@@ -123,7 +125,9 @@ namespace Framework::Scripting {
         std::mutex collectedMutex;
 
         std::map<uint32_t, Runtime> runtimes;
-        std::unordered_map<v8::Isolate *, uint32_t> runtimeByIsolate;
+        // Asked on every call and every copy, so outside `mutex`. An entry is a node of `runtimes`, which stays
+        // where it is until its runtime is removed.
+        IsolateTable<Runtime> runtimeByIsolate;
         std::map<uint64_t, Export> exports;
         std::unordered_map<uint64_t, std::unique_ptr<StandIn>> standIns;
         // The stand-in each runtime holds for an export, keyed by (runtime, export id).
@@ -164,9 +168,8 @@ namespace Framework::Scripting {
         }
 
         uint32_t FindRuntime(v8::Isolate *isolate) const {
-            const std::lock_guard lock(mutex);
-            const auto it = runtimeByIsolate.find(isolate);
-            return it != runtimeByIsolate.end() ? it->second : 0;
+            const Runtime *runtime = runtimeByIsolate.Find(isolate);
+            return runtime != nullptr ? runtime->id : 0;
         }
 
         // The runtime's hooks, shared: a caller keeps them even if the runtime leaves during the copy they serve.
@@ -846,19 +849,22 @@ namespace Framework::Scripting {
         _state->collected.clear();
         _state->settlements.clear();
         _state->exports.clear();
+        for (const auto &[id, runtime] : _state->runtimes) {
+            _state->runtimeByIsolate.Erase(runtime.isolate);
+        }
         _state->runtimes.clear();
-        _state->runtimeByIsolate.clear();
     }
 
     uint32_t FunctionReferences::AddRuntime(v8::Isolate *isolate, v8::Local<v8::Context> context, std::string name) {
         const std::lock_guard lock(_state->mutex);
         const uint32_t id     = _state->nextRuntime++;
         State::Runtime &entry = _state->runtimes[id];
+        entry.id              = id;
         entry.isolate         = isolate;
         entry.context.Reset(isolate, context);
-        entry.name                        = std::move(name);
-        entry.hooks                       = std::make_shared<const TransferFunctions>(_state->MakeHooks(id));
-        _state->runtimeByIsolate[isolate] = id;
+        entry.name  = std::move(name);
+        entry.hooks = std::make_shared<const TransferFunctions>(_state->MakeHooks(id));
+        _state->runtimeByIsolate.Set(isolate, &entry);
         return id;
     }
 
@@ -918,7 +924,7 @@ namespace Framework::Scripting {
                 }
                 ++settlement;
             }
-            state.runtimeByIsolate.erase(it->second.isolate);
+            state.runtimeByIsolate.Erase(it->second.isolate);
             state.runtimes.erase(it);
         }
 

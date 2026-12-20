@@ -225,7 +225,7 @@ namespace Framework::Scripting::Builtins {
             ResourceMonitor::Scope scope(isolate);
             // A change raised by the host enters the runtime here; what the listener queues runs as this closes, inside
             // the charge. One raised by a script's own write nests inside that script's scope and leaves it to that.
-            const auto callbackScope = OpenCallbackScope(isolate);
+            const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
 
             // Undefined rather than null for a removal and for a key that held nothing, so a stored null
             // stays distinguishable from an absent one.

@@ -8,7 +8,7 @@
 
 #include "node_runtime.h"
 
-#include "callback_scope.h"
+#include "isolate_table.h"
 #include "script_gate.h"
 
 #include <utils/profiler.h>
@@ -16,28 +16,8 @@
 #include <fmt/format.h>
 
 #include <algorithm>
-#include <mutex>
-#include <unordered_map>
-
-namespace {
-    // Node's own scope on the runtime's environment, as Node opens around its callbacks and the platform's tasks:
-    // closing it runs the nextTick queue, the microtasks and the unhandled rejections. Node keeps the resource object
-    // by handle, so the caller's handle scope must outlive this, which every entry's does.
-    class NodeCallbackScope final: public Framework::Scripting::CallbackScope {
-      public:
-        NodeCallbackScope(node::Environment *env, v8::Isolate *isolate, Framework::Scripting::NodeRuntime *runtime): _ran {runtime}, _scope(env, v8::Object::New(isolate), {0, 0}) {}
-
-      private:
-        // Told once the scope has closed: the microtasks it runs then are script V8 reports no completed call for.
-        struct TellOnExit {
-            Framework::Scripting::NodeRuntime *runtime;
-            ~TellOnExit() {
-                runtime->ScheduleChanged();
-            }
-        } _ran;
-        node::CallbackScope _scope;
-    };
-} // anonymous namespace
+#include <cstddef>
+#include <new>
 
 namespace Framework::Scripting {
     namespace {
@@ -119,16 +99,13 @@ namespace Framework::Scripting {
         }
 
         // V8 names only the isolate when a call completes. Runtimes are made and freed on the scripting thread, while
-        // a call completes on whichever thread made it: the tick and packet threads in their own runtimes. Hence
-        // the mutex, held for the table only.
-        std::mutex &RuntimesByIsolateMutex() {
-            static std::mutex mutex;
-            return mutex;
-        }
-        std::unordered_map<v8::Isolate *, Framework::Scripting::NodeRuntime *> &RuntimesByIsolate() {
-            static std::unordered_map<v8::Isolate *, Framework::Scripting::NodeRuntime *> runtimes;
+        // a call completes on whichever thread made it: the tick and packet threads in their own runtimes.
+        IsolateTable<NodeRuntime> &RuntimesByIsolate() {
+            static IsolateTable<NodeRuntime> runtimes;
             return runtimes;
         }
+
+        static_assert(sizeof(node::CallbackScope) <= kCallbackScopeStorage && alignof(node::CallbackScope) <= alignof(std::max_align_t));
     } // namespace
 
     std::unique_ptr<NodeRuntime> NodeRuntime::Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
@@ -148,24 +125,20 @@ namespace Framework::Scripting {
         runtime->_keepAlive = new uv_async_t();
         uv_async_init(runtime->_setup->event_loop(), runtime->_keepAlive, nullptr);
 
-        {
-            const std::lock_guard guard(RuntimesByIsolateMutex());
-            RuntimesByIsolate()[runtime->_isolate] = runtime.get();
-        }
+        RuntimesByIsolate().Set(runtime->_isolate, runtime.get());
         runtime->_isolate->AddCallCompletedCallback(&NodeRuntime::OnCallCompleted);
         // Before it runs any script: a server with a script thread asks it for safe points.
         RegisterIsolate(runtime->_isolate);
-
-        // From here every entry into the runtime (a script, an event handler, another runtime's call) runs inside
-        // Node's scope, as its own callbacks do.
-        RegisterCallbackScope(runtime->_isolate, [env = runtime->_env, isolate = runtime->_isolate, self = runtime.get()] {
-            return std::make_unique<NodeCallbackScope>(env, isolate, self);
-        });
 
         v8::Locker locker(runtime->_isolate);
         v8::Isolate::Scope isolateScope(runtime->_isolate);
         v8::HandleScope handleScope(runtime->_isolate);
         v8::Context::Scope contextScope(runtime->_setup->context());
+
+        // From here every entry into the runtime (a script, an event handler, another runtime's call) runs inside
+        // Node's scope, as its own callbacks do.
+        runtime->_scopeResource.Reset(runtime->_isolate, v8::Object::New(runtime->_isolate));
+        RegisterCallbackScope(runtime->_isolate, runtime.get());
 
         // Every runtime pauses its own heap on this thread, so a long pause is a server tick lost to one resource.
         // The runtime outlives its isolate's last collection: the destructor disposes the isolate inside its body.
@@ -250,11 +223,12 @@ namespace Framework::Scripting {
 #endif
         LeaveSchedule();
         UnregisterCallbackScope(_isolate);
-        {
-            const std::lock_guard guard(RuntimesByIsolateMutex());
-            RuntimesByIsolate().erase(_isolate);
-        }
+        RuntimesByIsolate().Erase(_isolate);
         UnregisterIsolate(_isolate);
+        {
+            const v8::Locker locker(_isolate);
+            _scopeResource.Reset();
+        }
 
         // CommonEnvironmentSetup's teardown runs the loop until the platform lets go of the isolate, which takes at
         // least one run, and that run frees this handle. Left open, it would keep that run waiting and the loop from
@@ -335,7 +309,17 @@ namespace Framework::Scripting {
         // A call that entered through raw V8, past the framework's entries, ran with no Node callback scope, so the
         // process.nextTick callbacks it queued wait for one to close; a microtask checkpoint alone never runs them.
         // Closing this empty scope runs the nextTick queue, the microtasks and pending unhandled rejections.
-        node::CallbackScope scope(_env, v8::Object::New(_isolate), {0, 0});
+        node::CallbackScope scope(_env, &_scopeResource, {0, 0});
+    }
+
+    void NodeRuntime::OpenScope(void *storage) {
+        new (storage) node::CallbackScope(_env, &_scopeResource, {0, 0});
+    }
+
+    void NodeRuntime::CloseScope(void *storage) {
+        static_cast<node::CallbackScope *>(storage)->~CallbackScope();
+        // The microtasks the scope ran as it closed are script V8 reports no completed call for.
+        ScheduleChanged();
     }
 
     void NodeRuntime::RunLoop() {
@@ -367,13 +351,7 @@ namespace Framework::Scripting {
 
     void NodeRuntime::OnCallCompleted(v8::Isolate *isolate) {
         // The runtime of the isolate this thread is inside, which nobody frees meanwhile.
-        NodeRuntime *runtime = nullptr;
-        {
-            const std::lock_guard guard(RuntimesByIsolateMutex());
-            const auto it = RuntimesByIsolate().find(isolate);
-            runtime       = it != RuntimesByIsolate().end() ? it->second : nullptr;
-        }
-        if (runtime != nullptr) {
+        if (NodeRuntime *runtime = RuntimesByIsolate().Find(isolate)) {
             runtime->_entered = true;
             runtime->ScheduleChanged();
         }

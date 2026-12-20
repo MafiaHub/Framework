@@ -358,7 +358,7 @@ namespace Framework::Scripting {
             v8::HandleScope handleScope(isolate);
             v8::Local<v8::Context> context = _runtime->GetContext();
             v8::Context::Scope contextScope(context);
-            const auto callbackScope = OpenCallbackScope(isolate);
+            const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
             _interruptDrainFn.Get(isolate)->Call(context, v8::Undefined(isolate), 0, nullptr).FromMaybe(v8::Local<v8::Value>());
         }
 #endif
@@ -694,12 +694,10 @@ namespace Framework::Scripting {
         for (NodeRuntime *runtime : _ready) {
             ResourceRuntime *entry = nullptr;
             if (runtime != _runtime.get()) {
-                const std::shared_lock guard(_runtimeByIsolateMutex);
-                const auto it = _runtimeByIsolate.find(runtime->GetIsolate());
-                if (it == _runtimeByIsolate.end() || it->second->exited || it->second->retired) {
+                entry = _runtimeByIsolate.Find(runtime->GetIsolate());
+                if (entry == nullptr || entry->exited || entry->retired) {
                     continue;
                 }
-                entry = it->second;
             }
             // One executing further up the stack cannot run its loop, and is not waited on either.
             if (!runtime->GetIsolate()->IsInUse()) {
@@ -871,11 +869,8 @@ namespace Framework::Scripting {
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         // A resource's runtime the caller is inside comes first, on any thread: one started from the tick thread
         // is set up there.
-        if (current != nullptr) {
-            const std::shared_lock guard(_runtimeByIsolateMutex);
-            if (_runtimeByIsolate.contains(current)) {
-                return current;
-            }
+        if (current != nullptr && _runtimeByIsolate.Find(current) != nullptr) {
+            return current;
         }
         if (NodeRuntime *offThread = OffThreadRuntimeFor(current)) {
             return offThread->GetIsolate();
@@ -889,14 +884,8 @@ namespace Framework::Scripting {
         }
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         if (current != nullptr) {
-            // The caller is inside that runtime, so it is not freed under it once the table is let go.
-            ResourceRuntime *entered = nullptr;
-            {
-                const std::shared_lock guard(_runtimeByIsolateMutex);
-                const auto it = _runtimeByIsolate.find(current);
-                entered       = it != _runtimeByIsolate.end() ? it->second : nullptr;
-            }
-            if (entered != nullptr) {
+            // The caller is inside that runtime, so it is not freed under it.
+            if (const ResourceRuntime *entered = _runtimeByIsolate.Find(current)) {
                 return entered->runtime->GetContext();
             }
         }
@@ -950,10 +939,7 @@ namespace Framework::Scripting {
             node::Stop(env);
         });
 
-        {
-            const std::unique_lock guard(_runtimeByIsolateMutex);
-            _runtimeByIsolate[isolate] = runtime;
-        }
+        _runtimeByIsolate.Set(isolate, runtime);
         _resourceRuntimes[resourceName] = std::move(entry);
         ++_runtimesGeneration;
         _monitor.Track(isolate, resourceName);
@@ -1013,10 +999,7 @@ namespace Framework::Scripting {
         }
         Builtins::UnregisterAll(isolate);
         ClearScriptingCatalog(isolate);
-        {
-            const std::unique_lock guard(_runtimeByIsolateMutex);
-            _runtimeByIsolate.erase(isolate);
-        }
+        _runtimeByIsolate.Erase(isolate);
         _monitor.Untrack(isolate);
 
         // Frees the environment: its timers, handles and worker threads stop with it.
@@ -1057,9 +1040,8 @@ namespace Framework::Scripting {
     }
 
     std::string NodeEngine::GetResourceForIsolate(v8::Isolate *isolate) const {
-        const std::shared_lock guard(_runtimeByIsolateMutex);
-        const auto it = _runtimeByIsolate.find(isolate);
-        return it != _runtimeByIsolate.end() ? it->second->resourceName : std::string();
+        const ResourceRuntime *runtime = _runtimeByIsolate.Find(isolate);
+        return runtime != nullptr ? runtime->resourceName : std::string();
     }
 
     NodeRuntime *NodeEngine::GetResourceRuntime(const std::string &resourceName) const {
