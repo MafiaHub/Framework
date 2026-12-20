@@ -261,8 +261,6 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   long game frame is played out to nobody, not played late.
 - **Defaults are every project's.** A value tuned for one project's ranges (the full-volume
   fraction, a range, a cap) is set by that project, not changed here.
-- **MafiaNet's unreliable queue is not bounded by a frame's lifetime** until its purge is fixed:
-  measure before raising what the relay sends per listener.
 
 Testing voice:
 
