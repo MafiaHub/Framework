@@ -207,6 +207,12 @@ namespace Framework::Integrations::Server {
         // Server-side only. The defaults change nothing; see Networking::NetworkTuning.
         Framework::Networking::NetworkTuning network;
 
+        // How Transform travels: 0 as full floats, above 0 quantized to that step in world units (see
+        // Replication::MakeTransformCodec). Part of the protocol: the client's InstanceOptions must carry
+        // the same step, and it joins the build token so that a mismatch is refused at the door. Not in
+        // server.json for that reason: an operator cannot change what the clients were built with.
+        float transformQuantizationStep = 0.0f;
+
         // update intervals and streaming
         struct WorldConfig {
             float tickInterval = 0.016667f;

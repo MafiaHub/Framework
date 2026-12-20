@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace Framework::Networking::Replication {
@@ -109,6 +110,19 @@ namespace Framework::Networking::Replication {
 
     // Interpolation between two Transforms, for ecs::Interpolate.
     Transform LerpTransform(const Transform &from, const Transform &to, float fraction);
+
+    // How Transform travels. A quantization step of 0 (the default) sends full floats ("fw.transform",
+    // 40 bytes). A step above 0 sends positions and velocities in whole steps of that many world units
+    // and rotations in 10 bits a component (19 bytes on average): 0.01 is a centimetre in a world in
+    // metres, 1 a centimetre in Unreal's. Positions reach +-2^21 steps and velocities +-2^15 steps a
+    // second; past that, or not finite, a vector goes as full floats. The step is in the codec's id,
+    // so it is part of the protocol hash: both peers must use the same one
+    // (ReplicationManager::SetTransformQuantization), and it should be in the build token too
+    // (TransformCodecTag), so that a mismatch is refused at the door.
+    bool IsValidTransformQuantizationStep(float step);
+    MafiaNet::ecs::Codec MakeTransformCodec(float quantizationStep);
+    // The quantized codec's id ("fw.transform.q:<step>"); empty for full floats.
+    std::string TransformCodecTag(float quantizationStep);
 
     // The Framework's protocol: the components above (and the state bag's, nametag's and text
     // label's) with their traits. Both peers import it; ReplicationManager does so on Init.

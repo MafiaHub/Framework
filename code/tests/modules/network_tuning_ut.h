@@ -11,16 +11,41 @@
 #include "integrations/server/instance.h"
 #include "networking/network_server.h"
 #include "networking/network_tuning.h"
+#include "networking/replication/components.h"
 #include "replication_test_world.h"
 #include "voice/server/voice_server.h"
+
+#include <mafianet/bit_stream.h>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
 namespace {
+    // A Transform through `codec` and back; false when the read refuses what the write produced.
+    bool RoundTrip(const MafiaNet::ecs::Codec &codec, const Framework::Networking::Replication::Transform &in, Framework::Networking::Replication::Transform &out, size_t *bits = nullptr) {
+        MafiaNet::BitStream stream;
+        codec.write(&in, stream, MafiaNet::ecs::WriteContext {});
+        if (bits != nullptr) {
+            *bits = stream.GetNumberOfBitsUsed();
+        }
+        MafiaNet::ecs::ReadContext context;
+        return codec.read(&out, stream, context);
+    }
+
+    float Distance(const glm::vec3 &a, const glm::vec3 &b) {
+        return glm::length(a - b);
+    }
+
+    // The angle between two rotations, in degrees.
+    float AngleBetween(const glm::quat &a, const glm::quat &b) {
+        const float dot = std::fabs(glm::dot(glm::normalize(a), glm::normalize(b)));
+        return glm::degrees(2.0f * std::acos(std::min(1.0f, dot)));
+    }
+
     bool ThrowsOnNetwork(const nlohmann::json &network) {
         Framework::Networking::NetworkTuning tuning;
         try {
@@ -176,6 +201,112 @@ MODULE(network_tuning, {
         EQUALS(static_cast<int>(server.SendPriority(MafiaNet::Priority::Medium, Channel::Events)), static_cast<int>(MafiaNet::Priority::Medium));
         EQUALS(static_cast<int>(server.SendPriority(MafiaNet::Priority::High, Channel::VoiceControl)), static_cast<int>(MafiaNet::Priority::High));
         EQUALS(server.SetUnreliableTimeout(200), true);
+    });
+
+    IT("keeps the build token peers without a protocol tag compute, and tells tagged ones apart", {
+        using Framework::Networking::NetworkPeer;
+        const std::string plain = NetworkPeer::BuildToken("game", "1.0", "45.1.0", "2.0.0", 7);
+        STREQUALS(NetworkPeer::BuildToken("game", "1.0", "45.1.0", "2.0.0", 7, "").c_str(), plain.c_str());
+        const std::string tagged = NetworkPeer::BuildToken("game", "1.0", "45.1.0", "2.0.0", 7, Framework::Networking::Replication::TransformCodecTag(1.0f));
+        EQUALS(tagged == plain, false);
+        EQUALS(tagged == NetworkPeer::BuildToken("game", "1.0", "45.1.0", "2.0.0", 7, Framework::Networking::Replication::TransformCodecTag(0.01f)), false);
+    });
+
+    IT("names the Transform codec by its step, and the float codec as before", {
+        using namespace Framework::Networking::Replication;
+        STREQUALS(MakeTransformCodec(0.0f).id.c_str(), "fw.transform");
+        EQUALS(TransformCodecTag(0.0f).empty(), true);
+        STREQUALS(MakeTransformCodec(1.0f).id.c_str(), "fw.transform.q:1");
+        STREQUALS(MakeTransformCodec(0.01f).id.c_str(), TransformCodecTag(0.01f).c_str());
+        EQUALS(TransformCodecTag(0.01f) == TransformCodecTag(0.001f), false);
+        EQUALS(IsValidTransformQuantizationStep(0.0f), true);
+        EQUALS(IsValidTransformQuantizationStep(0.01f), true);
+        EQUALS(IsValidTransformQuantizationStep(-1.0f), false);
+        EQUALS(IsValidTransformQuantizationStep(std::nanf("")), false);
+        EQUALS(IsValidTransformQuantizationStep(INFINITY), false);
+    });
+
+    IT("quantizes a Transform to within half a step, and a rotation to a fraction of a degree", {
+        using namespace Framework::Networking::Replication;
+        const MafiaNet::ecs::Codec codec = MakeTransformCodec(0.01f);
+        Transform in;
+        in.position = glm::vec3(1234.567f, -89.123f, 4.005f);
+        in.velocity = glm::vec3(-3.21f, 0.0f, 12.5f);
+        in.rotation = glm::normalize(glm::quat(0.3f, -0.5f, 0.7f, 0.2f));
+        Transform out;
+        size_t bits = 0;
+        EQUALS(RoundTrip(codec, in, out, &bits), true);
+        EQUALS(Distance(in.position, out.position) <= 0.0087f, true); // half a step on each axis
+        EQUALS(Distance(in.velocity, out.velocity) <= 0.0087f, true);
+        EQUALS(AngleBetween(in.rotation, out.rotation) < 0.25f, true);
+        // Two flags, 3 x 22 + 3 x 16 bits, then 2 + 3 x 10 bits: 148 bits against 320 for the floats.
+        EQUALS(bits, static_cast<size_t>(148));
+
+        size_t floatBits = 0;
+        Transform exact;
+        EQUALS(RoundTrip(MakeTransformCodec(0.0f), in, exact, &floatBits), true);
+        EQUALS(floatBits, static_cast<size_t>(320));
+        EQUALS(exact.position == in.position, true);
+    });
+
+    IT("sends what the quantized codec cannot hold as floats, and a broken rotation as the identity", {
+        using namespace Framework::Networking::Replication;
+        const MafiaNet::ecs::Codec codec = MakeTransformCodec(1.0f);
+        Transform in;
+        in.position = glm::vec3(5.0e7f, 1.0f, -2.0f); // past 2^21 steps
+        in.velocity = glm::vec3(1.0e6f, 0.0f, 0.0f);  // past 2^15 steps a second
+        in.rotation = glm::quat(0.0f, 0.0f, 0.0f, 0.0f);
+        Transform out;
+        EQUALS(RoundTrip(codec, in, out), true);
+        EQUALS(out.position == in.position, true);
+        EQUALS(out.velocity == in.velocity, true);
+        EQUALS(AngleBetween(out.rotation, glm::identity<glm::quat>()) < 0.01f, true);
+    });
+
+    IT("refuses a quantized rotation no unit quaternion could have sent", {
+        using namespace Framework::Networking::Replication;
+        const MafiaNet::ecs::Codec codec = MakeTransformCodec(1.0f);
+        MafiaNet::BitStream stream;
+        // Both vectors quantized at 0, then a rotation whose three small components are all at the
+        // top of their range: their squares sum to 1.5.
+        stream.Write(true);
+        for (int i = 0; i < 3; i++) {
+            const uint32_t zero = 1u << 21;
+            stream.WriteBits(reinterpret_cast<const unsigned char *>(&zero), 22);
+        }
+        stream.Write(true);
+        for (int i = 0; i < 3; i++) {
+            const uint32_t zero = 1u << 15;
+            stream.WriteBits(reinterpret_cast<const unsigned char *>(&zero), 16);
+        }
+        const uint32_t largest = 3, top = 1022;
+        stream.WriteBits(reinterpret_cast<const unsigned char *>(&largest), 2);
+        for (int i = 0; i < 3; i++) {
+            stream.WriteBits(reinterpret_cast<const unsigned char *>(&top), 10);
+        }
+        Transform out;
+        MafiaNet::ecs::ReadContext context;
+        EQUALS(codec.read(&out, stream, context), false);
+    });
+
+    IT("puts the quantized codec on Transform at Start and refuses to change it afterwards", {
+        TestWorld::Server server(false);
+        EQUALS(server.manager->SetTransformQuantization(-1.0f), false);
+        EQUALS(server.manager->SetTransformQuantization(0.01f), true);
+        EQUALS(server.manager->GetTransformQuantization(), 0.01f);
+        server.manager->Start();
+        const auto *codec = server.manager->Flecs().component<Framework::Networking::Replication::Transform>().try_get<MafiaNet::ecs::Codec>();
+        EQUALS(codec != nullptr, true);
+        STREQUALS(codec->id.c_str(), "fw.transform.q:0.01");
+        EQUALS(server.manager->SetTransformQuantization(1.0f), false);
+        EQUALS(server.manager->GetTransformQuantization(), 0.01f);
+    });
+
+    IT("keeps the float Transform codec on a server that sets no step", {
+        TestWorld::Server server;
+        const auto *codec = server.manager->Flecs().component<Framework::Networking::Replication::Transform>().try_get<MafiaNet::ecs::Codec>();
+        EQUALS(codec != nullptr, true);
+        STREQUALS(codec->id.c_str(), "fw.transform");
     });
 
     IT("takes the voice relay batching before the relay is attached", {

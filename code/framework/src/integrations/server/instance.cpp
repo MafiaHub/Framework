@@ -235,6 +235,9 @@ namespace Framework::Integrations::Server {
         if (const std::string error = _opts.network.Validate(); !error.empty()) {
             return Error("network." + error);
         }
+        if (!Framework::Networking::Replication::IsValidTransformQuantizationStep(_opts.transformQuantizationStep)) {
+            return Error("transformQuantizationStep must be 0 or a finite step above 0");
+        }
         if (_opts.maxPlayersHardCap > 0 && _opts.maxPlayers > _opts.maxPlayersHardCap) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("maxplayers {} exceeds this build's hard cap; running with {}", _opts.maxPlayers, _opts.maxPlayersHardCap);
             _opts.maxPlayers = _opts.maxPlayersHardCap;
@@ -306,6 +309,7 @@ namespace Framework::Integrations::Server {
             if (_opts.network.observerRefreshPasses != 1 || _opts.network.observerRefreshMoveFraction != 0.0f) {
                 replication->SetObserverRefresh(_opts.network.observerRefreshPasses, _opts.network.observerRefreshMoveFraction);
             }
+            replication->SetTransformQuantization(_opts.transformQuantizationStep);
             // A text label streams exactly as far as it draws. Held to its own range, labels are
             // filed apart and never widen what every other viewer queries.
             replication->SetInterestUsesEntityRange(Framework::Networking::Replication::EntityTypeId<Framework::Networking::Replication::Entities::TextLabelEntity>(), true);
@@ -835,7 +839,7 @@ namespace Framework::Integrations::Server {
         // Build gate: NetworkServer refuses a session request whose token does not match before it
         // reaches OnSessionRequest; the client reads the refusal as WRONG_VERSION.
         if (_opts.verifyBuildToken) {
-            net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(_opts.gameName, _opts.gameVersion, Utils::Version::rel, _opts.modVersion, _opts.rpcIdentifierSalt));
+            net->SetBuildToken(Framework::Networking::NetworkPeer::BuildToken(_opts.gameName, _opts.gameVersion, Utils::Version::rel, _opts.modVersion, _opts.rpcIdentifierSalt, Framework::Networking::Replication::TransformCodecTag(_opts.transformQuantizationStep)));
         }
         else {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Build token verification DISABLED; accepting any client version");

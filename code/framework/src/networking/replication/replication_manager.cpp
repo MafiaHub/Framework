@@ -84,6 +84,9 @@ namespace Framework::Networking::Replication {
         Detail::WorldHold hold(_world.get(), true);
         // Once per world: a client that reconnects starts again on the same, already frozen, protocol.
         if (!std::exchange(_protocolRegistered, true)) {
+            if (_transformQuantizationStep > 0.0f) {
+                _flecs->component<Transform>().set(MakeTransformCodec(_transformQuantizationStep));
+            }
             EntityRegistry::Get().RegisterComponents(*_flecs);
             for (const auto &registrar : _protocols) {
                 registrar(*_flecs);
@@ -162,6 +165,19 @@ namespace Framework::Networking::Replication {
         if (_started && !_isServer) {
             _flecs->set(MafiaNet::ecs::Client {_peer, _clientConfig});
         }
+    }
+
+    bool ReplicationManager::SetTransformQuantization(float step) {
+        if (!IsValidTransformQuantizationStep(step)) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("ReplicationManager: {} is not a Transform quantization step (0, or a finite step above 0)", step);
+            return false;
+        }
+        if (_protocolRegistered) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("ReplicationManager: the Transform codec was changed after replication started; it is ignored");
+            return false;
+        }
+        _transformQuantizationStep = step;
+        return true;
     }
 
     void ReplicationManager::SetObserverRefresh(uint32_t passes, float moveFraction) {

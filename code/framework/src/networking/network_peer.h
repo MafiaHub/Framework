@@ -138,8 +138,16 @@ namespace Framework::Networking {
         //
         // The RPC identifier salt rides along (see rpc/rpc_identifier.h): peers running different
         // salts derive different slot keys, and a mismatch has no other error path.
-        static std::string BuildToken(const std::string &gameName, const std::string &gameVersion, const std::string &fwVersion, const std::string &modVersion, std::uint64_t identifierSalt) {
-            return gameName + '|' + gameVersion + '|' + Utils::Version::Major(fwVersion) + '|' + Utils::Version::Major(modVersion) + '|' + RPC::IdentifierSaltTag(identifierSalt).c_str();
+        //
+        // `protocolTag` names a protocol choice both peers must share that is not in their versions,
+        // such as the Transform codec (Replication::TransformCodecTag). Empty adds nothing, so the
+        // token stays the one peers without such a choice compute.
+        static std::string BuildToken(const std::string &gameName, const std::string &gameVersion, const std::string &fwVersion, const std::string &modVersion, std::uint64_t identifierSalt, const std::string &protocolTag = {}) {
+            std::string token = gameName + '|' + gameVersion + '|' + Utils::Version::Major(fwVersion) + '|' + Utils::Version::Major(modVersion) + '|' + RPC::IdentifierSaltTag(identifierSalt).c_str();
+            if (!protocolTag.empty()) {
+                token += '|' + protocolTag;
+            }
+            return token;
         }
 
         // Set the local build token (see BuildToken). Call before connecting/accepting. A client sends
