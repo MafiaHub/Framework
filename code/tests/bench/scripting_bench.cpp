@@ -12,11 +12,13 @@
 // ScriptGate installed as the server installs one: V8 then reports every call the API makes into
 // script to the gate, which reads the script's stack to tell a nested call from an outermost one.
 //
-// Three resources run from disk, each in its own runtime, set up as a server sets them up. The loops
-// are script, written against the public API; only what a mod would bind itself (a native returning
-// or taking a vector, one wrapping an entity) is bound here, on `Bench`. The entity is a real one, in
-// a server world with no network behind it, so wrapping it asks the world what a server asks it. Build
-// it in RelWithDebInfo or Release; a Debug number says little.
+// Three resources run from disk, each in its own runtime with the bindings a server gives one. It is
+// not a server: everything runs on the main thread, with no script thread, no tick and, but for the
+// gated rows, no gate. The loops are script, written against the public API; only what a mod would
+// bind itself (a native returning or taking a vector, one wrapping an entity) is bound here, on
+// `Bench`. The entity is a real one, in a server world with no network and no connection behind it:
+// wrapping it asks that world what a server asks its own, and nothing replicates. Build it in
+// RelWithDebInfo or Release; a Debug number says little.
 //
 // Beside each time is the number of instructions the process ran per iteration, where the system counts
 // them (macOS): every thread's, so V8's helpers are in it, but it repeats to about half a percent on a
@@ -62,6 +64,9 @@
 
 namespace {
     using Clock = std::chrono::steady_clock;
+
+    // Thrown once the reason is printed: main stops the resources, shuts the engine down and removes what it wrote.
+    struct Failed {};
 
     constexpr int kWarmupRounds   = 10;
     constexpr int kTimedRounds    = 15;
@@ -266,7 +271,7 @@ namespace {
                 const auto start = Clock::now();
                 if (!engine.CreateResourceRuntime("bench-spare")) {
                     std::fprintf(stderr, "runtime create failed: %s\n", engine.GetLastError().c_str());
-                    std::exit(1);
+                    throw Failed {};
                 }
                 const auto created = Clock::now();
                 engine.DestroyResourceRuntime("bench-spare");
@@ -287,8 +292,14 @@ namespace {
     // Calls one of the caller's `__bench` functions; the caller's scopes are open.
     double CallBench(v8::Isolate *isolate, v8::Local<v8::Context> context, const Row &row, const char *function, int argument, double *elapsedNs = nullptr, uint64_t *instructions = nullptr) {
         v8::TryCatch tryCatch(isolate);
-        v8::Local<v8::Object> bench  = context->Global()->Get(context, v8::String::NewFromUtf8Literal(isolate, "__bench")).ToLocalChecked().As<v8::Object>();
-        v8::Local<v8::Function> call = bench->Get(context, v8::String::NewFromUtf8(isolate, function).ToLocalChecked()).ToLocalChecked().As<v8::Function>();
+        v8::Local<v8::Value> table;
+        v8::Local<v8::Value> member;
+        if (!context->Global()->Get(context, v8::String::NewFromUtf8Literal(isolate, "__bench")).ToLocal(&table) || !table->IsObject() || !table.As<v8::Object>()->Get(context, v8::String::NewFromUtf8(isolate, function).ToLocalChecked()).ToLocal(&member) || !member->IsFunction()) {
+            std::fprintf(stderr, "%s: the caller's script left no __bench.%s\n", row.name, function);
+            throw Failed {};
+        }
+        v8::Local<v8::Object> bench  = table.As<v8::Object>();
+        v8::Local<v8::Function> call = member.As<v8::Function>();
         v8::Local<v8::Value> value   = v8::Integer::New(isolate, argument);
 
         const uint64_t ranBefore          = instructions != nullptr ? Instructions() : 0;
@@ -302,7 +313,7 @@ namespace {
         if (!outcome.ToLocal(&result)) {
             v8::String::Utf8Value message(isolate, tryCatch.Exception());
             std::fprintf(stderr, "%s: %s threw: %s\n", row.name, function, *message ? *message : "?");
-            std::exit(1);
+            throw Failed {};
         }
         if (elapsedNs != nullptr) {
             *elapsedNs = std::chrono::duration<double, std::nano>(end - start).count();
@@ -328,11 +339,11 @@ namespace {
         const double expected = row.expected(row.iterations);
         if (result != expected) {
             std::fprintf(stderr, "%s: returned %.17g, expected %.17g\n", row.name, result, expected);
-            std::exit(1);
+            throw Failed {};
         }
         if (after - before != row.iterations) {
             std::fprintf(stderr, "%s: %.17g handlers ran, expected %d\n", row.name, after - before, row.iterations);
-            std::exit(1);
+            throw Failed {};
         }
         return elapsed;
     }
@@ -354,11 +365,11 @@ namespace {
     }
 } // namespace
 
-int main(int, char **argv) {
+int main() {
     Framework::Logging::GetInstance()->PauseLogging(true);
 
-    // Next to the executable, so inside the build tree.
-    const std::filesystem::path resources = std::filesystem::absolute(argv[0]).parent_path() / "scripting_bench_resources";
+    // In the build tree, wherever the bench is started from and however it was found.
+    const std::filesystem::path resources = FW_SCRIPTING_BENCH_RESOURCES;
     std::filesystem::remove_all(resources);
     WriteResource(resources, kCallee, "\"exports\":[\"handled\",\"sum\",\"health\",\"height\",\"take\",\"takeMethod\"]", kCalleeScript);
     WriteResource(resources, kThird, "\"exports\":[\"handled\"]", kThirdScript);
@@ -367,9 +378,11 @@ int main(int, char **argv) {
     Framework::Scripting::NodeEngine engine;
     if (engine.Init() != Framework::Scripting::ScriptingError::SCRIPTING_NONE) {
         std::fprintf(stderr, "engine init failed: %s\n", engine.GetLastError().c_str());
+        std::filesystem::remove_all(resources);
         return 1;
     }
     Framework::Scripting::Builtins::RegisterTransferTypes();
+    bool failed = false;
     {
         TestWorld::Server world;
         Framework::CoreModules::SetReplication(world.manager);
@@ -386,23 +399,28 @@ int main(int, char **argv) {
         });
 
         manager.DiscoverResources();
-        if (!manager.StartResource(kCaller)) {
-            std::fprintf(stderr, "the bench resources did not start\n");
-            return 1;
-        }
-
-        MeasureRuntime(engine);
-        for (const Row &row : kRows) {
-            Measure(engine, row);
-        }
-
-        // As ScriptThread::Start installs it: from here the gate is told of every call into script.
+        // As ScriptThread::Start installs it: once installed, the gate is told of every call into script.
         BenchGate gate;
-        Framework::Scripting::ScriptGate::Install(&gate);
-        for (const Row &row : kRows) {
-            if (row.gated) {
-                Measure(engine, row, ", gate");
+        try {
+            if (!manager.StartResource(kCaller)) {
+                std::fprintf(stderr, "the bench resources did not start\n");
+                throw Failed {};
             }
+
+            MeasureRuntime(engine);
+            for (const Row &row : kRows) {
+                Measure(engine, row);
+            }
+
+            Framework::Scripting::ScriptGate::Install(&gate);
+            for (const Row &row : kRows) {
+                if (row.gated) {
+                    Measure(engine, row, ", gate");
+                }
+            }
+        }
+        catch (const Failed &) {
+            failed = true;
         }
         Framework::Scripting::ScriptGate::Install(nullptr);
         manager.StopAll();
@@ -410,5 +428,5 @@ int main(int, char **argv) {
     }
     engine.Shutdown();
     std::filesystem::remove_all(resources);
-    return 0;
+    return failed ? 1 : 0;
 }

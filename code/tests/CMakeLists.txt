@@ -72,7 +72,7 @@ target_compile_definitions(FrameworkValueTransferBench PRIVATE NODE_WANT_INTERNA
 add_executable(FrameworkScriptingBench bench/scripting_bench.cpp)
 target_include_directories(FrameworkScriptingBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkScriptingBench Framework FrameworkServer libnode)
-target_compile_definitions(FrameworkScriptingBench PRIVATE NODE_WANT_INTERNALS=1)
+target_compile_definitions(FrameworkScriptingBench PRIVATE NODE_WANT_INTERNALS=1 FW_SCRIPTING_BENCH_RESOURCES="${CMAKE_CURRENT_BINARY_DIR}/scripting_bench_resources")
 
 # Not a test: what a log call costs its caller while the outputs keep up, fall behind and stall (see the
 # file). Build it in RelWithDebInfo or Release.

@@ -575,7 +575,8 @@ MODULE(entity_handle, {
         engine.Init();
         std::string error;
         std::unique_ptr<Framework::Scripting::NodeRuntime> runtime = engine.CreateRuntime(error);
-        bool cachedBefore = false, leavingKept = true, stayingKept = false;
+        bool cachedBefore = false, leavingKept = true, stayingKept = false, lateKept = true;
+        size_t cachedAfter = 0;
         {
             v8::Isolate *isolate = runtime->GetIsolate();
             v8::Locker locker(isolate);
@@ -600,6 +601,14 @@ MODULE(entity_handle, {
             const bool gone = net.rig.PumpUntil([&] {
                 return !net.OnClient(leaving);
             });
+            // Asked as a native handing the entity to a script asks, while its copy may still be here, despawning:
+            // the world no longer answers for it, so nothing is kept that nothing would forget.
+            Framework::CoreModules::SetReplication(net.Client());
+            const v8::Local<v8::Value> late = Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, leaving);
+            lateKept                        = !gone || late->StrictEquals(Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, leaving));
+            Framework::CoreModules::SetReplication(nullptr);
+            cachedAfter = Framework::Scripting::Builtins::WrapperCache::Count(isolate);
+
             leavingKept = !gone || leavingObject->StrictEquals(wrap(leaving));
             stayingKept = stayingObject->StrictEquals(wrap(staying));
         }
@@ -607,6 +616,8 @@ MODULE(entity_handle, {
         runtime.reset();
         engine.Shutdown();
         EQUALS(cachedBefore, true);
+        EQUALS(lateKept, false);
+        EQUALS(cachedAfter, 1u);
         EQUALS(leavingKept, false);
         EQUALS(stayingKept, true);
     });
