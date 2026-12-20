@@ -978,15 +978,11 @@ return [
         }
 
         // A script's subclass is an instance too, so this goes up the prototype chain, by hand: `instanceof` would
-        // ask the script (Symbol.hasInstance), and so would the prototype of a proxy.
-        constexpr int kMaxChain = 32;
-
+        // ask the script (Symbol.hasInstance), and so would the prototype of a proxy. To its end, as `instanceof`
+        // goes: a chain without a proxy has one, V8 refusing a prototype that would close a circle.
         bool Inherits(v8::Local<v8::Object> object, const v8::Global<v8::Object> &prototype) {
             v8::Local<v8::Value> at = object;
-            for (int depth = 0; depth < kMaxChain; ++depth) {
-                if (!at->IsObject() || at->IsProxy()) {
-                    return false;
-                }
+            while (at->IsObject() && !at->IsProxy()) {
                 at = at.As<v8::Object>()->GetPrototypeV2();
                 if (prototype == at) {
                     return true;
@@ -1152,10 +1148,7 @@ return [
             return std::nullopt;
         }
         v8::Local<v8::Value> at = object;
-        for (int depth = 0; depth < kMaxChain; ++depth) {
-            if (!at->IsObject() || at->IsProxy()) {
-                return std::nullopt;
-            }
+        while (at->IsObject() && !at->IsProxy()) {
             at = at.As<v8::Object>()->GetPrototypeV2();
             for (size_t kind = 0; kind < kKinds; ++kind) {
                 if (classes->prototypes[kind] == at) {

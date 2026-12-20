@@ -533,6 +533,8 @@ namespace ValueClassesTest {
         // A script's own subclass, and a prototype it added to, are still the class.
         {"(() => { class P extends Vector3 { constructor() { super(1, 2, 3); this.tag = 1; } } return Native.byValue(new P()) + ',' + Native.byReference(new P()) + ',' + Native.glm(new P()); })()", "6,6,6"},
         {"(() => { class P extends Vector3 {} class Q extends P {} return Native.byValue(new Q(1, 2, 3)); })()", "6"},
+        // However long the line of subclasses, as `instanceof` has it.
+        {"(() => { let C = Vector3; for (let i = 0; i < 40; ++i) { C = class extends C {}; } const v = new C(1, 2, 3); return (v instanceof Vector3) + ',' + Native.byValue(v); })()", "true,6"},
         {"(() => { Vector3.prototype.foo = function () { return 1; }; const sum = Native.byValue(new Vector3(1, 2, 3)); delete Vector3.prototype.foo; return sum; })()", "6"},
         // What only looks like one is not.
         {"Native.byValue(Object.create(Vector3.prototype))", "<threw> TypeError: Vector3.x must be a number"},
@@ -804,6 +806,8 @@ MODULE(value_classes, {
         // A subclass, or the class with something added to its prototype, crosses as the class.
         STREQUALS(ValueTransferTest::Send(pair, "(() => { class P extends Vector3 { constructor() { super(4, 5, 6); this.tag = 'p'; } } return new P(); })()").c_str(), "");
         STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, received.constructor === Vector3, received.x, received.y, received.z, received.tag].join()").c_str(), "true,true,4,5,6,");
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { let C = Vector3; for (let i = 0; i < 40; ++i) { C = class extends C {}; } return new C(4, 5, 6); })()").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, received.constructor === Vector3, received.z].join()").c_str(), "true,true,6");
         STREQUALS(NodeTest::Eval(*pair.source, "Vector3.prototype.foo = function () { return 1; }; 0").c_str(), "0");
         STREQUALS(ValueTransferTest::Send(pair, "new Vector3(7, 8, 9)").c_str(), "");
         STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, received.z, typeof received.foo].join()").c_str(), "true,9,undefined");
