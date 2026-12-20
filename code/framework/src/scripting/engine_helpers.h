@@ -105,8 +105,9 @@ namespace Framework::Scripting {
             return;
         }
         if (length <= kSmallString) {
-            out.resize(length * 3);
-            out.resize(string->WriteUtf8V2(isolate, out.data(), out.size(), v8::String::WriteFlags::kReplaceInvalidUtf8));
+            out.resize_and_overwrite(length * 3, [&](char *data, size_t capacity) {
+                return string->WriteUtf8V2(isolate, data, capacity, v8::String::WriteFlags::kReplaceInvalidUtf8);
+            });
             return;
         }
         const size_t size = string->Utf8LengthV2(isolate);

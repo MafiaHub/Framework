@@ -843,6 +843,21 @@ return [
             return cache;
         }
 
+        // Keeps what `script` compiled for the next isolate, in place of `replaced`: nothing, or the cache V8 would
+        // not take. After the script's run, so the cache holds what the run compiled too.
+        void KeepCodeCache(v8::Local<v8::Script> script, const std::shared_ptr<const std::vector<uint8_t>> &replaced) {
+            const std::unique_ptr<v8::ScriptCompiler::CachedData> made {v8::ScriptCompiler::CreateCodeCache(script->GetUnboundScript())};
+            if (!made || made->length <= 0) {
+                return;
+            }
+            auto bytes       = std::make_shared<const std::vector<uint8_t>>(made->data, made->data + made->length);
+            CodeCache &cache = GetCodeCache();
+            const std::lock_guard lock(cache.mutex);
+            if (cache.data == replaced) {
+                cache.data = std::move(bytes);
+            }
+        }
+
         v8::MaybeLocal<v8::Value> RunSource(v8::Isolate *isolate, v8::Local<v8::Context> context) {
             std::string text;
             for (const char *part : kSource) {
@@ -864,12 +879,19 @@ return [
             v8::Local<v8::Script> script;
             if (cached) {
                 // V8 reads the bytes during the compile only, and frees the CachedData but not bytes it does not own.
-                // A cache it rejects is ignored: the source is compiled as if there were none.
+                // A cache it rejects is ignored: the source is compiled as if there were none. V8's flags changed
+                // since it was made, say (v8.setFlagsFromString), and every later isolate would be refused the same
+                // bytes: this one's compile replaces them.
                 v8::ScriptCompiler::Source source(code, origin, new v8::ScriptCompiler::CachedData(cached->data(), static_cast<int>(cached->size()), v8::ScriptCompiler::CachedData::BufferNotOwned));
                 if (!v8::ScriptCompiler::Compile(context, &source, v8::ScriptCompiler::kConsumeCodeCache).ToLocal(&script)) {
                     return {};
                 }
-                return script->Run(context);
+                const bool rejected              = source.GetCachedData()->rejected;
+                v8::MaybeLocal<v8::Value> result = script->Run(context);
+                if (rejected) {
+                    KeepCodeCache(script, cached);
+                }
+                return result;
             }
 
             v8::ScriptCompiler::Source source(code, origin);
@@ -877,14 +899,7 @@ return [
                 return {};
             }
             v8::MaybeLocal<v8::Value> result = script->Run(context);
-            // After the run, so the cache holds what the run compiled too.
-            if (const std::unique_ptr<v8::ScriptCompiler::CachedData> made {v8::ScriptCompiler::CreateCodeCache(script->GetUnboundScript())}; made && made->length > 0) {
-                auto bytes = std::make_shared<const std::vector<uint8_t>>(made->data, made->data + made->length);
-                const std::lock_guard lock(cache.mutex);
-                if (!cache.data) {
-                    cache.data = std::move(bytes);
-                }
-            }
+            KeepCodeCache(script, nullptr);
             return result;
         }
 

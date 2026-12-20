@@ -113,20 +113,11 @@ namespace Framework::Scripting {
     }
 
     void NodeSetupSource::KeepSpare(node::EnvironmentFlags::Flags flags) {
-        {
-            const std::lock_guard lock(_mutex);
-            if (!_spareKept) {
-                _spareFlags = flags;
-                _spareKept  = true;
-                return;
-            }
-            if (flags == _spareFlags) {
-                return;
-            }
+        const std::lock_guard lock(_mutex);
+        if (!_spareKept) {
+            _spareFlags = flags;
+            _spareKept  = true;
         }
-        // The one made ahead, or being made, has the flags asked for before.
-        StopSpare();
-        KeepSpare(flags);
     }
 
     void NodeSetupSource::StopSpare() {

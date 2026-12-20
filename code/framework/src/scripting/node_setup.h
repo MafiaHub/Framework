@@ -70,6 +70,7 @@ namespace Framework::Scripting {
         std::unique_ptr<node::CommonEnvironmentSetup> Take(node::EnvironmentFlags::Flags flags, std::string &error);
 
         // Keeps a spare made with `flags` from the next Take() of them on. After the process's first environment.
+        // The flags are those of the first call, until StopSpare(): a Take() of others makes its own.
         void KeepSpare(node::EnvironmentFlags::Flags flags);
 
         // Stops the thread and frees the spare nobody took. Called with no V8 scope held; KeepSpare() starts over.

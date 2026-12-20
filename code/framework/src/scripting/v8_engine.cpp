@@ -443,9 +443,11 @@ namespace Framework::Scripting {
 
             // Re-queue intervals
             if (timer->intervalMs > 0 && !timer->cancelled) {
-                _pendingTimers.erase({timer->fireTime, sequence, id});
+                // The same node under its new time: a timer that is not cancelled is in the set.
+                auto node       = _pendingTimers.extract({timer->fireTime, sequence, id});
                 timer->fireTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(timer->intervalMs);
-                _pendingTimers.emplace(timer->fireTime, sequence, id);
+                node.value()    = {timer->fireTime, sequence, id};
+                _pendingTimers.insert(std::move(node));
             }
             else {
                 RetireTimer(*timer);
