@@ -20,6 +20,18 @@
 #include <cstring>
 
 namespace Framework::Voice {
+    namespace {
+        // A relay host's batch, as MafiaNet's RakVoice::SetRelayBatching builds it: [id][2], then
+        // [u16 length][a frame exactly as relayed alone] for each frame. Named here because the
+        // MafiaNet this tree pins predates the format; a client must read it before any server
+        // can turn it on.
+        constexpr unsigned char kRelayBatchVersion = 2;
+        constexpr uint32_t kRelayBatchHeaderSize   = 2;
+        constexpr uint32_t kRelayBatchMaxBytes     = 1100;
+        // More frames than a full batch of the smallest frames holds is not one a relay built.
+        constexpr uint32_t kRelayBatchMaxFrames = kRelayBatchMaxBytes / (sizeof(uint16_t) + MafiaNet::RAKVOICE_RELAY_HEADER_SIZE + 1);
+    } // namespace
+
     void VoiceTransport::Open(MafiaNet::RakNetGUID server, MafiaNet::RakNetGUID self) {
         _server.store(server.g, std::memory_order_relaxed);
         _self.store(self.g, std::memory_order_relaxed);
@@ -69,7 +81,7 @@ namespace Framework::Voice {
         }
 
         // Ours whatever it holds: nothing else on a client reads a relay frame.
-        if (!_open.load(std::memory_order_acquire) || packet->length <= MafiaNet::RAKVOICE_RELAY_HEADER_SIZE || packet->data[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] != MafiaNet::RAKVOICE_RELAY_FORMAT_VERSION) {
+        if (!_open.load(std::memory_order_acquire) || packet->length <= MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION) {
             return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
         }
         // Only the server relays; a frame from anyone else is not one.
@@ -77,15 +89,46 @@ namespace Framework::Voice {
             return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
         }
 
-        uint64_t origin   = 0;
-        uint16_t sequence = 0;
-        std::memcpy(&origin, packet->data + MafiaNet::RAKVOICE_RELAY_OFFSET_ORIGIN, sizeof(origin));
-        std::memcpy(&sequence, packet->data + MafiaNet::RAKVOICE_RELAY_OFFSET_SEQUENCE, sizeof(sequence));
-        if (origin == 0 || origin == _self.load(std::memory_order_relaxed)) {
+        const int64_t nowMs = Utils::Time::GetTime();
+        if (packet->data[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] != kRelayBatchVersion) {
+            TakeFrame(packet->data, packet->length, nowMs);
             return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
         }
 
-        _streams.Push(origin, sequence, packet->data + MafiaNet::RAKVOICE_RELAY_HEADER_SIZE, packet->length - MafiaNet::RAKVOICE_RELAY_HEADER_SIZE, Utils::Time::GetTime());
+        // A length that runs past the end ends the batch; what is not a plain frame (a batch
+        // inside a batch among them) is skipped.
+        uint32_t frames = 0;
+        uint32_t offset = kRelayBatchHeaderSize;
+        while (offset + sizeof(uint16_t) <= packet->length && frames++ < kRelayBatchMaxFrames) {
+            uint16_t frameLength = 0;
+            std::memcpy(&frameLength, packet->data + offset, sizeof(frameLength));
+            offset += sizeof(frameLength);
+            if (frameLength > packet->length - offset) {
+                break;
+            }
+
+            const unsigned char *frame = packet->data + offset;
+            if (frameLength > 0 && frame[0] == ID_RAKVOICE_RELAY_DATA) {
+                TakeFrame(frame, frameLength, nowMs);
+            }
+            offset += frameLength;
+        }
         return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
+    }
+
+    void VoiceTransport::TakeFrame(const unsigned char *frame, uint32_t length, int64_t nowMs) {
+        if (length <= MafiaNet::RAKVOICE_RELAY_HEADER_SIZE || frame[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] != MafiaNet::RAKVOICE_RELAY_FORMAT_VERSION) {
+            return;
+        }
+
+        uint64_t origin   = 0;
+        uint16_t sequence = 0;
+        std::memcpy(&origin, frame + MafiaNet::RAKVOICE_RELAY_OFFSET_ORIGIN, sizeof(origin));
+        std::memcpy(&sequence, frame + MafiaNet::RAKVOICE_RELAY_OFFSET_SEQUENCE, sizeof(sequence));
+        if (origin == 0 || origin == _self.load(std::memory_order_relaxed)) {
+            return;
+        }
+
+        _streams.Push(origin, sequence, frame + MafiaNet::RAKVOICE_RELAY_HEADER_SIZE, length - MafiaNet::RAKVOICE_RELAY_HEADER_SIZE, nowMs);
     }
 } // namespace Framework::Voice

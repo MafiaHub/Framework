@@ -561,7 +561,7 @@ MODULE(voice_classroom, {
         auto own = VoiceClassroomTest::RelayFrame(kSelf, 0, audio.data(), audio.size());
         EQUALS(VoiceClassroomTest::Deliver(transport, own, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
         // Another version of the format, a header with nothing after it, and no origin.
-        auto versioned = VoiceClassroomTest::RelayFrame(7, 0, audio.data(), audio.size(), 2);
+        auto versioned = VoiceClassroomTest::RelayFrame(7, 0, audio.data(), audio.size(), 3);
         EQUALS(VoiceClassroomTest::Deliver(transport, versioned, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
         auto empty = VoiceClassroomTest::RelayFrame(7, 0, nullptr, 0);
         EQUALS(VoiceClassroomTest::Deliver(transport, empty, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
@@ -581,10 +581,34 @@ MODULE(voice_classroom, {
         EQUALS(VoiceClassroomTest::Deliver(transport, frame, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
         EQUALS(streams.Count(), static_cast<size_t>(1));
 
+        // A batching relay's packet: two speakers' frames, each as it would have come alone, then
+        // a length that runs past the end.
+        std::vector<unsigned char> batch {static_cast<unsigned char>(ID_RAKVOICE_RELAY_DATA), 2};
+        for (const uint64_t speaker : {uint64_t {21}, uint64_t {22}}) {
+            const auto inner      = VoiceClassroomTest::RelayFrame(speaker, 0, audio.data(), audio.size());
+            const uint16_t length = static_cast<uint16_t>(inner.size());
+            batch.push_back(static_cast<unsigned char>(length & 0xFF));
+            batch.push_back(static_cast<unsigned char>(length >> 8));
+            batch.insert(batch.end(), inner.begin(), inner.end());
+        }
+        batch.push_back(0xFF);
+        batch.push_back(0x7F);
+        batch.push_back(static_cast<unsigned char>(ID_RAKVOICE_RELAY_DATA));
+        EQUALS(VoiceClassroomTest::Deliver(transport, batch, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
+        EQUALS(streams.Count(), static_cast<size_t>(3));
+        EQUALS(streams.HasSpoken(21, Framework::Utils::Time::GetTime(), 700), true);
+        EQUALS(streams.HasSpoken(22, Framework::Utils::Time::GetTime(), 700), true);
+        // A batch that is only its header, and one cut inside a length.
+        std::vector<unsigned char> bare {static_cast<unsigned char>(ID_RAKVOICE_RELAY_DATA), 2};
+        EQUALS(VoiceClassroomTest::Deliver(transport, bare, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
+        bare.push_back(0x10);
+        EQUALS(VoiceClassroomTest::Deliver(transport, bare, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
+        EQUALS(streams.Count(), static_cast<size_t>(3));
+
         transport.Close();
         auto later = VoiceClassroomTest::RelayFrame(8, 0, audio.data(), audio.size());
         EQUALS(VoiceClassroomTest::Deliver(transport, later, kServer), MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE);
-        EQUALS(streams.Count(), static_cast<size_t>(1));
+        EQUALS(streams.Count(), static_cast<size_t>(3));
     });
 
     IT("lets a listener hear all forty people talking in a room, through the real relay", {

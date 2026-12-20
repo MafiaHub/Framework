@@ -25,10 +25,10 @@ namespace Framework::Voice {
     // absolute distance so the curve is scale invariant: a centimetre-scale game passes a
     // proportionally larger range and gets the same rolloff in physical terms.
     //
-    // A quarter: with the 7m a role-play server sets, full volume out to 1.75m, about -10dB
-    // across a table at 3m and -20dB at 5m. It was a twenty-fifth, sized for a 25m range, which
-    // at 7m put full volume inside 28cm and a speaker 3m away at -25dB.
-    constexpr float kDefaultFullVolumeFraction = 0.25f;
+    // A twenty-fifth is sized for a range of 25m and up: full volume within a metre or two. A
+    // project with a short range sets its own (VoiceClient::SetFullVolumeFraction): at 7m this
+    // puts full volume inside 28cm and a speaker 3m away at -25dB, where a quarter gives -10dB.
+    constexpr float kDefaultFullVolumeFraction = 1.0f / 25.0f;
 
     // Distance attenuation and constant-power stereo pan for one speaker relative to the
     // listener. Returns silence beyond `range`. Pure: no state, safe on the audio thread.

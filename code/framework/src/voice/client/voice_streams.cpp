@@ -35,7 +35,7 @@ namespace Framework::Voice {
             return;
         }
 
-        const std::lock_guard lock(_mutex);
+        std::unique_lock lock(_mutex);
         if (_stopped) {
             return;
         }
@@ -46,7 +46,18 @@ namespace Framework::Voice {
             if (length <= kPauseMarkerBytes) {
                 return;
             }
-            it = _speakers.emplace(speaker, std::make_unique<Entry>()).first;
+
+            // A decoder and a jitter buffer are made with the lock released: the device thread
+            // must not wait behind their allocation. Only this thread adds speakers, so nobody
+            // can have added this one meanwhile; the session may have closed.
+            lock.unlock();
+            std::unique_ptr<Entry> entry = std::make_unique<Entry>();
+            lock.lock();
+            if (_stopped) {
+                lock.unlock();
+                return;
+            }
+            it = _speakers.try_emplace(speaker, std::move(entry)).first;
         }
 
         it->second->stream.Push(sequence, payload, length, nowMs);
@@ -80,6 +91,9 @@ namespace Framework::Voice {
     }
 
     void VoiceStreams::ReleaseSilent(int64_t nowMs, std::vector<uint64_t> &released) {
+        // Taken out under the lock and destroyed after it, like every stream that goes: freeing
+        // a decoder is not something the device thread should wait behind.
+        std::vector<std::unique_ptr<Entry>> gone;
         const std::lock_guard lock(_mutex);
         for (auto it = _speakers.begin(); it != _speakers.end();) {
             if ((nowMs - it->second->stream.LastPacketMs()) <= static_cast<int64_t>(kSpeakerSilenceTimeoutMs)) {
@@ -89,29 +103,34 @@ namespace Framework::Voice {
 
             released.push_back(it->first);
             Add(_retired, it->second->stream.GetCounters());
+            gone.push_back(std::move(it->second));
             it = _speakers.erase(it);
         }
     }
 
     void VoiceStreams::Remove(uint64_t speaker) {
+        std::unique_ptr<Entry> gone;
         const std::lock_guard lock(_mutex);
         const auto it = _speakers.find(speaker);
         if (it != _speakers.end()) {
             Add(_retired, it->second->stream.GetCounters());
+            gone = std::move(it->second);
             _speakers.erase(it);
         }
     }
 
     void VoiceStreams::Clear() {
+        std::unordered_map<uint64_t, std::unique_ptr<Entry>> gone;
         const std::lock_guard lock(_mutex);
-        _speakers.clear();
+        gone.swap(_speakers);
         _retired = {};
     }
 
     void VoiceStreams::Stop() {
+        std::unordered_map<uint64_t, std::unique_ptr<Entry>> gone;
         const std::lock_guard lock(_mutex);
         _stopped = true;
-        _speakers.clear();
+        gone.swap(_speakers);
         _retired = {};
     }
 

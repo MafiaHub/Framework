@@ -25,7 +25,7 @@ namespace Framework::Voice {
     // goes kSpeakerSilenceTimeoutMs after their last.
     //
     // Three threads meet here, under one lock held for no longer than a packet's copy or a
-    // block's decode: the network thread pushes packets, whoever plays the audio renders it (the
+    // block's decode (a stream is made and destroyed with it released): the network thread pushes packets, whoever plays the audio renders it (the
     // device thread, or the game thread for an engine sink), and the game thread asks who is
     // talking.
     class VoiceStreams final {

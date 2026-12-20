@@ -22,7 +22,9 @@ namespace Framework::Voice {
     // server relays from everyone in earshot into their streams.
     //
     // The wire is the relay's (ID_RAKVOICE_RELAY_DATA: who spoke, their frame number, one Opus
-    // packet), which the server's RakVoice forwards without reading past the header. Frames are
+    // packet), which the server's RakVoice forwards without reading past the header. A relay
+    // that batches (RakVoice::SetRelayBatching) packs several such frames for one listener into
+    // a version 2 packet, which is read here too. Frames are
     // sent as they are encoded, one per packet, and taken on RakPeer's network thread as they
     // arrive, so neither direction waits for a game frame.
     class VoiceTransport final: public MafiaNet::PluginInterface2 {
@@ -40,6 +42,9 @@ namespace Framework::Voice {
         MafiaNet::PluginReceiveResult OnReceiveNetworkThread(MafiaNet::Packet *packet) override;
 
       private:
+        // One frame as the relay forwards it alone, header and all.
+        void TakeFrame(const unsigned char *frame, uint32_t length, int64_t nowMs);
+
         VoiceStreams &_streams;
         std::atomic<bool> _open {false};
         std::atomic<uint64_t> _server {0};
