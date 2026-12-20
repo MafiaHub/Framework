@@ -174,17 +174,24 @@ namespace Framework::Scripting {
         // a pointer: the target can go while the function still exists, such as when its runtime has left but a
         // disposing listener still runs code in the isolate, so the callback looks it up and finds it gone.
         // The state itself outlives every runtime that takes part, so the pointer to it stays valid.
-        v8::Local<v8::Value> CallbackData(v8::Isolate *isolate, uint64_t key) {
-            v8::Local<v8::Value> parts[] = {v8::External::New(isolate, this), v8::BigInt::NewFromUnsigned(isolate, key)};
-            return v8::Array::New(isolate, parts, 2);
+        // Both in one value, which a stand-in reads on every call: a BigInt of two words. Empty when the isolate
+        // is terminating.
+        v8::MaybeLocal<v8::Value> CallbackData(v8::Local<v8::Context> context, uint64_t key) {
+            const uint64_t words[] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this)), key};
+            v8::Local<v8::BigInt> data;
+            if (!v8::BigInt::NewFromWords(context, 0, 2, words).ToLocal(&data)) {
+                return {};
+            }
+            return data;
         }
 
         static std::pair<State *, uint64_t> ReadCallbackData(const v8::FunctionCallbackInfo<v8::Value> &info) {
-            v8::Local<v8::Context> context = info.GetIsolate()->GetCurrentContext();
-            v8::Local<v8::Array> parts     = info.Data().As<v8::Array>();
-            auto *state                    = static_cast<State *>(parts->Get(context, 0).ToLocalChecked().As<v8::External>()->Value());
-            const uint64_t key             = parts->Get(context, 1).ToLocalChecked().As<v8::BigInt>()->Uint64Value();
-            return {state, key};
+            // A word that is zero is left out of the BigInt, and so not written here.
+            uint64_t words[2] = {0, 0};
+            int signBit       = 0;
+            int wordCount     = 2;
+            info.Data().As<v8::BigInt>()->ToWordsArray(&signBit, &wordCount, words);
+            return {reinterpret_cast<State *>(static_cast<uintptr_t>(words[0])), words[1]};
         }
 
         static void Throw(v8::Isolate *isolate, const std::string &message) {
@@ -475,8 +482,9 @@ namespace Framework::Scripting {
             standIn->id      = id;
             standIn->runtime = runtime;
 
+            v8::Local<v8::Value> data;
             v8::Local<v8::Function> function;
-            if (!v8::Function::New(context, CallStandIn, CallbackData(isolate, standIn->key)).ToLocal(&function)) {
+            if (!CallbackData(context, standIn->key).ToLocal(&data) || !v8::Function::New(context, CallStandIn, data).ToLocal(&function)) {
                 return {};
             }
             v8::Local<v8::Private> key = ReferenceKey(isolate);
@@ -578,22 +586,33 @@ namespace Framework::Scripting {
                 return;
             }
 
-            // Copying ran the arguments' getters, which may have stopped the owner: look it up again.
+            // Copying ran the arguments' getters, which may have stopped the owner: look it up again, with what
+            // the call needs of it under the same lock.
             // Shared, not referred to: the call may export or release entries, this one among them.
             std::shared_ptr<Handles> handles;
+            Runtime *target = nullptr;
+            std::shared_ptr<const TransferFunctions> targetHooks;
             {
                 const std::lock_guard lock(state.mutex);
-                owner = state.OwnerOf(id);
-                if (owner != 0) {
-                    handles = state.exports.at(id).handles;
+                const auto exported = state.exports.find(id);
+                if (exported != state.exports.end()) {
+                    const auto found = state.runtimes.find(exported->second.runtime);
+                    if (found != state.runtimes.end()) {
+                        handles     = exported->second.handles;
+                        target      = &found->second;
+                        targetHooks = found->second.hooks;
+                    }
                 }
             }
-            if (owner == 0) {
+            if (target == nullptr) {
                 Throw(isolate, "The function belongs to a resource that has stopped");
                 return;
             }
+            if (!hooks) {
+                hooks = state.Hooks(caller);
+            }
             v8::Local<v8::Value> result;
-            if (state.Invoke(caller, isolate, isolate->GetCurrentContext(), owner, handles->function, copied, Returned::Value, handles->receiver, id).ToLocal(&result)) {
+            if (state.InvokeIn(*target, *targetHooks, caller, *hooks, isolate, isolate->GetCurrentContext(), handles->function, copied, Returned::Value, handles->receiver, id).ToLocal(&result)) {
                 info.GetReturnValue().Set(result);
             }
         }
@@ -629,9 +648,7 @@ namespace Framework::Scripting {
         // which may have gone, passes `ownerByIsolate` and no `ownerId`: it is looked up under the lock taken here.
         v8::MaybeLocal<v8::Value> Invoke(uint32_t callerId, v8::Isolate *isolate, v8::Local<v8::Context> context, uint32_t ownerId, const v8::Global<v8::Function> &function, const std::vector<TransferredValue> &arguments, Returned returned,
             const v8::Global<v8::Object> &receiver = {}, uint64_t exportId = 0, v8::Isolate *ownerByIsolate = nullptr) {
-            Runtime *owner            = nullptr;
-            v8::Isolate *ownerIsolate = nullptr;
-            std::string ownerName;
+            Runtime *owner = nullptr;
             // Both sides' hooks under the one lock that finds the owner. The caller's are the same whether it
             // leaves during the call or not, so they are read before it.
             std::shared_ptr<const TransferFunctions> ownerHooks;
@@ -643,11 +660,9 @@ namespace Framework::Scripting {
                 }
                 const auto ownerIt = runtimes.find(ownerId);
                 if (ownerIt != runtimes.end()) {
-                    owner        = &ownerIt->second;
-                    ownerIsolate = owner->isolate;
-                    ownerName    = owner->name;
-                    ownerHooks   = owner->hooks;
-                    hooks        = HooksLocked(callerId);
+                    owner      = &ownerIt->second;
+                    ownerHooks = owner->hooks;
+                    hooks      = HooksLocked(callerId);
                 }
             }
             if (owner == nullptr) {
@@ -657,8 +672,18 @@ namespace Framework::Scripting {
             if (!hooks) {
                 hooks = Hooks(callerId);
             }
+            return InvokeIn(*owner, *ownerHooks, callerId, *hooks, isolate, context, function, arguments, returned, receiver, exportId);
+        }
+
+        // The call itself, for a caller that found the owner and both sides' hooks under the mutex. The owner is
+        // one whoever calls relies on staying (see `mutex`), and stays while it is entered; its name is read
+        // there, where it is needed, and not copied for every call.
+        v8::MaybeLocal<v8::Value> InvokeIn(Runtime &owner, const TransferFunctions &ownerHooks, uint32_t callerId, const TransferFunctions &hooks, v8::Isolate *isolate, v8::Local<v8::Context> context, const v8::Global<v8::Function> &function,
+            const std::vector<TransferredValue> &arguments, Returned returned, const v8::Global<v8::Object> &receiver, uint64_t exportId) {
+            v8::Isolate *const ownerIsolate = owner.isolate;
+            const uint32_t ownerId          = owner.id;
             FW_PROFILE_SCOPE_N("Scripting::CrossCall");
-            FW_PROFILE_TEXT(ownerName.c_str(), ownerName.size());
+            FW_PROFILE_TEXT(owner.name.c_str(), owner.name.size());
 
             std::optional<TransferredValue> result;
             std::optional<TransferredValue> thrown;
@@ -674,7 +699,7 @@ namespace Framework::Scripting {
                     charged = monitor->ChargedMs(ownerIsolate, entering);
                 }
                 const OwnerCharge charge(monitor, ownerIsolate, entering, left);
-                Entered entered(*owner);
+                Entered entered(owner);
                 v8::TryCatch tryCatch(ownerIsolate);
 
                 const size_t count = arguments.size();
@@ -686,7 +711,7 @@ namespace Framework::Scripting {
                     argv = moreArguments.data();
                 }
                 size_t rebuilt = 0;
-                while (rebuilt < count && ValueTransfer::Rebuild(ownerIsolate, entered.context, arguments[rebuilt], *ownerHooks).ToLocal(&argv[rebuilt])) {
+                while (rebuilt < count && ValueTransfer::Rebuild(ownerIsolate, entered.context, arguments[rebuilt], ownerHooks).ToLocal(&argv[rebuilt])) {
                     ++rebuilt;
                 }
 
@@ -700,7 +725,7 @@ namespace Framework::Scripting {
                 }
                 else if (!called) {
                     // Terminated (the owner called process.exit(), say): there is no exception value to copy.
-                    thrown = tryCatch.HasTerminated() ? ErrorValue(ownerName + " stopped during the call") : CopyOut(ownerIsolate, entered.context, tryCatch.HasCaught() ? tryCatch.Exception() : v8::Local<v8::Value>(), *ownerHooks, "The call failed");
+                    thrown = tryCatch.HasTerminated() ? ErrorValue(owner.name + " stopped during the call") : CopyOut(ownerIsolate, entered.context, tryCatch.HasCaught() ? tryCatch.Exception() : v8::Local<v8::Value>(), ownerHooks, "The call failed");
                 }
                 else if (value->IsPromise()) {
                     settlement = Await(ownerId, callerId, entered.context, value.As<v8::Promise>(), returned == Returned::Value);
@@ -709,7 +734,7 @@ namespace Framework::Scripting {
                     result.emplace(); // Undefined: only a boolean (a veto) is an outcome, so nothing else is copied.
                 }
                 else {
-                    auto copied = ValueTransfer::Copy(ownerIsolate, entered.context, value, *ownerHooks);
+                    auto copied = ValueTransfer::Copy(ownerIsolate, entered.context, value, ownerHooks);
                     if (copied) {
                         result = std::move(copied).GetValue();
                     }
@@ -743,7 +768,7 @@ namespace Framework::Scripting {
 
             if (thrown) {
                 v8::Local<v8::Value> error;
-                if (ValueTransfer::Rebuild(isolate, context, *thrown, *hooks).ToLocal(&error)) {
+                if (ValueTransfer::Rebuild(isolate, context, *thrown, hooks).ToLocal(&error)) {
                     isolate->ThrowException(error);
                 }
                 return {};
@@ -787,7 +812,7 @@ namespace Framework::Scripting {
                 Throw(isolate, "The call failed");
                 return {};
             }
-            return ValueTransfer::Rebuild(isolate, context, *result, *hooks);
+            return ValueTransfer::Rebuild(isolate, context, *result, hooks);
         }
 
         static TransferredValue ErrorValue(const std::string &message) {
@@ -815,17 +840,16 @@ namespace Framework::Scripting {
         // Called inside the owner: react to its promise, and settle the caller's when it does. Returns the
         // settlement's key, or 0 when the reaction could not be attached.
         uint64_t Await(uint32_t owner, uint32_t caller, v8::Local<v8::Context> context, v8::Local<v8::Promise> promise, bool keepValue) {
-            v8::Isolate *isolate      = v8::Isolate::GetCurrent();
-            auto settlement           = std::make_unique<Settlement>();
-            settlement->key           = nextSettlement++;
-            settlement->owner         = owner;
-            settlement->caller        = caller;
-            settlement->keepValue     = keepValue;
-            v8::Local<v8::Value> data = CallbackData(isolate, settlement->key);
+            auto settlement       = std::make_unique<Settlement>();
+            settlement->key       = nextSettlement++;
+            settlement->owner     = owner;
+            settlement->caller    = caller;
+            settlement->keepValue = keepValue;
 
+            v8::Local<v8::Value> data;
             v8::Local<v8::Function> onFulfilled;
             v8::Local<v8::Function> onRejected;
-            if (!v8::Function::New(context, OnFulfilled, data).ToLocal(&onFulfilled) || !v8::Function::New(context, OnRejected, data).ToLocal(&onRejected) || promise->Then(context, onFulfilled, onRejected).IsEmpty()) {
+            if (!CallbackData(context, settlement->key).ToLocal(&data) || !v8::Function::New(context, OnFulfilled, data).ToLocal(&onFulfilled) || !v8::Function::New(context, OnRejected, data).ToLocal(&onRejected) || promise->Then(context, onFulfilled, onRejected).IsEmpty()) {
                 return 0;
             }
             const uint64_t key = settlement->key;
