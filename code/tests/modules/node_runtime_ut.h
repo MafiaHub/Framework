@@ -170,7 +170,8 @@ MODULE(node_runtime, {
         NodeTest::Eval(*runtime, "globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 5);");
         EQUALS(NodeRuntimeTest::TickUntil(*runtime, [&] { return NodeTest::Eval(*runtime, "String(globalThis.fired)") == "true"; }), true);
 
-        // A file read goes through the loop's thread pool and comes back on the loop the taker runs.
+        // A file read goes through the loop's thread pool and comes back on the loop the taker runs. Named from the
+        // working directory, so nothing of the checkout.s path is spliced into the script.
         const auto original = std::filesystem::current_path();
         const auto file     = (std::filesystem::is_directory(original / "build") ? original / "build" : original) / "fw_node_runtime_spare_read.txt";
         {
@@ -178,7 +179,7 @@ MODULE(node_runtime, {
             out << "made ahead";
         }
         NodeTest::Eval(*runtime, "globalThis.read = '';"
-                                        "(async () => { globalThis.read = await require('node:fs').promises.readFile('" + file.generic_string() + "', 'utf8'); })()"
+                                        "(async () => { globalThis.read = await require('node:fs').promises.readFile('" + file.lexically_relative(original).generic_string() + "', 'utf8'); })()"
                                         ".catch((e) => { globalThis.read = 'failed: ' + e.message; });");
         EQUALS(NodeRuntimeTest::TickUntil(*runtime, [&] { return !NodeTest::Eval(*runtime, "globalThis.read").empty(); }), true);
         STREQUALS(NodeTest::Eval(*runtime, "globalThis.read").c_str(), "made ahead");
