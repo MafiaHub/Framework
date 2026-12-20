@@ -21,12 +21,14 @@
 #include "scripting/builtins/entity.h"
 #include "scripting/builtins/entity_collection.h"
 #include "scripting/builtins/player.h"
+#include "scripting/builtins/state_bag.h"
 #include "scripting/builtins/text_label.h"
 #include "scripting/builtins/wrapper_cache.h"
 #include "scripting/node_engine.h"
 
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -74,6 +76,7 @@ class EntityHandleWorld {
 class EntityWrapRig {
   public:
     using AllEntities = Framework::Scripting::Builtins::EntityCollection<Framework::Scripting::Builtins::Entity, Framework::Networking::Replication::AnyEntity>;
+    using AllAsPlayers = Framework::Scripting::Builtins::EntityCollection<Framework::Scripting::Builtins::Player, Framework::Networking::Replication::AnyEntity>;
 
     EntityHandleWorld world;
     Framework::Scripting::NodeEngine engine;
@@ -92,6 +95,7 @@ class EntityWrapRig {
                 Framework::Scripting::Builtins::Entity::Register(isolate, global);
                 Framework::Scripting::Builtins::Player::Register(isolate, global);
                 global->Set(context, v8::String::NewFromUtf8Literal(isolate, "all"), Framework::Scripting::Builtins::CreateCollectionObject<AllEntities>(isolate)).Check();
+                global->Set(context, v8::String::NewFromUtf8Literal(isolate, "players"), Framework::Scripting::Builtins::CreateCollectionObject<AllAsPlayers>(isolate)).Check();
             });
         }
     }
@@ -114,6 +118,28 @@ class EntityWrapRig {
         v8::Local<v8::Context> context = runtime.GetContext();
         v8::Context::Scope contextScope(context);
         fn(isolate, context);
+    }
+
+    static size_t Cached(Framework::Scripting::NodeRuntime &runtime) {
+        size_t count = 0;
+        In(runtime, [&](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            count = Framework::Scripting::Builtins::WrapperCache::Count(isolate);
+        });
+        return count;
+    }
+
+    // What an event about a player hands its handlers (Instance::ScriptPlayer), with the Framework's own
+    // WrapScriptPlayer, left in globalThis[name]. Counts the times that was asked.
+    int playerAsked = 0;
+    void KeepPlayer(Framework::Scripting::NodeRuntime &runtime, uint64_t id, const char *name) {
+        In(runtime, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            v8::Local<v8::Value> player = Framework::Scripting::Builtins::Player::WrapPlayer(isolate, id, [&]() -> v8::Local<v8::Value> {
+                ++playerAsked;
+                Framework::Scripting::Builtins::Player::GetClass(isolate);
+                return v8pp::class_<Framework::Scripting::Builtins::Player>::create_object(isolate, id);
+            });
+            context->Global()->Set(context, v8::String::NewFromUtf8(isolate, name).ToLocalChecked(), player).Check();
+        });
     }
 
     // Wraps the entity as a T and leaves the object in globalThis[name].
@@ -304,6 +330,7 @@ MODULE(entity_handle, {
     });
 
     // The rig hooks nothing to the entity's destruction, so nothing was forgotten: the incarnation alone tells.
+    // And nothing is kept for an id that names no entity, which nothing would forget.
     IT("makes a new object for an id whose entity is gone, never the destroyed one's", {
         EntityWrapRig rig;
         const uint64_t id = rig.world.server.Make();
@@ -312,7 +339,8 @@ MODULE(entity_handle, {
         EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
         STREQUALS(NodeTest::Eval(*rig.first, "a === b").c_str(), "false");
         EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "c");
-        STREQUALS(NodeTest::Eval(*rig.first, "b === c").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*rig.first, "b === c").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.first, "b.id === c.id").c_str(), "true");
 
         const uint64_t next = rig.world.MakeWithReusedIndex(id);
         EQUALS(next != 0 && next != id, true);
@@ -408,6 +436,124 @@ MODULE(entity_handle, {
         });
         EQUALS(asked, 3);
         EQUALS(same, false);
+        // The last object made stays, the entity being there; it stands for no later request.
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {1});
+    });
+
+    IT("hands an event the player object a collection handed out before", {
+        EntityWrapRig rig;
+        const uint64_t id        = rig.world.server.Make();
+        const std::string player = "players.find((e) => e.id === " + std::to_string(id) + ")";
+        STREQUALS(NodeTest::Eval(*rig.first, player + ".money = 5; " + player + " instanceof Player").c_str(), "true");
+        rig.KeepPlayer(*rig.first, id, "p");
+        STREQUALS(NodeTest::Eval(*rig.first, "p.money").c_str(), "5");
+        STREQUALS(NodeTest::Eval(*rig.first, "p === " + player).c_str(), "true");
+        // Asked what it would make once, to see that it is of the same class; not again.
+        EQUALS(rig.playerAsked, 1);
+        rig.KeepPlayer(*rig.first, id, "q");
+        STREQUALS(NodeTest::Eval(*rig.first, "p === q").c_str(), "true");
+        EQUALS(rig.playerAsked, 1);
+    });
+
+    IT("hands a collection the player object an event handed out before", {
+        EntityWrapRig rig;
+        const uint64_t id        = rig.world.server.Make();
+        const std::string player = "players.find((e) => e.id === " + std::to_string(id) + ")";
+        rig.KeepPlayer(*rig.first, id, "p");
+        STREQUALS(NodeTest::Eval(*rig.first, "p.money = 5; " + player + " === p").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*rig.first, player + ".money").c_str(), "5");
+        rig.KeepPlayer(*rig.first, id, "q");
+        STREQUALS(NodeTest::Eval(*rig.first, "p === q && q.money === 5").c_str(), "true");
+        EQUALS(rig.playerAsked, 1);
+    });
+
+    IT("gives an event the player's object in place of one made as a plain Entity", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        rig.KeepPlayer(*rig.first, id, "p");
+        STREQUALS(NodeTest::Eval(*rig.first, "a !== p && p instanceof Player").c_str(), "true");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        rig.KeepPlayer(*rig.first, id, "q");
+        STREQUALS(NodeTest::Eval(*rig.first, "b === p && q === p").c_str(), "true");
+        EQUALS(rig.playerAsked, 1);
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {1});
+    });
+
+    // SetOnEntityDestroyed is a game's to set, after the Framework's own setup: forgetting does not go through it.
+    IT("forgets a destroyed entity whatever callback a game set for destructions", {
+        EntityWrapRig rig;
+        rig.world.server.world.WithFlecs([](flecs::world &world) {
+            Framework::Scripting::Builtins::Entity::ForgetDestroyed(world);
+            Framework::Scripting::Builtins::Entity::ForgetDestroyed(world);
+        });
+        uint64_t told = 0;
+        rig.world.server.manager->SetOnEntityDestroyed([&told](uint64_t id) {
+            told = id;
+        });
+        const uint64_t id    = rig.world.server.Make();
+        const uint64_t other = rig.world.server.Make();
+        for (auto *runtime : {rig.first.get(), rig.second.get()}) {
+            EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*runtime, id, "a");
+            EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*runtime, other, "o");
+            STREQUALS(NodeTest::Eval(*runtime, "a.state === a.state").c_str(), "true");
+            EQUALS(EntityWrapRig::Cached(*runtime), size_t {2});
+        }
+        EQUALS(rig.world.server.world.Destroy(id), true);
+        Framework::Networking::Replication::World::Settle();
+        EQUALS(told, id);
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {1});
+        EQUALS(EntityWrapRig::Cached(*rig.second), size_t {1});
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, other, "o2");
+        STREQUALS(NodeTest::Eval(*rig.first, "o === o2").c_str(), "true");
+    });
+
+    IT("keeps nothing for an entity that is gone, whatever asks for it afterwards", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {1});
+        EQUALS(rig.world.server.world.Destroy(id), true);
+        Framework::Scripting::Builtins::WrapperCache::Forget(id);
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {0});
+
+        // The bag of a handle a script kept, as read in a disconnect handler.
+        STREQUALS(NodeTest::Eval(*rig.first, "a.state !== a.state && a.state.anything === undefined").c_str(), "true");
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {0});
+        // And the entity itself, as a queued event about it wraps it.
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "b");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.first, id, "c");
+        rig.KeepPlayer(*rig.first, id, "p");
+        EntityWrapRig::In(*rig.first, [&](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            Framework::Scripting::Builtins::Entity::WrapWith(isolate, id, [&]() -> v8::Local<v8::Value> {
+                return v8::Object::New(isolate);
+            });
+            Framework::Scripting::Builtins::StateBag::NewInstance(isolate, id);
+        });
+        STREQUALS(NodeTest::Eval(*rig.first, "b.id === a.id && c.id === a.id && p.id === a.id && b !== c && c !== p").c_str(), "true");
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {0});
+    });
+
+    IT("keeps nothing for an entity whose wrapper could not be made", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        bool threw        = false;
+        EntityWrapRig::In(*rig.first, [&](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            try {
+                Framework::Scripting::Builtins::Entity::WrapWith(isolate, id, []() -> v8::Local<v8::Value> {
+                    throw std::runtime_error("refused");
+                });
+            }
+            catch (const std::runtime_error &) {
+                threw = true;
+            }
+        });
+        EQUALS(threw, true);
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {0});
+        // One made before stays when a later one cannot be made in its place.
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Entity>(*rig.first, id, "a");
+        STREQUALS(NodeTest::Eval(*rig.first, "a.state === a.state").c_str(), "true");
+        EQUALS(EntityWrapRig::Cached(*rig.first), size_t {1});
     });
 
     // A client has no incarnation to tell by: its entities are forgotten as they leave its world.

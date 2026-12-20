@@ -191,6 +191,47 @@ namespace Framework::Scripting::Builtins {
         return ss.str();
     }
 
+    v8::Local<v8::Value> Player::WrapPlayer(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make) {
+        std::optional<uint64_t> incarnation;
+        if (!NamesEntity(networkId, incarnation)) {
+            return make();
+        }
+        // What `make` made, or was found to make, carries this: an Entity handle of the player without it may be
+        // of another class (the plain Entity an entityStateChange was given).
+        const v8::Local<v8::Private> madeAsPlayer = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "fw::ScriptPlayer"));
+        const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
+        const auto mark                           = [&](v8::Local<v8::Value> player) {
+            if (!player.IsEmpty() && player->IsObject()) {
+                // Unmarked, it is only asked about again.
+                static_cast<void>(player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)));
+            }
+        };
+        bool asked = false;
+        v8::Local<v8::Value> answer;
+        return GetCached(
+            isolate, WrapperCache::Family::Entity, networkId,
+            [&](v8::Local<v8::Object> cached) {
+                if (!IsWrapperOf(isolate, cached, networkId)) {
+                    return false;
+                }
+                if (cached->HasPrivate(context, madeAsPlayer).FromMaybe(false)) {
+                    return true;
+                }
+                asked  = true;
+                answer = make();
+                if (answer.IsEmpty() || !answer->IsObject() || !answer.As<v8::Object>()->GetPrototypeV2()->StrictEquals(cached->GetPrototypeV2())) {
+                    return false;
+                }
+                mark(cached);
+                return true;
+            },
+            [&]() {
+                const v8::Local<v8::Value> player = asked ? answer : make();
+                mark(player);
+                return player;
+            });
+    }
+
     v8pp::class_<Player> &Player::GetClass(v8::Isolate *isolate) {
         return _classes.Get(isolate, [isolate]() {
             // v8pp inherit<Entity> requires Entity registered first.

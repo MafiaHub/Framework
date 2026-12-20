@@ -108,21 +108,33 @@ namespace Framework::Scripting::Builtins {
         // made before while it is a T and names the entity the id names now, a new one in its place otherwise
         // (see WrapperCache). So a script is given the same object each time, and one made as a base class
         // gives way to the derived class asked for later. Like the constructor, it takes no handle and wraps an
-        // id whose entity is gone; whatever T's constructor throws comes through.
+        // id whose entity is gone, with a new object each time: nothing would forget one kept for it. Whatever
+        // T's constructor throws comes through.
         template <typename T>
         static v8::Local<v8::Value> Wrap(v8::Isolate *isolate, uint64_t networkId) {
-            v8pp::class_<T> &cls                      = T::GetClass(isolate);
-            const std::optional<uint64_t> incarnation = IncarnationOf(networkId);
-            return WrapperCache::Get(
+            v8pp::class_<T> &cls = T::GetClass(isolate);
+            const auto make      = [&]() -> v8::Local<v8::Value> {
+                return cls.import_external(isolate, new T(networkId));
+            };
+            std::optional<uint64_t> incarnation;
+            if (!NamesEntity(networkId, incarnation)) {
+                return make();
+            }
+            return GetCached(
                 isolate, WrapperCache::Family::Entity, networkId,
                 [&](v8::Local<v8::Object> cached) {
                     const T *handle = v8pp::class_<T>::unwrap_object(isolate, cached);
                     return handle != nullptr && handle->GetIncarnation() == incarnation;
                 },
-                [&]() -> v8::Local<v8::Value> {
-                    return cls.import_external(isolate, new T(networkId));
-                });
+                make);
         }
+
+        // Whether the id names an entity on this peer now, and which (IncarnationOf).
+        static bool NamesEntity(uint64_t networkId, std::optional<uint64_t> &incarnation);
+
+        // WrapperCache::Get for an id that names an entity (NamesEntity): what it makes is forgotten again if the
+        // entity went while it was made, which the entity's own forgetting may have come too early for.
+        static v8::Local<v8::Value> GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make);
 
         // The same for an object something else makes (a game's WrapScriptEntity): the cached one when it is
         // any Entity handle naming the entity the id names now, what `make` returns otherwise.
@@ -131,8 +143,10 @@ namespace Framework::Scripting::Builtins {
         // Whether the object is an Entity handle (of any derived class) naming the entity the id names now.
         static bool IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId);
 
-        // Client: has the world forget an entity's cached objects when it streams out (WrapperCache::Forget).
-        // Once per world; asking again changes nothing.
+        // Has the world forget an entity's cached objects (WrapperCache::Forget): a server's when the entity is
+        // destroyed, a client's when it streams out. Once per world, asking again changes nothing; with the
+        // world held, on a server.
+        static void ForgetDestroyed(flecs::world &world);
         static void ForgetStreamedOut(flecs::world &world);
 
         // What `new T(id)` runs in a script, for T an Entity or a handle derived from it: unlike a

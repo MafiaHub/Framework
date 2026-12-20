@@ -96,9 +96,27 @@ namespace Framework::Scripting::Builtins {
             const std::lock_guard lock(wrappers.mutex);
             wrappers.cached.insert(id);
         }
+        // Not left noted when nothing came of it, unless an object made before is still there.
+        const auto nothingMade = [&] {
+            for (const auto &family : wrappers.objects) {
+                if (family.contains(id)) {
+                    return;
+                }
+            }
+            const std::lock_guard lock(wrappers.mutex);
+            wrappers.cached.erase(id);
+        };
         // `make` may come back here for another entity, so nothing found above is kept across it.
-        const v8::Local<v8::Value> made = make();
+        v8::Local<v8::Value> made;
+        try {
+            made = make();
+        }
+        catch (...) {
+            nothingMade();
+            throw;
+        }
         if (made.IsEmpty() || !made->IsObject()) {
+            nothingMade();
             return made;
         }
         objects[id].Reset(isolate, made.As<v8::Object>());
@@ -115,6 +133,13 @@ namespace Framework::Scripting::Builtins {
                 wrappers->hasForgotten.store(true, std::memory_order_release);
             }
         }
+    }
+
+    size_t WrapperCache::Count(v8::Isolate *isolate) {
+        IsolateWrappers &wrappers = WrappersOf(isolate);
+        DropForgotten(wrappers);
+        const std::lock_guard lock(wrappers.mutex);
+        return wrappers.cached.size();
     }
 
     void WrapperCache::UnregisterIsolate(v8::Isolate *isolate) {

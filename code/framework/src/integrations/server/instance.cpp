@@ -46,7 +46,6 @@
 #include "scripting/builtins/events.h"
 #include "scripting/builtins/player.h"
 #include "scripting/builtins/text_label.h"
-#include "scripting/builtins/wrapper_cache.h"
 #include "scripting/engine_scope.h"
 #include "scripting/node_engine.h"
 #include "scripting/resource/resource_manager.h"
@@ -421,7 +420,10 @@ namespace Framework::Integrations::Server {
             });
             replication->SetOnEntityDestroyed([resourceManager](uint64_t networkId) {
                 resourceManager->OnEntityDestroyed(networkId);
-                Framework::Scripting::Builtins::WrapperCache::Forget(networkId);
+            });
+            // Not through that callback, which a game may replace with its own.
+            replication->GetWorld().WithFlecs([](flecs::world &world) {
+                Framework::Scripting::Builtins::Entity::ForgetDestroyed(world);
             });
         }
 
@@ -1143,22 +1145,9 @@ namespace Framework::Integrations::Server {
     }
 
     v8::Local<v8::Value> Instance::ScriptPlayer(v8::Isolate *isolate, uint64_t networkId) {
-        // An object WrapScriptPlayer made carries this, which tells it from one made for the same entity as a plain
-        // Entity (an entityStateChange argument): that one is replaced, and later given the player's.
-        const v8::Local<v8::Private> madeAsPlayer = v8::Private::ForApi(isolate, v8::String::NewFromUtf8Literal(isolate, "fw::ScriptPlayer"));
-        const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
-        return Framework::Scripting::Builtins::WrapperCache::Get(
-            isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, networkId,
-            [&](v8::Local<v8::Object> cached) {
-                return cached->HasPrivate(context, madeAsPlayer).FromMaybe(false) && Framework::Scripting::Builtins::Entity::IsWrapperOf(isolate, cached, networkId);
-            },
-            [&]() {
-                const v8::Local<v8::Value> player = WrapScriptPlayer(isolate, networkId);
-                if (!player.IsEmpty() && player->IsObject()) {
-                    player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)).Check();
-                }
-                return player;
-            });
+        return Framework::Scripting::Builtins::Player::WrapPlayer(isolate, networkId, [&]() {
+            return WrapScriptPlayer(isolate, networkId);
+        });
     }
 
     v8::Local<v8::Value> Instance::WrapScriptPlayer(v8::Isolate *isolate, uint64_t networkId) {

@@ -234,12 +234,55 @@ namespace Framework::Scripting::Builtins {
     }
 
     v8::Local<v8::Value> Entity::WrapWith(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make) {
-        return WrapperCache::Get(
+        std::optional<uint64_t> incarnation;
+        if (!NamesEntity(networkId, incarnation)) {
+            return make();
+        }
+        return GetCached(
             isolate, WrapperCache::Family::Entity, networkId,
             [&](v8::Local<v8::Object> cached) {
                 return IsWrapperOf(isolate, cached, networkId);
             },
             make);
+    }
+
+    bool Entity::NamesEntity(uint64_t networkId, std::optional<uint64_t> &incarnation) {
+        incarnation.reset();
+        auto *replication = CoreModules::GetReplication();
+        if (replication == nullptr) {
+            return false;
+        }
+        const flecs::entity_t named = replication->GetWorld().Incarnation(networkId);
+        if (replication->IsServer()) {
+            incarnation = named;
+        }
+        return named != 0;
+    }
+
+    v8::Local<v8::Value> Entity::GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
+        bool made                        = false;
+        const v8::Local<v8::Value> given = WrapperCache::Get(isolate, family, networkId, fits, [&]() {
+            made = true;
+            return make();
+        });
+        std::optional<uint64_t> incarnation;
+        if (made && !NamesEntity(networkId, incarnation)) {
+            WrapperCache::Forget(networkId);
+        }
+        return given;
+    }
+
+    void Entity::ForgetDestroyed(flecs::world &world) {
+        static constexpr const char *kDestroyed = "fw::Scripting::WrapperDestroyed";
+        if (world.lookup(kDestroyed)) {
+            return;
+        }
+        // An observer of its own, as the world's is: the callback a game sets (SetOnEntityDestroyed) is the game's.
+        world.observer<const Networking::Replication::EntityType>(kDestroyed).event(flecs::OnRemove).each([](flecs::entity entity, const Networking::Replication::EntityType &) {
+            if (const uint64_t id = Networking::Replication::IdOf(entity)) {
+                WrapperCache::Forget(id);
+            }
+        });
     }
 
     void Entity::ForgetStreamedOut(flecs::world &world) {
@@ -252,10 +295,8 @@ namespace Framework::Scripting::Builtins {
         world.observer<const MafiaNet::ecs::Remote>("fw::Scripting::WrapperLeaving").with<MafiaNet::ecs::Despawning>().event(flecs::OnAdd).each([](flecs::entity, const MafiaNet::ecs::Remote &remote) {
             WrapperCache::Forget(remote.networkId);
         });
-        world.observer<const MafiaNet::ecs::Remote>(kGone).event(flecs::OnRemove).each([](flecs::entity entity, const MafiaNet::ecs::Remote &remote) {
-            if (!entity.has<MafiaNet::ecs::Despawning>()) {
-                WrapperCache::Forget(remote.networkId);
-            }
+        world.observer<const MafiaNet::ecs::Remote>(kGone).event(flecs::OnRemove).each([](flecs::entity, const MafiaNet::ecs::Remote &remote) {
+            WrapperCache::Forget(remote.networkId);
         });
     }
 

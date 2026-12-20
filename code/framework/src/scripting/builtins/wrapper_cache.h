@@ -11,6 +11,7 @@
 #include <function2/function2.hpp>
 #include <v8.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace Framework::Scripting::Builtins {
@@ -30,13 +31,18 @@ namespace Framework::Scripting::Builtins {
         // The cached object for (family, id) in `isolate`, or what `make` returns, cached. `fits` says
         // whether a cached object can stand for this request (right class, right incarnation); one that does not
         // is replaced, and scripts that kept it keep a working object. What `make` returns is cached only if it
-        // is an object; `make` may throw, and nothing is cached then. Called with the isolate held and a handle
+        // is an object; `make` may throw, and nothing is cached then. It does not ask whether the entity exists: the
+        // callers that know entities do (Entity::Wrap), since an object cached after its entity went is never
+        // forgotten. Called with the isolate held and a handle
         // scope open.
         static v8::Local<v8::Value> Get(v8::Isolate *isolate, Family family, uint64_t id, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make);
 
         // Drops both objects of `id` in every isolate. From any thread, with or without a world held: it enters
         // no isolate, each one lets go of its handles when it is next asked for an object.
         static void Forget(uint64_t id);
+
+        // How many entities the isolate has something cached for. With the isolate held; for tests.
+        static size_t Count(v8::Isolate *isolate);
 
         // Drops everything cached for the isolate. With the isolate held, before it is disposed and before v8pp's
         // own cleanup.

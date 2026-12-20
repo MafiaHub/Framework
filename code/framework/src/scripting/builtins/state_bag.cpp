@@ -545,15 +545,22 @@ namespace Framework::Scripting::Builtins {
 
     v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId, std::optional<uint64_t> incarnation) {
         v8pp::class_<StateBag> &cls = GetClass(isolate);
-        return WrapperCache::Get(
+        const auto make             = [&]() -> v8::Local<v8::Value> {
+            return cls.import_external(isolate, new StateBag(networkId, incarnation));
+        };
+        // A handle kept past its entity still has a bag to show, a new one each time: one cached now would
+        // never be forgotten.
+        std::optional<uint64_t> current;
+        if (!Entity::NamesEntity(networkId, current) || current != incarnation) {
+            return make().As<v8::Object>();
+        }
+        return Entity::GetCached(
             isolate, WrapperCache::Family::StateBag, networkId,
             [&](v8::Local<v8::Object> cached) {
                 const StateBag *bag = v8pp::class_<StateBag>::unwrap_object(isolate, cached);
                 return bag != nullptr && bag->GetIncarnation() == incarnation;
             },
-            [&]() -> v8::Local<v8::Value> {
-                return cls.import_external(isolate, new StateBag(networkId, incarnation));
-            })
+            make)
             .As<v8::Object>();
     }
 

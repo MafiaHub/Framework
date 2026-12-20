@@ -76,6 +76,12 @@ namespace Framework::Scripting::Builtins {
 
         static v8pp::class_<Player> &GetClass(v8::Isolate *isolate);
 
+        // The player's one object in the isolate, for a player object something else makes (a game's
+        // WrapScriptPlayer): the cached one when `make` made it, or would make one of its class (asked once,
+        // for an object another wrap cached, such as a collection's); what `make` returns otherwise, in its
+        // place.
+        static v8::Local<v8::Value> WrapPlayer(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make);
+
         // Publish the Player constructor on a target object, like Entity::Register /
         // TextLabel::Register. Games opt in; the framework itself exposes Player lazily
         // through GetClass (see integrations/server/instance.cpp).
