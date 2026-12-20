@@ -84,7 +84,10 @@ namespace Framework::Scripting {
             _spareChanged.wait(lock, [this] {
                 return !_spareMaking && !_spareWanted;
             });
-            setup = std::move(_spare);
+            // Asked again: the spare may have been stopped and kept anew, with other flags, during the wait.
+            if (_spareKept && flags == _spareFlags) {
+                setup = std::move(_spare);
+            }
             if (setup) {
                 ++_sparesTaken;
             }

@@ -64,7 +64,9 @@ namespace Framework::Scripting {
         /**
          * An environment for a runtime that starts now: the spare when one is kept with these flags (when it is being
          * made, the wait for it is shorter than making another), Make() otherwise. Then the thread makes the next.
-         * Called with no V8 scope held.
+         * Thread-safe: of two that ask at once, one is given the spare and the other makes its own. Called with no
+         * V8 scope held, as every caller here is (resources start from the host, never from inside a script); nothing
+         * checks it.
          * @return The setup, or null with the reason in `error`.
          */
         std::unique_ptr<node::CommonEnvironmentSetup> Take(node::EnvironmentFlags::Flags flags, std::string &error);
@@ -74,6 +76,8 @@ namespace Framework::Scripting {
         void KeepSpare(node::EnvironmentFlags::Flags flags);
 
         // Stops the thread and frees the spare nobody took. Called with no V8 scope held; KeepSpare() starts over.
+        // One caller at a time, which nothing here checks: two at once would both join the thread. Take() may run
+        // beside it, and then makes its own.
         void StopSpare();
 
         // How many environments Take() gave that the thread had made.
