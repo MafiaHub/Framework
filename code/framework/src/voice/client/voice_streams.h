@@ -37,6 +37,9 @@ namespace Framework::Voice {
         // every stretch of audio, `count` samples that belong `offset` samples into the block.
         // Silence is not reported. Any block size: a device asks for what it likes, and a
         // speaker's 20ms frames are carried across calls.
+        //
+        // `each` runs with the streams locked, for as long as every speaker's decode and its own
+        // work take: it must not call back into this object, nor into code that might.
         template <typename Each>
         void Render(uint32_t samples, int64_t nowMs, Each &&each) {
             const std::lock_guard lock(_mutex);
@@ -59,7 +62,7 @@ namespace Framework::Voice {
             }
         }
 
-        // Whether audio from `speaker` arrived within `holdMs`.
+        // Whether audio from `speaker` arrived within `holdMs`, or is still waiting to be played.
         bool HasSpoken(uint64_t speaker, int64_t nowMs, int64_t holdMs) const;
 
         // Full-scale RMS of the frame `speaker` is playing, 0 in silence.
@@ -78,6 +81,16 @@ namespace Framework::Voice {
 
         void Remove(uint64_t speaker);
         void Clear();
+
+        // Clears, and refuses what is pushed from here on, until Start: a packet the network
+        // thread was already carrying when its session closed makes no speaker in the next.
+        void Stop();
+        void Start();
+
+        // Drops what is left of the frame each speaker was part-way through, so that the next
+        // Render of kFrameSamples hands out whole frames. For when the player changes from a
+        // device, which takes blocks of its own size, to one that takes frames.
+        void Realign();
         size_t Count() const;
 
         // What the streams did since they were made, summed, for diagnostics and tests.
@@ -96,6 +109,7 @@ namespace Framework::Voice {
         static float FrameLevel(const int16_t *mono);
 
         mutable std::mutex _mutex;
+        bool _stopped = false;
         std::unordered_map<uint64_t, std::unique_ptr<Entry>> _speakers;
         SpeakerStream::Counters _retired;
     };

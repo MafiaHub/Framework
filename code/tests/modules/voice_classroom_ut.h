@@ -110,6 +110,10 @@ namespace VoiceClassroomTest {
                 router.SetPlayerPosition(listener.Guid(), glm::vec3(0, 0, 0));
                 for (size_t i = 0; i < talkers.size(); i++) {
                     router.SetPlayerPosition(talkers[i]->Guid(), glm::vec3(static_cast<float>(i % 8) - 3.5f, 0, 1.0f + static_cast<float>(i / 8)));
+                    // The talkers are here to be heard. Relaying forty of them to each other is
+                    // sixteen hundred streams through one process, which measures the machine
+                    // running the test and not what the listener is sent.
+                    router.SetPlayerDeaf(talkers[i]->Guid(), true);
                 }
             });
 
@@ -382,6 +386,10 @@ MODULE(voice_classroom, {
         streams.Push(7, 1, packet.data(), static_cast<uint32_t>(packet.size()), 1020);
         EQUALS(streams.HasSpoken(7, 1100, 700), true);
         streams.Push(7, 2, marker, 1, 1600);
+        // Played out: audio still waiting would keep them talking whatever the clock says.
+        for (int frame = 0; frame < 10; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 1640 + frame * 20, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        }
         EQUALS(streams.HasSpoken(7, 1719, 700), true);
         EQUALS(streams.HasSpoken(7, 1720, 700), false);
     });
@@ -389,7 +397,8 @@ MODULE(voice_classroom, {
     IT("mixes a placed speaker, and plays an unplaced one out in silence", {
         Framework::Voice::VoiceStreams streams;
         Framework::Voice::SpatialMix mix;
-        Framework::Voice::VoiceUplink near, unplaced, far;
+        // Not `near` and `far`: <windows.h> defines both away.
+        Framework::Voice::VoiceUplink inEarshot, unplaced, outOfRange;
         int64_t _now       = 1000;
         uint16_t _sequence = 0;
         const auto peak    = [&](bool nearPlaced) {
@@ -404,7 +413,7 @@ MODULE(voice_classroom, {
 
             float loudest = 0.0f;
             for (int frame = 0; frame < 50; frame++) {
-                for (auto &[speaker, uplink] : std::initializer_list<std::pair<uint64_t, Framework::Voice::VoiceUplink *>> {{7, &near}, {8, &unplaced}, {9, &far}}) {
+                for (auto &[speaker, uplink] : std::initializer_list<std::pair<uint64_t, Framework::Voice::VoiceUplink *>> {{7, &inEarshot}, {8, &unplaced}, {9, &outOfRange}}) {
                     const auto packet = encode(*uplink, frame);
                     streams.Push(speaker, static_cast<uint16_t>(_sequence + frame), packet.data(), static_cast<uint32_t>(packet.size()), _now);
                 }
@@ -425,6 +434,109 @@ MODULE(voice_classroom, {
         EQUALS(streams.Count(), static_cast<size_t>(3));
         LESSEREQ(streams.Totals().late, 0ull);
         GREATEREQ(streams.Totals().decoded, static_cast<uint64_t>(3 * 95));
+    });
+
+    IT("mixes against the world as it was published, while the game publishes the next ones", {
+        // The device thread is in the middle of a block for as long as it likes; the game thread
+        // goes on publishing worlds of other sizes. Under a sanitizer, a block mixed against
+        // storage the game thread has since replaced is a report.
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::SpatialMix mix;
+        std::atomic<bool> stop {false};
+        std::thread game([&] {
+            std::vector<Framework::Voice::SpeakerPlacement> placed;
+            for (int round = 0; !stop; round++) {
+                placed.clear();
+                for (int i = 0; i < 1 + (round * 37) % 200; i++) {
+                    placed.push_back({static_cast<uint64_t>(7 + i), glm::vec3(0, 0, -1), 15.0f});
+                }
+                mix.Publish({}, placed.data(), placed.size());
+            }
+        });
+
+        Framework::Voice::VoiceUplink uplink;
+        float loudest = 0.0f;
+        for (int frame = 0; frame < 200; frame++) {
+            const auto packet = encode(uplink, frame);
+            streams.Push(7, static_cast<uint16_t>(frame), packet.data(), static_cast<uint32_t>(packet.size()), frame * 20);
+            std::array<float, Framework::Voice::kFrameSamples * 2> out {};
+            mix.Render(streams, out.data(), Framework::Voice::kFrameSamples, frame * 20 + 7);
+            for (const float sample : out) {
+                loudest = std::max(loudest, std::abs(sample));
+            }
+        }
+        stop = true;
+        game.join();
+
+        // Speaker 7 is in every world published, so is heard whichever one a block met.
+        GREATER(loudest, 0.05f);
+        LESSEREQ(loudest, 1.0f);
+    });
+
+    IT("makes no speaker of a frame that arrives after its session closed", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        const auto packet = encode(uplink, 0);
+        streams.Push(7, 0, packet.data(), static_cast<uint32_t>(packet.size()), 1000);
+        EQUALS(streams.Count(), static_cast<size_t>(1));
+
+        streams.Stop();
+        EQUALS(streams.Count(), static_cast<size_t>(0));
+        // What the network thread was still carrying when the session went.
+        streams.Push(8, 0, packet.data(), static_cast<uint32_t>(packet.size()), 1001);
+        EQUALS(streams.Count(), static_cast<size_t>(0));
+        EQUALS(streams.HasSpoken(8, 1002, 700), false);
+
+        streams.Start();
+        streams.Push(9, 0, packet.data(), static_cast<uint32_t>(packet.size()), 2000);
+        EQUALS(streams.Count(), static_cast<size_t>(1));
+    });
+
+    IT("hands out whole frames again once realigned after a device's odd blocks", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        for (int frame = 0; frame < 30; frame++) {
+            const auto packet = encode(uplink, frame);
+            streams.Push(7, static_cast<uint16_t>(frame), packet.data(), static_cast<uint32_t>(packet.size()), frame);
+        }
+
+        // A device that takes 441 samples at a time leaves the speaker part-way through a frame.
+        for (int block = 0; block < 5; block++) {
+            streams.Render(441, 100, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        }
+        streams.Realign();
+
+        int whole = 0, pieces = 0;
+        for (int frame = 0; frame < 10; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 200, [&](uint64_t, const int16_t *, uint32_t count, uint32_t offset) {
+                whole += (count == Framework::Voice::kFrameSamples && offset == 0) ? 1 : 0;
+                pieces++;
+            });
+        }
+        EQUALS(whole, 10);
+        EQUALS(pieces, 10);
+    });
+
+    IT("reports a speaker as talking for as long as their audio is still waiting to be played", {
+        // A relay burst hands over more audio than the hold covers, all at one moment.
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        for (int frame = 0; frame < 60; frame++) {
+            const auto packet = encode(uplink, frame);
+            streams.Push(7, static_cast<uint16_t>(frame), packet.data(), static_cast<uint32_t>(packet.size()), 1000);
+        }
+
+        // 800ms on, past the 700ms hold, with 20 of the 60 frames still to come out.
+        for (int frame = 0; frame < 40; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 1000 + frame * 20, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        }
+        EQUALS(streams.HasSpoken(7, 1800, 700), true);
+
+        // Played out, and they are not.
+        for (int frame = 40; frame < 80; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 1000 + frame * 20, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        }
+        EQUALS(streams.HasSpoken(7, 2600, 700), false);
     });
 
     IT("takes a relayed frame from the server on the network thread, and nothing else", {

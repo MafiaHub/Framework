@@ -67,10 +67,17 @@ namespace VoiceClientTest {
         std::unordered_map<uint64_t, int> released;
         std::unordered_map<uint64_t, glm::vec3> placed;
         bool wholeFrames = true;
+        // The client this engine belongs to, which it asks about the speaker it is handed, as an
+        // engine that drives a mouth from the same callback would.
+        Framework::Voice::VoiceClient *owner = nullptr;
+        int talkingWhenSubmitted            = 0;
 
         void Submit(uint64_t speaker, const int16_t *, uint32_t count) override {
             samples[speaker] += count;
             wholeFrames = wholeFrames && count == Framework::Voice::kFrameSamples;
+            if (owner != nullptr) {
+                talkingWhenSubmitted += owner->IsSpeakerTalking(speaker) ? 1 : 0;
+            }
         }
         void ReleaseSpeaker(uint64_t speaker) override {
             released[speaker]++;
@@ -118,6 +125,8 @@ namespace VoiceClientTest {
         std::vector<std::unique_ptr<Player>> players;
         // Whether the listener's game tells its voice client where the others stand.
         bool placeSpeakers = true;
+        // Whether the talkers are kept from hearing each other. Set before Start.
+        bool deafTalkers = true;
 
         Player &Listener() {
             return *players[0];
@@ -168,8 +177,12 @@ namespace VoiceClientTest {
             }
 
             voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
-                for (auto &player : players) {
-                    router.SetPlayerPosition(player->Guid(), player->position);
+                for (size_t i = 0; i < players.size(); i++) {
+                    router.SetPlayerPosition(players[i]->Guid(), players[i]->position);
+                    // The talkers are here to be heard. Relaying forty of them to each other is
+                    // sixteen hundred streams decoded in one process, which measures the machine
+                    // running the test and not the listener's client.
+                    router.SetPlayerDeaf(players[i]->Guid(), i != 0 && deafTalkers);
                 }
             });
 
@@ -436,7 +449,73 @@ MODULE(voice_client, {
         world.PumpFor(200);
         VoiceTestDevices::Reset();
         world.PumpFor(1000);
-        GREATEREQ(VoiceTestDevices::audibleBlocks.load() * 100, VoiceTestDevices::blocks.load() * 95);
+        const uint64_t blocks  = VoiceTestDevices::blocks;
+        const uint64_t audible = VoiceTestDevices::audibleBlocks;
+        GREATEREQ(blocks, 80ull);
+        GREATEREQ(audible * 100, blocks * 95);
+    });
+
+    IT("lets an engine sink ask about the speaker it is being handed", {
+        // Submit runs with nothing of the client's locked: a sink that reads the talking state
+        // from inside it returns, where it would once have waited on itself for ever.
+        VoiceClientTest::World world;
+        EQUALS(world.Start(2, true), true);
+        world.Listener().engine.owner = &world.Listener().voice;
+
+        world.Talk(1, true);
+        world.PumpFor(800);
+        GREATER(world.Listener().engine.talkingWhenSubmitted, 20);
+        world.Listener().engine.owner = nullptr;
+    });
+
+    IT("gives an engine sink whole frames from the first one after taking over from the sound card", {
+        VoiceTestDevices::playbackAvailable = true;
+        VoiceClientTest::World world;
+        EQUALS(world.Start(3, false), true);
+
+        // The sound card plays in blocks of 480, and is stopped wherever that leaves each speaker.
+        world.EveryoneTalks(true);
+        world.PumpFor(805);
+        world.Listener().voice.SetSink(&world.Listener().engine);
+        world.PumpFor(1000);
+
+        VoiceClientTest::Engine &engine = world.Listener().engine;
+        EQUALS(engine.wholeFrames, true);
+        for (size_t i = 1; i < world.players.size(); i++) {
+            GREATEREQ(engine.HeardMs(world.players[i]->Guid()), static_cast<int64_t>(800));
+        }
+    });
+
+    IT("drops what came due during a long frame instead of playing it late", {
+        // The game stops for 600ms. A sound card would have played through it; an engine sink is
+        // handed the last 200ms and the rest is gone, so the voices are not 400ms behind after.
+        VoiceClientTest::World world;
+        EQUALS(world.Start(2, true), true);
+        VoiceClientTest::Engine &engine = world.Listener().engine;
+        const uint64_t speaker          = world.players[1]->Guid();
+
+        world.Talk(1, true);
+        world.PumpFor(1000);
+        const int64_t before = engine.HeardMs(speaker);
+
+        // Only the listener's game hitches; the talker and the relay carry on.
+        const auto hitch = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+        while (std::chrono::steady_clock::now() < hitch) {
+            world.server->Update();
+            world.server->DrainPackets();
+            world.voice.Update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        world.Pump();
+        const int64_t caughtUp = engine.HeardMs(speaker) - before;
+        LESSEREQ(caughtUp, static_cast<int64_t>(200));
+
+        // And from there it is a second of audio a second, with nothing left over to play late.
+        const int64_t resumed = engine.HeardMs(speaker);
+        world.PumpFor(1000);
+        const int64_t after = engine.HeardMs(speaker) - resumed;
+        GREATEREQ(after, static_cast<int64_t>(900));
+        LESSEREQ(after, static_cast<int64_t>(1060));
     });
 
     IT("keeps the talkers' pace on a machine with no sound card", {

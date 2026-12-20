@@ -488,6 +488,13 @@ namespace Framework::Voice {
         // Reused every tick so the per-frame path never allocates.
         std::array<int16_t, kFrameSamples> _frame {};
         std::vector<SpeakerPlacement> _published;
+        // A frame taken from the streams for an engine sink, handed over once the streams are
+        // unlocked: a sink is free to ask this client about the speaker from inside Submit.
+        struct PulledFrame {
+            uint64_t speaker = 0;
+            std::array<int16_t, kFrameSamples> pcm {};
+        };
+        std::vector<PulledFrame> _pulled;
         std::vector<VoiceStreams::Heard> _heard;
         std::vector<uint64_t> _released;
     };

@@ -28,9 +28,13 @@ namespace Framework::Voice {
         // A hitch must not slam every mouth shut.
         constexpr float kMaxEnvelopeStep = 0.25f;
 
-        // The most Update plays at once for an engine sink after a long frame. Past it the time is
-        // skipped: audio that late is better dropped by the jitter buffers than played behind.
+        // The most Update hands an engine sink at once after a long frame. What came due before
+        // that is played out to nobody, as a sound card would have played it during the hitch:
+        // audio that late is better dropped than played behind.
         constexpr int64_t kMaxCatchUpFrames = 10;
+
+        // The most Update plays out to nobody: past two seconds every stream has gone idle.
+        constexpr int64_t kMaxSkippedFrames = 100;
 
         constexpr int64_t kFrameMs = (kFrameSamples * 1000) / kSampleRate;
 
@@ -161,7 +165,7 @@ namespace Framework::Voice {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: the Opus encoder could not be created; nothing will be sent");
         }
         _uplink.Reset();
-        _streams.Clear();
+        _streams.Start();
         _levels.clear();
         _pulledAtMs = 0;
         _transport.Open(_server, _self);
@@ -200,8 +204,9 @@ namespace Framework::Voice {
         // leave the OS recording indicator lit in the main menu.
         StopDevices();
 
-        // After the device thread has gone: nothing is playing them any more.
-        _streams.Clear();
+        // After the device thread has gone: nothing is playing them any more. Stopped, so that
+        // a frame the network thread is still carrying does not outlive the session.
+        _streams.Stop();
         _levels.clear();
 
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Voice session closed");
@@ -544,18 +549,29 @@ namespace Framework::Voice {
                 _pulledAtMs = nowMs;
             }
 
-            int64_t due = (nowMs - _pulledAtMs) / kFrameMs;
-            if (due > kMaxCatchUpFrames) {
-                _pulledAtMs = nowMs - kMaxCatchUpFrames * kFrameMs;
-                due         = kMaxCatchUpFrames;
+            const int64_t due     = (nowMs - _pulledAtMs) / kFrameMs;
+            const int64_t skipped = std::min(std::max<int64_t>(due - kMaxCatchUpFrames, 0), kMaxSkippedFrames);
+            _pulledAtMs += due * kFrameMs;
+
+            for (int64_t i = 0; i < skipped; i++) {
+                _streams.Render(kFrameSamples, nowMs, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
             }
 
-            for (int64_t i = 0; i < due; i++) {
-                _streams.Render(kFrameSamples, nowMs, [this](uint64_t speaker, const int16_t *pcm, uint32_t count, uint32_t) {
-                    _sink->Submit(speaker, pcm, count);
+            for (int64_t i = 0; i < std::min(due, kMaxCatchUpFrames); i++) {
+                _pulled.clear();
+                _streams.Render(kFrameSamples, nowMs, [this](uint64_t speaker, const int16_t *pcm, uint32_t count, uint32_t offset) {
+                    // Whole frames only: Realign keeps the streams on frame boundaries here.
+                    if (count == kFrameSamples && offset == 0) {
+                        PulledFrame &frame = _pulled.emplace_back();
+                        frame.speaker      = speaker;
+                        std::copy(pcm, pcm + kFrameSamples, frame.pcm.begin());
+                    }
                 });
+
+                for (const PulledFrame &frame : _pulled) {
+                    _sink->Submit(frame.speaker, frame.pcm.data(), kFrameSamples);
+                }
             }
-            _pulledAtMs += due * kFrameMs;
         }
 
         _released.clear();
@@ -779,6 +795,9 @@ namespace Framework::Voice {
         else {
             // Only one renderer at a time.
             _localSink.Stop();
+            // The device took blocks of its own size and may have left every speaker part-way
+            // through a frame; a sink is handed whole ones.
+            _streams.Realign();
         }
     }
 

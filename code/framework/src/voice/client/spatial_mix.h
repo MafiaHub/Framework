@@ -12,15 +12,15 @@
 #include "voice_streams.h"
 #include "voice_world.h"
 
-#include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 namespace Framework::Voice {
     // Every speaker's audio, placed around the listener and summed into one stereo block: what the
     // built-in output plays. Publish is the game thread's, Render the device thread's; they meet
-    // only through the world snapshot and the atomics.
+    // only through the published world, under a lock held for a swap or a copy, and the atomics.
     class SpatialMix final {
       public:
         // Where the listener is and where each speaker stands, replaced as one flip: published
@@ -51,12 +51,14 @@ namespace Framework::Voice {
             std::vector<SpeakerPlacement> speakers;
         };
 
-        // Triple buffered: with two, the writer's next target is the buffer a reader picked
-        // up one callback ago. _writeSlot and _previousSlot are the game thread's only.
-        std::array<World, 3> _world {};
-        std::atomic<uint32_t> _publishedSlot {0};
-        uint32_t _writeSlot    = 1;
-        uint32_t _previousSlot = 0;
+        // Each thread works on a world of its own and they trade through _published: the game
+        // thread builds _next and swaps it in, the device thread copies it out into _rendering
+        // and mixes a whole block against that. Neither ever reads what the other is writing,
+        // however long a block takes.
+        World _next;
+        World _rendering;
+        std::mutex _publishedMutex;
+        World _published;
 
         std::atomic<float> _masterVolume {1.0f};
         std::atomic<float> _fullVolumeFraction {kDefaultFullVolumeFraction};

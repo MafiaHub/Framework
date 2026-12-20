@@ -13,19 +13,14 @@
 
 namespace Framework::Voice {
     void SpatialMix::Publish(const ListenerTransform &listener, const SpeakerPlacement *speakers, size_t count) {
-        World &back   = _world[_writeSlot];
-        back.listener = listener;
-        back.speakers.assign(speakers, speakers + count);
-        std::sort(back.speakers.begin(), back.speakers.end(), [](const SpeakerPlacement &a, const SpeakerPlacement &b) {
+        _next.listener = listener;
+        _next.speakers.assign(speakers, speakers + count);
+        std::sort(_next.speakers.begin(), _next.speakers.end(), [](const SpeakerPlacement &a, const SpeakerPlacement &b) {
             return a.speaker < b.speaker;
         });
 
-        _publishedSlot.store(_writeSlot, std::memory_order_release);
-
-        // The three indices sum to 3, so the one no reader can hold falls out arithmetically.
-        const uint32_t next = 3 - _writeSlot - _previousSlot;
-        _previousSlot       = _writeSlot;
-        _writeSlot          = next;
+        const std::lock_guard lock(_publishedMutex);
+        std::swap(_published, _next);
     }
 
     void SpatialMix::SetMasterVolume(float volume) {
@@ -48,7 +43,14 @@ namespace Framework::Voice {
     }
 
     void SpatialMix::Render(VoiceStreams &streams, float *stereoOut, uint32_t frameCount, int64_t nowMs) {
-        const World &world = _world[_publishedSlot.load(std::memory_order_acquire)];
+        {
+            // A copy into storage this thread keeps, which allocates only when more speakers are
+            // placed than ever were.
+            const std::lock_guard lock(_publishedMutex);
+            _rendering.listener = _published.listener;
+            _rendering.speakers.assign(_published.speakers.begin(), _published.speakers.end());
+        }
+        const World &world = _rendering;
 
         // Read once per block so every speaker in it is mixed against the same curve.
         const float fullVolumeFraction = _fullVolumeFraction.load(std::memory_order_relaxed);

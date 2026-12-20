@@ -36,6 +36,10 @@ namespace Framework::Voice {
         }
 
         const std::lock_guard lock(_mutex);
+        if (_stopped) {
+            return;
+        }
+
         auto it = _speakers.find(speaker);
         if (it == _speakers.end()) {
             // A pause marker from someone we are not hearing has nothing to end.
@@ -55,8 +59,10 @@ namespace Framework::Voice {
             return false;
         }
 
+        // A burst can hand over more audio than the hold covers: they are talking for as long as
+        // any of it is still to be played.
         const int64_t last = it->second->stream.LastAudioMs();
-        return last != 0 && (nowMs - last) < holdMs;
+        return last != 0 && ((nowMs - last) < holdMs || it->second->stream.BufferedFrames() > 0);
     }
 
     float VoiceStreams::Level(uint64_t speaker) const {
@@ -100,6 +106,25 @@ namespace Framework::Voice {
         const std::lock_guard lock(_mutex);
         _speakers.clear();
         _retired = {};
+    }
+
+    void VoiceStreams::Stop() {
+        const std::lock_guard lock(_mutex);
+        _stopped = true;
+        _speakers.clear();
+        _retired = {};
+    }
+
+    void VoiceStreams::Start() {
+        const std::lock_guard lock(_mutex);
+        _stopped = false;
+    }
+
+    void VoiceStreams::Realign() {
+        const std::lock_guard lock(_mutex);
+        for (auto &[speaker, entry] : _speakers) {
+            entry->left = 0;
+        }
     }
 
     size_t VoiceStreams::Count() const {
