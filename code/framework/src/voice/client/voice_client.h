@@ -15,6 +15,7 @@
 #include "noise_suppressor.h"
 #include "playout_buffer.h"
 #include "push_to_talk_gate.h"
+#include "voice/mumble/voice_link.h"
 #include "voice/voice_config.h"
 #include "voice_activity_gate.h"
 
@@ -23,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -144,6 +146,21 @@ namespace Framework::Voice {
 
         // Once per client tick.
         void Update();
+
+        // --- transport ---
+
+        // From the VoiceBackendSettings RPC: this server carries voice over Mumble. The session
+        // reopens on it; gameHost and self are filled in here. Until then, and on the next server,
+        // RakVoice.
+        void UseMumble(const Mumble::VoiceLink::Settings &settings);
+
+        // From the VoiceWhisperTargets RPC (external Mumble only).
+        void ApplyWhisperTargets(bool reset, const std::vector<uint64_t> &added, const std::vector<uint64_t> &removed);
+
+        // Whether voice goes over Mumble on this server. The link, for diagnostics; null otherwise.
+        const Mumble::VoiceLink *GetMumbleLink() const {
+            return _mumble.get();
+        }
 
         // --- player settings ---
 
@@ -432,6 +449,12 @@ namespace Framework::Voice {
         void StopDevices();
 
         void PumpCapture();
+        // One captured frame, to whichever transport the session uses.
+        void SendCaptured(int16_t *frame);
+        // One decoded frame of `speaker` into _frame, from whichever transport the session uses.
+        bool ReceiveDecoded(MafiaNet::RakNetGUID guid, uint64_t speaker);
+        // External Mumble: tells the server when we start and stop talking, which it cannot see.
+        void PublishTalking();
         // Whichever gate the mode uses, closed at once.
         void CutGates();
         void CutPushToTalk();
@@ -515,5 +538,12 @@ namespace Framework::Voice {
         std::array<int16_t, kFrameSamples> _frame {};
         std::vector<SpeakerPlacement> _published;
         std::vector<MafiaNet::RakNetGUID> _activeSpeakers;
+
+        // Set while the server carries voice over Mumble; the session then never touches RakVoice.
+        std::unique_ptr<Mumble::VoiceLink> _mumble;
+        // Whether the open session is the Mumble one.
+        bool _sessionMumble = false;
+        bool _talkingSent   = false;
+        std::vector<uint64_t> _mumbleSpeakers;
     };
 } // namespace Framework::Voice

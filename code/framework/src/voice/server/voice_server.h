@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "mumble_voice_host.h"
+#include "voice/voice_backend.h"
 #include "voice_router.h"
 
 #include <mafianet/voice.h>
@@ -64,9 +66,18 @@ namespace Framework::Voice {
         VoiceServer(const VoiceServer &)            = delete;
         VoiceServer &operator=(const VoiceServer &) = delete;
 
+        // The transport, from server.json "voice". Call before Init; RakVoice unless told otherwise.
+        // Under Mumble the RakVoice relay stays attached, for clients that predate it.
+        void Configure(const VoiceBackendConfig &config);
+
         bool Init(Networking::NetworkServer *server);
         // Safe to call more than once.
         void Shutdown();
+
+        // The Mumble half while voice runs over Mumble, else null. For diagnostics and tests.
+        MumbleVoiceHost *GetMumbleHost() const {
+            return _mumble.get();
+        }
 
         // Call once per server tick, after SyncAvatars. Takes in the frames relayed since the last
         // tick and republishes the recipients the relay forwards to.
@@ -149,7 +160,14 @@ namespace Framework::Voice {
 
         void OnPlayerDisconnect(uint64_t guid);
 
+        // From the VoiceTalkingState RPC. Only heeded in external Mumble mode, where voice goes through
+        // murmurd and the client is the only one who knows it is sending.
+        void OnPlayerTalking(uint64_t guid, bool talking);
+
       private:
+        // Starts the Mumble half; on failure voice stays on RakVoice, said in the log.
+        void StartMumble();
+
         // Moves what the relay heard into the talking set and the speakers the table covers.
         void TakeArrivals();
 
@@ -206,5 +224,10 @@ namespace Framework::Voice {
         std::unordered_map<uint64_t, int64_t> _tierAppliedAtMs;
         std::unordered_map<uint64_t, VoiceTier> _pendingTiers;
         std::vector<TierChange> _tierChanges;
+
+        VoiceBackendConfig _backendConfig;
+        std::unique_ptr<MumbleVoiceHost> _mumble;
+        // External Mumble: players whose client says it is sending voice.
+        std::unordered_set<uint64_t> _remoteTalkers;
     };
 } // namespace Framework::Voice

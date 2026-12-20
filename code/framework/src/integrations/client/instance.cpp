@@ -935,6 +935,24 @@ namespace Framework::Integrations::Client {
             _voiceClient.SetSpeakerRange(payload.player, payload.range, static_cast<Framework::Voice::VoiceTier>(payload.tier));
         });
 
+        // Only a server that carries voice over Mumble sends these; without them voice stays on RakVoice.
+        net->RegisterRPC<Framework::Networking::RPC::VoiceBackendSettings>([this](const Framework::Networking::RPC::VoiceBackendSettings &payload, MafiaNet::Packet *) {
+            if (payload.backend != std::to_underlying(Framework::Voice::VoiceBackend::Mumble)) {
+                return;
+            }
+            Framework::Voice::Mumble::VoiceLink::Settings settings;
+            settings.mode              = payload.mode == std::to_underlying(Framework::Voice::MumbleMode::External) ? Framework::Voice::MumbleMode::External : Framework::Voice::MumbleMode::Embedded;
+            settings.host              = payload.host;
+            settings.port              = payload.port;
+            settings.password          = payload.password;
+            settings.certificateSha256 = payload.certificateSha256;
+            _voiceClient.UseMumble(settings);
+        });
+
+        net->RegisterRPC<Framework::Networking::RPC::VoiceWhisperTargets>([this](const Framework::Networking::RPC::VoiceWhisperTargets &payload, MafiaNet::Packet *) {
+            _voiceClient.ApplyWhisperTargets(payload.reset, payload.added, payload.removed);
+        });
+
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Networking messages registered");
     }
 

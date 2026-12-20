@@ -78,6 +78,8 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/voice_ptt_gate_ut.h"
 #include "modules/voice_router_ut.h"
 #include "modules/voice_mumble_crypt_ut.h"
+#include "modules/voice_mumble_loopback_ut.h"
+#include "modules/voice_mumble_murmur_ut.h"
 #include "modules/voice_mumble_protocol_ut.h"
 #include "modules/webserver_main_thread_ut.h"
 #include "modules/world_lock_ut.h"
@@ -160,6 +162,9 @@ int main() {
     UNIT_MODULE(voice_router);
     UNIT_MODULE(voice_mumble_protocol);
     UNIT_MODULE(voice_mumble_crypt);
+    UNIT_MODULE(voice_mumble_targets);
+    UNIT_MODULE(voice_mumble_loopback);
+    UNIT_MODULE(voice_mumble_murmur);
     UNIT_MODULE(voice_positions);
     UNIT_MODULE(spsc_ring);
     UNIT_MODULE(playout_buffer);
