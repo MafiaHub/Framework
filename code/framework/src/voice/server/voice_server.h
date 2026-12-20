@@ -137,8 +137,14 @@ namespace Framework::Voice {
         // Puts a player on a tier, as the server's decision; mirrored like the above.
         void SetPlayerTier(uint64_t guid, VoiceTier tier);
 
-        // The range plus every override and tier in effect, for a freshly connected client.
-        void SendSettingsTo(MafiaNet::RakNetGUID guid);
+        // Records a connection at connect time and returns its generation. Pass that generation
+        // to SendSettingsTo when settings are sent asynchronously so a disconnect in between
+        // prevents late Mumble admission.
+        uint64_t OnPlayerConnect(uint64_t guid);
+
+        // The range plus every override and tier in effect, for a freshly connected client. When
+        // `generation` is nonzero, it must match the live generation returned by OnPlayerConnect.
+        void SendSettingsTo(MafiaNet::RakNetGUID guid, uint64_t generation = 0);
 
         // Whether a player is emitting voice right now.
         bool IsPlayerTalking(uint64_t guid) const;
@@ -229,5 +235,8 @@ namespace Framework::Voice {
         std::unique_ptr<MumbleVoiceHost> _mumble;
         // External Mumble: players whose client says it is sending voice.
         std::unordered_set<uint64_t> _remoteTalkers;
+        // Connection generations issued by OnPlayerConnect and cleared by OnPlayerDisconnect.
+        std::unordered_map<uint64_t, uint64_t> _connectionGenerations;
+        uint64_t _nextConnectionGeneration = 1;
     };
 } // namespace Framework::Voice

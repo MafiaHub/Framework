@@ -149,6 +149,13 @@ namespace Framework::Voice::Mumble {
             state = next;
         }
 
+        CryptState::Stats PublishCryptStats() {
+            const CryptState::Stats current = crypt.GetStats();
+            const std::lock_guard lock(mutex);
+            stats.crypt = current;
+            return current;
+        }
+
         void Fail(const std::string &reason) {
             if (closed) {
                 return;
@@ -364,12 +371,14 @@ namespace Framework::Voice::Mumble {
                     if (!crypt.SetKey(message.key, message.clientNonce, message.serverNonce)) {
                         Fail("server sent an unusable CryptSetup");
                     }
+                    PublishCryptStats();
                     lastDecryptGoodMs = NowMs();
                 }
                 else if (!message.serverNonce.empty()) {
                     // The answer to our resync request.
                     if (crypt.SetDecryptNonce(message.serverNonce)) {
                         crypt.CountResync();
+                        PublishCryptStats();
                     }
                 }
                 else {
@@ -475,7 +484,7 @@ namespace Framework::Voice::Mumble {
             if (pingTicks++ % kTcpPingEvery == 0) {
                 PingMessage ping;
                 ping.timestamp            = NowUs();
-                const CryptState::Stats c = crypt.GetStats();
+                const CryptState::Stats c = PublishCryptStats();
                 ping.good                 = c.good;
                 ping.late                 = c.late;
                 ping.lost                 = c.lost;
@@ -538,6 +547,7 @@ namespace Framework::Voice::Mumble {
                 }
                 return;
             }
+            PublishCryptStats();
             lastDecryptGoodMs = nowMs;
             lastUdpReceiveMs  = nowMs;
             udpActive         = true;
@@ -644,10 +654,18 @@ namespace Framework::Voice::Mumble {
             asio::post(impl->io, [raw] {
                 raw->Begin();
             });
-            impl->thread = std::thread([raw] {
-                raw->io.run();
-            });
-            _impl        = std::move(impl);
+            _impl = std::move(impl);
+            try {
+                _impl->thread = std::thread([raw] {
+                    raw->io.run();
+                });
+            }
+            catch (...) {
+                _impl->work.reset();
+                _impl->io.stop();
+                _impl.reset();
+                throw;
+            }
         }
         catch (const std::exception &) {
             return false;

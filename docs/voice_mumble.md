@@ -44,12 +44,13 @@ Leaving out `voice`, or setting `"backend": "rakvoice"`, keeps RakVoice. Nothing
 | `voice.mumble.port` | both | `64738` | The TCP and UDP port. In embedded mode, 0 picks a free one, and clients are told which. |
 | `voice.mumble.bind-host` | embedded | `""` | The address to bind. Empty: the game server's `host`. |
 | `voice.mumble.certificate-file`, `key-file` | embedded | `""` | A PEM certificate and key. Empty: a self-signed ECDSA P-256 certificate is made at start-up. |
-| `voice.mumble.max-talkers` | embedded | `0` | The most speakers relayed to one listener, nearest first. 0 relays everyone in range. |
+| `voice.mumble.max-talkers` | both | `0` | The most speakers relayed (or whispered to, in external mode) per listener, nearest first. 0 disables the server-side cap (client-side mixer limits still apply; see Limits). |
 | `voice.mumble.password` | external | `""` | The murmurd server password. It is sent to every client. |
 | `voice.mumble.certificate-sha256` | external | `""` | Hex SHA-256 of murmurd's certificate (DER). Clients then refuse any other. Empty: any certificate is accepted. |
 
 A value the server cannot use stops it at start-up with a message naming the key. If the embedded
-server cannot bind its port, the error is logged and voice stays on RakVoice.
+server cannot bind its port, or if both certificate paths are set and the certificate cannot be
+loaded, the error is logged and voice stays on RakVoice.
 
 ### Ports and proxies
 
@@ -92,7 +93,7 @@ clients, and Mumble clients do not hear them. Update clients and server together
 
 murmurd knows nothing about positions. All players stay in its root channel, and each client
 whispers to a voice target listing the players its voice should reach. The game server computes
-that list with `VoiceRouter`, uncapped, and sends each client the changes (`VoiceWhisperTargets`)
+that list with `VoiceRouter` (uncapped unless `voice.mumble.max-talkers` is set), and sends each client the changes (`VoiceWhisperTargets`)
 whenever the relay table is rebuilt: at most every 250 ms, or sooner when a rule changes. Mute,
 deaf, local mute, tiers and virtual worlds therefore apply too. A client whose list is empty sends
 nothing at all.
@@ -116,7 +117,9 @@ Opus.
 In external mode, routing is done by the clients. A modified client can talk to the whole channel,
 or listen to everyone, or take another player's GUID as its name, which makes murmurd disconnect
 that player (murmurd treats a second connection with the same name and no certificate as a
-reconnection). The server password only keeps out people who are not players.
+reconnection). The shared server password is sent to every connecting client and does not identify current
+players: former players may retain or share it after leaving, so rotate the murmurd password
+whenever access needs to be revoked.
 
 To make normal talking impossible, so that a client can only whisper, deny `Speak` and allow
 `Whisper` on the root channel's ACL. This still does not stop a modified client from whispering to
@@ -150,7 +153,8 @@ autobanAttempts=0
 EOF
 chown -R mumble-server: /var/tmp/fwmurmur
 mumble-server -fg -ini /var/tmp/fwmurmur/murmur.ini &
-FW_MUMBLE_TEST_SERVER=127.0.0.1:64740:fwtest-pass FW_TEST_FILTER=voice_mumble ./FrameworkTests
+# Run from the repository root (or run ./FrameworkTests from build/bin):
+FW_MUMBLE_TEST_SERVER=127.0.0.1:64740:fwtest-pass FW_TEST_FILTER=voice_mumble ./build/bin/FrameworkTests
 ```
 
 ## Code

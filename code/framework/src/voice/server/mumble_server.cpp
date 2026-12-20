@@ -64,6 +64,10 @@ namespace Framework::Voice {
         constexpr double kVoiceBurst = 60.0;
         // Connections held at once, authenticated or not.
         constexpr size_t kMaxConnections = 4096;
+        // Unauthenticated peers only send Version and Authenticate: cap their message size and
+        // bound total in-flight receive buffers across all connections before allocating.
+        constexpr uint32_t kMaxUnauthMessageSize = 8 * 1024;
+        constexpr size_t kMaxTotalReceiveBytes   = 32 * 1024 * 1024;
         // What the one channel lets a user do: traverse, enter, speak, whisper.
         constexpr uint64_t kChannelPermissions = 0x2 | 0x4 | 0x8 | 0x100;
 
@@ -141,12 +145,14 @@ namespace Framework::Voice {
             // Whether the client's own Ping says our UDP reaches it: its decrypt count grew since the
             // last one while we were echoing its UDP pings.
             bool udpDownOk           = true;
+            bool udpConfirmed        = false;
             uint32_t reportedGood    = 0;
             uint32_t echoedSincePing = 0;
             CryptState crypt;
             Utils::TokenBucket voiceRate {kVoiceRate, kVoiceBurst};
             std::array<uint8_t, Mumble::kMessageHeaderSize> header {};
             std::string body;
+            size_t receiveReserved = 0;
             std::deque<std::shared_ptr<const std::string>> writes;
             size_t queuedBytes = 0;
             bool writing       = false;
@@ -173,6 +179,7 @@ namespace Framework::Voice {
         std::map<asio::ip::udp::endpoint, ClientPtr> byEndpoint;
         uint32_t nextSession      = 1;
         size_t authenticatedCount = 0;
+        size_t totalReceiveBytes  = 0;
         asio::ip::udp::endpoint udpFrom;
         std::array<uint8_t, 2048> udpBuffer {};
         std::array<uint8_t, 2048> plainBuffer {};
@@ -190,6 +197,7 @@ namespace Framework::Voice {
         std::atomic<uint64_t> tcpBytesIn {0};
         std::atomic<uint64_t> tcpBytesOut {0};
         std::atomic<uint64_t> decryptFailures {0};
+        std::atomic<uint64_t> udpConfirmedClients {0};
 
         uint32_t NextSession() {
             while (nextSession == 0 || clients.contains(nextSession)) {
@@ -253,6 +261,11 @@ namespace Framework::Voice {
                     Close(client);
                     return;
                 }
+                const uint32_t limit = client->authenticated ? Mumble::kMaxMessageSize : kMaxUnauthMessageSize;
+                if (length > limit || !ReserveReceive(*client, length)) {
+                    Close(client);
+                    return;
+                }
                 client->body.resize(length);
                 if (length == 0) {
                     OnMessage(client, type);
@@ -271,10 +284,42 @@ namespace Framework::Voice {
             });
         }
 
+        bool ReserveReceive(Client &client, size_t bytes) {
+            if (bytes > client.receiveReserved && (bytes - client.receiveReserved) > (kMaxTotalReceiveBytes - totalReceiveBytes)) {
+                return false;
+            }
+            totalReceiveBytes      = totalReceiveBytes - client.receiveReserved + bytes;
+            client.receiveReserved = bytes;
+            return true;
+        }
+
+        void ReleaseReceive(Client &client, bool shrink) {
+            totalReceiveBytes -= client.receiveReserved;
+            client.receiveReserved = 0;
+            client.body.clear();
+            if (shrink || client.body.capacity() > kMaxUnauthMessageSize) {
+                std::string().swap(client.body);
+            }
+        }
+
+        void SetUdpConfirmed(Client &client, bool confirmed) {
+            if (client.udpConfirmed == confirmed) {
+                return;
+            }
+            client.udpConfirmed = confirmed;
+            if (confirmed) {
+                udpConfirmedClients++;
+            }
+            else {
+                udpConfirmedClients--;
+            }
+        }
+
         void OnMessage(const ClientPtr &client, MessageType type) {
             tcpBytesIn += Mumble::kMessageHeaderSize + client->body.size();
             client->lastMessageMs = NowMs();
             Dispatch(client, type);
+            ReleaseReceive(*client, client->closed);
             if (!client->closed) {
                 ReadHeader(client);
             }
@@ -302,6 +347,7 @@ namespace Framework::Voice {
                 }
                 client->reportedGood    = message.good;
                 client->echoedSincePing = 0;
+                SetUdpConfirmed(*client, client->authenticated && client->udpEndpoint.has_value() && client->udpDownOk && client->reportedGood > 0);
 
                 Mumble::PingMessage reply;
                 reply.timestamp           = message.timestamp;
@@ -404,10 +450,21 @@ namespace Framework::Voice {
 
             // Everyone already here, then the newcomer to everyone, themselves included: clients key
             // the speakers they hear by these names.
+            std::vector<ClientPtr> peers;
+            peers.reserve(clients.size());
             for (const auto &[session, other] : clients) {
                 if (other != client && other->authenticated) {
-                    Send(client, Mumble::FrameMessage(MessageType::UserState, UserStateOf(*other).Encode()));
+                    peers.push_back(other);
                 }
+            }
+            for (const ClientPtr &other : peers) {
+                if (client->closed) {
+                    return;
+                }
+                Send(client, Mumble::FrameMessage(MessageType::UserState, UserStateOf(*other).Encode()));
+            }
+            if (client->closed) {
+                return;
             }
             Broadcast(Mumble::FrameMessage(MessageType::UserState, UserStateOf(*client).Encode()));
 
@@ -430,10 +487,15 @@ namespace Framework::Voice {
 
         void Broadcast(std::string frame) {
             const auto shared = std::make_shared<const std::string>(std::move(frame));
+            std::vector<ClientPtr> targets;
+            targets.reserve(clients.size());
             for (const auto &[session, client] : clients) {
                 if (client->authenticated) {
-                    Send(client, shared);
+                    targets.push_back(client);
                 }
+            }
+            for (const ClientPtr &client : targets) {
+                Send(client, shared);
             }
         }
 
@@ -488,6 +550,8 @@ namespace Framework::Voice {
                 return;
             }
             client->closed = true;
+            SetUdpConfirmed(*client, false);
+            ReleaseReceive(*client, true);
             std::error_code ignored;
             client->tls.lowest_layer().close(ignored);
             clients.erase(client->session);
@@ -616,12 +680,12 @@ namespace Framework::Voice {
 
             const std::vector<uint8_t> relayed = Mumble::BuildServerAudio(Mumble::kTargetNormal, client->session, data, length);
             std::shared_ptr<const std::string> tunnelled;
-            const auto deliver = [&](Client &listener) {
-                if (UseUdp(listener, nowMs) && SendUdp(listener, relayed.data(), relayed.size())) {
+            const auto deliver = [&](const ClientPtr &listener) {
+                if (UseUdp(*listener, nowMs) && SendUdp(*listener, relayed.data(), relayed.size())) {
                     voiceOutUdp++;
                     return;
                 }
-                if (listener.queuedBytes > kMaxQueuedVoiceBytes) {
+                if (listener->queuedBytes > kMaxQueuedVoiceBytes) {
                     voiceDropped++;
                     return;
                 }
@@ -629,12 +693,11 @@ namespace Framework::Voice {
                     tunnelled = std::make_shared<const std::string>(Mumble::FrameMessage(MessageType::UDPTunnel, std::string_view(reinterpret_cast<const char *>(relayed.data()), relayed.size())));
                 }
                 voiceOutTunnel++;
-                // The listener is in `clients`, which holds a reference.
-                Send(clients.at(listener.session), tunnelled);
+                Send(listener, tunnelled);
             };
 
             if (packet.target == Mumble::kTargetLoopback) {
-                deliver(*client);
+                deliver(client);
                 return;
             }
 
@@ -651,7 +714,8 @@ namespace Framework::Voice {
                 if (listener == byGuid.end() || listener->second == client || listener->second->closed) {
                     continue;
                 }
-                deliver(*listener->second);
+                const ClientPtr target = listener->second;
+                deliver(target);
             }
         }
 
@@ -686,13 +750,17 @@ namespace Framework::Voice {
             }
             for (const ClientPtr &client : all) {
                 client->closed = true;
+                SetUdpConfirmed(*client, false);
+                ReleaseReceive(*client, true);
                 client->tls.lowest_layer().close(ignored);
             }
             clients.clear();
             byGuid.clear();
             byEndpoint.clear();
-            authenticatedCount = 0;
-            clientCount        = 0;
+            authenticatedCount  = 0;
+            totalReceiveBytes   = 0;
+            clientCount         = 0;
+            udpConfirmedClients = 0;
         }
     };
 
@@ -779,11 +847,22 @@ namespace Framework::Voice {
             raw->Sweep();
         });
         impl->running = true;
-        impl->thread  = std::thread([raw] {
-            raw->io.run();
-            raw->drained = true;
-        });
         _impl         = std::move(impl);
+        try {
+            _impl->thread = std::thread([raw] {
+                raw->io.run();
+                raw->drained = true;
+            });
+        }
+        catch (const std::exception &ex) {
+            _impl->running = false;
+            _impl->work.reset();
+            _impl->io.stop();
+            _impl->CloseAll();
+            _impl.reset();
+            _error = std::string("could not start the voice server thread: ") + ex.what();
+            return false;
+        }
         return true;
     }
 
@@ -845,16 +924,17 @@ namespace Framework::Voice {
         if (!_impl) {
             return out;
         }
-        out.clients         = _impl->clientCount.load();
-        out.voiceIn         = _impl->voiceIn.load();
-        out.voiceOutUdp     = _impl->voiceOutUdp.load();
-        out.voiceOutTunnel  = _impl->voiceOutTunnel.load();
-        out.voiceDropped    = _impl->voiceDropped.load();
-        out.udpBytesIn      = _impl->udpBytesIn.load();
-        out.udpBytesOut     = _impl->udpBytesOut.load();
-        out.tcpBytesIn      = _impl->tcpBytesIn.load();
-        out.tcpBytesOut     = _impl->tcpBytesOut.load();
-        out.decryptFailures = _impl->decryptFailures.load();
+        out.clients             = _impl->clientCount.load();
+        out.voiceIn             = _impl->voiceIn.load();
+        out.voiceOutUdp         = _impl->voiceOutUdp.load();
+        out.voiceOutTunnel      = _impl->voiceOutTunnel.load();
+        out.voiceDropped        = _impl->voiceDropped.load();
+        out.udpBytesIn          = _impl->udpBytesIn.load();
+        out.udpBytesOut         = _impl->udpBytesOut.load();
+        out.tcpBytesIn          = _impl->tcpBytesIn.load();
+        out.tcpBytesOut         = _impl->tcpBytesOut.load();
+        out.decryptFailures     = _impl->decryptFailures.load();
+        out.udpConfirmedClients = _impl->udpConfirmedClients.load();
         return out;
     }
 } // namespace Framework::Voice

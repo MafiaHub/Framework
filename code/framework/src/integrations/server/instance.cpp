@@ -883,18 +883,19 @@ namespace Framework::Integrations::Server {
             Framework::Networking::RPC::ServerResources resources;
             resources.tickRate = _opts.worldConfig.tickInterval;
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
-            resources.downloadToken = _assetFileServer.Grant(guid.g);
-            resources.downloadUrl   = _opts.assetDownloadUrl;
+            resources.downloadToken        = _assetFileServer.Grant(guid.g);
+            resources.downloadUrl          = _opts.assetDownloadUrl;
+            const uint64_t voiceGeneration = _voiceServer.OnPlayerConnect(guid.g);
             // The list is read off the resources, which start, stop and are republished where scripts
             // run and in the tick: it is put together there.
-            PostToScripts([this, net, guid, resources = std::move(resources)]() mutable {
+            PostToScripts([this, net, guid, voiceGeneration, resources = std::move(resources)]() mutable {
                 resources.packageKey = _packageKeyHex;
                 resources.resources  = DescribeClientResources();
                 net->SendRPC(resources, guid);
 
                 // Travels with the resource list: a client that learns the ranges only when
                 // someone speaks would misjudge the first words it hears.
-                _voiceServer.SendSettingsTo(guid);
+                _voiceServer.SendSettingsTo(guid, voiceGeneration);
             });
         });
 

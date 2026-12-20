@@ -111,6 +111,7 @@ namespace Framework::Voice {
             _mumble.reset();
         }
         _remoteTalkers.clear();
+        _connectionGenerations.clear();
         // Idempotent: the explicit shutdown path and the destructor both land here. DetachPlugin
         // waits for a relay in flight, so nothing below races one.
         if (_attached && _server != nullptr && _server->GetPeer() != nullptr) {
@@ -291,8 +292,16 @@ namespace Framework::Voice {
         out.swap(_talkingChanges);
     }
 
+    uint64_t VoiceServer::OnPlayerConnect(uint64_t guid) {
+        const std::lock_guard lock(_mutex);
+        const uint64_t generation    = _nextConnectionGeneration++;
+        _connectionGenerations[guid] = generation;
+        return generation;
+    }
+
     void VoiceServer::OnPlayerDisconnect(uint64_t guid) {
         const std::lock_guard lock(_mutex);
+        _connectionGenerations.erase(guid);
         _router.RemovePlayer(guid);
         // No stop edge: the avatar is torn down by the replication pass that sees the connection close,
         // which RakNet fires before this runs, so the event could not name the player.
@@ -318,7 +327,7 @@ namespace Framework::Voice {
         if (_mumble == nullptr || !_mumble->IsExternal()) {
             return;
         }
-        if (talking) {
+        if (talking && !_router.IsPlayerVoiceDisabled(guid)) {
             _remoteTalkers.insert(guid);
         }
         else {
@@ -412,15 +421,21 @@ namespace Framework::Voice {
         }
     }
 
-    void VoiceServer::SendSettingsTo(MafiaNet::RakNetGUID guid) {
+    void VoiceServer::SendSettingsTo(MafiaNet::RakNetGUID guid, uint64_t generation) {
         const std::lock_guard lock(_mutex);
         if (_server == nullptr) {
             return;
         }
+        const uint64_t player = static_cast<uint64_t>(MafiaNet::ToPeerGuid(guid));
+        if (generation != 0) {
+            const auto it = _connectionGenerations.find(player);
+            if (it == _connectionGenerations.end() || it->second != generation) {
+                return;
+            }
+        }
 
         // Ahead of the ranges: it decides how the client carries voice at all.
         if (_mumble != nullptr) {
-            const uint64_t player                           = static_cast<uint64_t>(MafiaNet::ToPeerGuid(guid));
             Networking::RPC::VoiceBackendSettings transport = _mumble->Admit(player);
             _server->SendRPC(transport, guid);
             // Under murmurd anyone may speak next, and their whisper list has to be in place before
@@ -482,6 +497,9 @@ namespace Framework::Voice {
 
     void VoiceServer::OnPlayerPreference(uint64_t guid, bool enabled) {
         const std::lock_guard lock(_mutex);
+        if (!enabled) {
+            _remoteTalkers.erase(guid);
+        }
         if (_router.IsPlayerVoiceDisabled(guid) == !enabled) {
             return;
         }

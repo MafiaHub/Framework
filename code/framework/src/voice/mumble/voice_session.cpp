@@ -8,7 +8,11 @@
 
 #include "voice_session.h"
 
+#if __has_include(<opus/opus.h>)
 #include <opus/opus.h>
+#else
+#include <opus.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -135,7 +139,8 @@ namespace Framework::Voice::Mumble {
         _codec.reset();
         const std::lock_guard lock(_mutex);
         _speakers.clear();
-        _knownSpeakers = 0;
+        _knownSpeakers     = 0;
+        _registeredTargets = 0;
     }
 
     VoiceSession::Stats VoiceSession::GetStats() const {
@@ -151,6 +156,11 @@ namespace Framework::Voice::Mumble {
     size_t VoiceSession::GetKnownSpeakerCount() const {
         const std::lock_guard lock(_mutex);
         return _knownSpeakers;
+    }
+
+    size_t VoiceSession::GetRegisteredTargetCount() const {
+        const std::lock_guard lock(_mutex);
+        return _registeredTargets;
     }
 
     void VoiceSession::SendFrame(const int16_t *pcm) {
@@ -214,6 +224,10 @@ namespace Framework::Voice::Mumble {
         }
         _codec->registeredTargets   = sessions;
         _codec->registeredOnSession = session;
+        {
+            const std::lock_guard lock(_mutex);
+            _registeredTargets = sessions.size();
+        }
         _connection.SetVoiceTarget(kWhisperTarget, sessions);
     }
 
@@ -301,6 +315,14 @@ namespace Framework::Voice::Mumble {
             }
         }
 
+        if (audio.length == 0 || audio.opus == nullptr) {
+            if (audio.terminator) {
+                decoder.primed = false;
+                decoder.lastMs = nowMs;
+            }
+            return;
+        }
+
         const int samples = opus_decode(decoder.decoder, audio.opus, static_cast<opus_int32>(audio.length), _codec->pcm.data(), static_cast<int>(_codec->pcm.size()), 0);
         if (samples <= 0) {
             return;
@@ -340,7 +362,7 @@ namespace Framework::Voice::Mumble {
         const int64_t nowMs = NowMs();
         const std::lock_guard lock(_mutex);
         for (auto it = _speakers.begin(); it != _speakers.end();) {
-            if (it->second.size == 0 && nowMs - it->second.lastArrivalMs > static_cast<int64_t>(kSpeakerSilenceTimeoutMs)) {
+            if (it->second.size < kFrameSamples && nowMs - it->second.lastArrivalMs > static_cast<int64_t>(kSpeakerSilenceTimeoutMs)) {
                 it = _speakers.erase(it);
                 continue;
             }

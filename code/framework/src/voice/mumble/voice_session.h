@@ -101,6 +101,8 @@ namespace Framework::Voice::Mumble {
 
         // Users the server announced whose name is a guid, which is how voice reaches a speaker.
         size_t GetKnownSpeakerCount() const;
+        // Sessions currently registered on VoiceTarget 1 (external mode).
+        size_t GetRegisteredTargetCount() const;
 
       private:
         struct Codec;
@@ -124,7 +126,8 @@ namespace Framework::Voice::Mumble {
 
         mutable std::mutex _mutex;
         std::unordered_map<uint64_t, Speaker> _speakers;
-        size_t _knownSpeakers = 0;
+        size_t _knownSpeakers     = 0;
+        size_t _registeredTargets = 0;
         Stats _stats {};
     };
 } // namespace Framework::Voice::Mumble

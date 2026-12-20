@@ -384,6 +384,9 @@ namespace Framework::Voice {
         _denoiser.Reset();
 
         if (_sessionMumble) {
+            // Publish the final false edge before tearing down, so external mode clears our
+            // talking state while voice is off.
+            PublishTalking();
             // Settings and whisper list kept: reopening reconnects.
             if (_mumble != nullptr) {
                 _mumble->Disconnect();
@@ -654,7 +657,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::PublishTalking() {
-        if (!_sessionMumble || _mumble == nullptr || !_mumble->IsExternal() || _localTalking == _talkingSent || _server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
+        if (!_sessionMumble || _client == nullptr || _client->GetConnectionState() != Networking::PeerState::CONNECTED || _mumble == nullptr || !_mumble->IsExternal() || _localTalking == _talkingSent || _server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
             return;
         }
 

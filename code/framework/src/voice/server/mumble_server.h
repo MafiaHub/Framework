@@ -63,16 +63,17 @@ namespace Framework::Voice {
     class MumbleServer final {
       public:
         struct Stats {
-            uint64_t clients         = 0;
-            uint64_t voiceIn         = 0; // packets accepted from talkers
-            uint64_t voiceOutUdp     = 0; // copies sent to listeners over UDP
-            uint64_t voiceOutTunnel  = 0; // and over TLS
-            uint64_t voiceDropped    = 0; // refused: malformed, unauthenticated, over the rate, queue full
-            uint64_t udpBytesIn      = 0;
-            uint64_t udpBytesOut     = 0;
-            uint64_t tcpBytesIn      = 0;
-            uint64_t tcpBytesOut     = 0;
-            uint64_t decryptFailures = 0;
+            uint64_t clients             = 0;
+            uint64_t voiceIn             = 0; // packets accepted from talkers
+            uint64_t voiceOutUdp         = 0; // copies sent to listeners over UDP
+            uint64_t voiceOutTunnel      = 0; // and over TLS
+            uint64_t voiceDropped        = 0; // refused: malformed, unauthenticated, over the rate, queue full
+            uint64_t udpBytesIn          = 0;
+            uint64_t udpBytesOut         = 0;
+            uint64_t tcpBytesIn          = 0;
+            uint64_t tcpBytesOut         = 0;
+            uint64_t decryptFailures     = 0;
+            uint64_t udpConfirmedClients = 0;
         };
 
         MumbleServer();

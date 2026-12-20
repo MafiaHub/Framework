@@ -104,7 +104,21 @@ namespace VoiceMumbleMurmurTest {
         return done();
     }
 
-    inline void Talk(std::vector<Client *> clients, Client &talker, uint32_t frames) {
+    inline Framework::Voice::Mumble::VoiceSession *SessionOf(Client &client) {
+        return client.link.IsConnected() ? client.link.GetSession() : nullptr;
+    }
+
+    inline bool WaitTargetsRegistered(std::vector<Client *> clients, Client &talker, size_t expected, int timeoutMs = 3000) {
+        return WaitFor(
+            clients,
+            [&] {
+                const auto *session = SessionOf(talker);
+                return session != nullptr && session->GetRegisteredTargetCount() == expected;
+            },
+            timeoutMs);
+    }
+
+    inline bool Talk(std::vector<Client *> clients, Client &talker, uint32_t frames, const std::function<bool()> &done = {}, int quietMs = 300) {
         std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
         const auto start = std::chrono::steady_clock::now();
         for (uint32_t f = 0; f < frames; f++) {
@@ -118,12 +132,16 @@ namespace VoiceMumbleMurmurTest {
             }
             std::this_thread::sleep_until(start + std::chrono::milliseconds(20 * (f + 1)));
         }
+        if (done) {
+            return WaitFor(clients, done, 3000);
+        }
         WaitFor(
             clients,
             [] {
                 return false;
             },
-            300);
+            quietMs);
+        return true;
     }
 } // namespace VoiceMumbleMurmurTest
 
@@ -148,7 +166,10 @@ MODULE(voice_mumble_murmur, {
         EQUALS(VoiceMumbleMurmurTest::WaitFor(
                    all,
                    [&] {
-                       return talker.link.IsConnected() && listener.link.IsConnected() && bystander.link.IsConnected() && talker.link.GetSession()->GetKnownSpeakerCount() >= 2;
+                       const auto *talkerSession    = VoiceMumbleMurmurTest::SessionOf(talker);
+                       const auto *listenerSession  = VoiceMumbleMurmurTest::SessionOf(listener);
+                       const auto *bystanderSession = VoiceMumbleMurmurTest::SessionOf(bystander);
+                       return talkerSession != nullptr && listenerSession != nullptr && bystanderSession != nullptr && talkerSession->GetKnownSpeakerCount() >= 2 && bystanderSession->GetKnownSpeakerCount() >= 2;
                    },
                    10000),
             true);
@@ -156,61 +177,61 @@ MODULE(voice_mumble_murmur, {
         EQUALS(VoiceMumbleMurmurTest::WaitFor(
                    all,
                    [&] {
-                       return talker.link.GetSession()->IsUdpActive() && listener.link.GetSession()->IsUdpActive();
+                       const auto *talkerSession   = VoiceMumbleMurmurTest::SessionOf(talker);
+                       const auto *listenerSession = VoiceMumbleMurmurTest::SessionOf(listener);
+                       return talkerSession != nullptr && listenerSession != nullptr && talkerSession->IsUdpActive() && listenerSession->IsUdpActive();
                    },
                    8000),
             true);
 
         talker.link.ApplyTargets(true, {listener.guid}, {});
-        VoiceMumbleMurmurTest::WaitFor(
-            all,
-            [] {
-                return false;
-            },
-            300);
-        VoiceMumbleMurmurTest::Talk(all, talker, 50);
+        EQUALS(VoiceMumbleMurmurTest::WaitTargetsRegistered(all, talker, 1), true);
+        EQUALS(VoiceMumbleMurmurTest::Talk(all, talker, 50,
+                   [&] {
+                       return listener.Heard(talker.guid) > 35;
+                   }),
+            true);
         GREATER(listener.Heard(talker.guid), 35);
         EQUALS(bystander.Heard(talker.guid), 0);
 
         // The bystander comes into range: the next change adds them, over its TLS-tunnelled voice.
         talker.link.ApplyTargets(false, {bystander.guid}, {});
-        VoiceMumbleMurmurTest::WaitFor(
-            all,
-            [] {
-                return false;
-            },
-            300);
+        EQUALS(VoiceMumbleMurmurTest::WaitTargetsRegistered(all, talker, 2), true);
         listener.heard.clear();
         bystander.heard.clear();
-        VoiceMumbleMurmurTest::Talk(all, talker, 50);
+        EQUALS(VoiceMumbleMurmurTest::Talk(all, talker, 50,
+                   [&] {
+                       return listener.Heard(talker.guid) > 35 && bystander.Heard(talker.guid) > 35;
+                   }),
+            true);
         GREATER(listener.Heard(talker.guid), 35);
         GREATER(bystander.Heard(talker.guid), 35);
 
         // Nobody in range: nothing is sent at all.
         talker.link.ApplyTargets(true, {}, {});
-        VoiceMumbleMurmurTest::WaitFor(
-            all,
-            [] {
-                return false;
-            },
-            300);
+        EQUALS(VoiceMumbleMurmurTest::WaitTargetsRegistered(all, talker, 0), true);
         listener.heard.clear();
         bystander.heard.clear();
-        const uint64_t encodedBefore = talker.link.GetSession()->GetStats().framesEncoded;
+        const auto *talkerBefore = VoiceMumbleMurmurTest::SessionOf(talker);
+        EQUALS(talkerBefore != nullptr, true);
+        const uint64_t encodedBefore = talkerBefore != nullptr ? talkerBefore->GetStats().framesEncoded : 0;
         VoiceMumbleMurmurTest::Talk(all, talker, 25);
         EQUALS(listener.Heard(talker.guid), 0);
-        EQUALS(talker.link.GetSession()->GetStats().framesEncoded, encodedBefore);
+        const auto *talkerAfter = VoiceMumbleMurmurTest::SessionOf(talker);
+        EQUALS(talkerAfter != nullptr, true);
+        if (talkerAfter != nullptr) {
+            EQUALS(talkerAfter->GetStats().framesEncoded, encodedBefore);
+        }
 
         // A tunnelled talker reaches a UDP listener too.
         bystander.link.ApplyTargets(true, {listener.guid}, {});
-        VoiceMumbleMurmurTest::WaitFor(
-            all,
-            [] {
-                return false;
-            },
-            300);
+        EQUALS(VoiceMumbleMurmurTest::WaitTargetsRegistered(all, bystander, 1), true);
         listener.heard.clear();
-        VoiceMumbleMurmurTest::Talk(all, bystander, 50);
+        EQUALS(VoiceMumbleMurmurTest::Talk(all, bystander, 50,
+                   [&] {
+                       return listener.Heard(bystander.guid) > 35;
+                   }),
+            true);
         GREATER(listener.Heard(bystander.guid), 35);
     });
 

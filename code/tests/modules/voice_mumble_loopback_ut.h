@@ -8,6 +8,12 @@
 
 #pragma once
 
+// Ahead of everything else: on Windows Asio brings winsock2.h, which has to come before windows.h.
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
+#include <asio/ssl.hpp>
+#include <asio/write.hpp>
+
 #include "networking/network_server.h"
 #include "voice/mumble/voice_link.h"
 #include "voice/mumble/voice_session.h"
@@ -125,9 +131,56 @@ namespace VoiceMumbleLoopbackTest {
         return done();
     }
 
+    inline uint64_t TotalHeard(const std::vector<Player> &players) {
+        uint64_t total = 0;
+        for (const Player &player : players) {
+            for (const auto &[speaker, count] : player.heard) {
+                total += static_cast<uint64_t>(count);
+            }
+        }
+        return total;
+    }
+
+    inline bool HasRecipient(const std::vector<MafiaNet::RakNetGUID> &recipients, uint64_t guid) {
+        for (const MafiaNet::RakNetGUID &entry : recipients) {
+            if (entry.g == guid) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Drains until no new server-relayed or client-decoded frames arrive for `quietMs`.
+    inline void DrainQuiet(Rig &rig, std::vector<Player> &players, int quietMs = 80, int timeoutMs = 1500) {
+        auto server    = rig.voice.GetMumbleHost() != nullptr ? rig.voice.GetMumbleHost()->GetServer() : nullptr;
+        auto lastHeard = TotalHeard(players);
+        auto lastSent  = server != nullptr ? (server->GetStats().voiceOutUdp + server->GetStats().voiceOutTunnel) : 0ULL;
+        auto quietFrom = std::chrono::steady_clock::now();
+        WaitFor(
+            [&] {
+                const uint64_t heardNow = TotalHeard(players);
+                const uint64_t sentNow  = server != nullptr ? (server->GetStats().voiceOutUdp + server->GetStats().voiceOutTunnel) : 0ULL;
+                const auto now          = std::chrono::steady_clock::now();
+                if (heardNow != lastHeard || sentNow != lastSent) {
+                    lastHeard = heardNow;
+                    lastSent  = sentNow;
+                    quietFrom = now;
+                    return false;
+                }
+                return std::chrono::duration_cast<std::chrono::milliseconds>(now - quietFrom).count() >= quietMs;
+            },
+            timeoutMs,
+            [&] {
+                rig.voice.Update();
+                for (Player &player : players) {
+                    player.Drain();
+                }
+            });
+    }
+
     // `talkers` speak for `frames` 20ms frames while everyone drains what they hear and the server
     // ticks, as it would.
-    inline void Talk(Rig &rig, std::vector<Player> &players, const std::vector<size_t> &talkers, uint32_t frames) {
+    inline bool Talk(Rig &rig, std::vector<Player> &players, const std::vector<size_t> &talkers, uint32_t frames, const std::function<bool()> &done = {}) {
         std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
         const auto start = std::chrono::steady_clock::now();
         for (uint32_t f = 0; f < frames; f++) {
@@ -141,18 +194,17 @@ namespace VoiceMumbleLoopbackTest {
             }
             std::this_thread::sleep_until(start + std::chrono::milliseconds(20 * (f + 1)));
         }
-        // What is still in flight.
-        WaitFor(
-            [] {
-                return false;
-            },
-            150,
-            [&] {
+        bool ok = true;
+        if (done) {
+            ok = WaitFor(done, 2500, [&] {
                 rig.voice.Update();
                 for (Player &player : players) {
                     player.Drain();
                 }
             });
+        }
+        DrainQuiet(rig, players);
+        return ok;
     }
 
     inline void Forget(std::vector<Player> &players) {
@@ -161,19 +213,16 @@ namespace VoiceMumbleLoopbackTest {
         }
     }
 
-    // Lets the relay table catch up with a rule change: it is rebuilt every kRecipientRefreshMs.
-    inline void Settle(Rig &rig, std::vector<Player> &players) {
-        WaitFor(
-            [] {
-                return false;
-            },
-            static_cast<int>(Framework::Voice::kRecipientRefreshMs) + 150,
-            [&] {
-                rig.voice.Update();
-                for (Player &player : players) {
-                    player.Drain();
-                }
-            });
+    // Waits for the published relay table to match `ready`, then drains any frames still in flight.
+    inline bool Settle(Rig &rig, std::vector<Player> &players, const std::function<bool()> &ready) {
+        const bool ok = WaitFor(ready, 2000, [&] {
+            rig.voice.Update();
+            for (Player &player : players) {
+                player.Drain();
+            }
+        });
+        DrainQuiet(rig, players);
+        return ok;
     }
 } // namespace VoiceMumbleLoopbackTest
 
@@ -215,7 +264,16 @@ MODULE(voice_mumble_loopback, {
         for (size_t i = 1; i <= 12; i++) {
             talkers.push_back(i);
         }
-        VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 75);
+        EQUALS(VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 75,
+                   [&] {
+                       for (const size_t index : talkers) {
+                           if (players[0].Heard(players[index].guid) < 55) {
+                               return false;
+                           }
+                       }
+                       return true;
+                   }),
+            true);
 
         int least = 1 << 30;
         for (const size_t index : talkers) {
@@ -277,7 +335,11 @@ MODULE(voice_mumble_loopback, {
         const std::vector<size_t> talkers = {1, 2, 3, 4};
 
         // Everyone heard first, so what follows is the rules and not a dead connection.
-        VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 25);
+        EQUALS(VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 25,
+                   [&] {
+                       return players[0].Heard(muted) > 10 && players[0].Heard(ignored) > 10 && players[0].Heard(elsewhere) > 10;
+                   }),
+            true);
         GREATER(players[0].Heard(muted), 10);
         GREATER(players[0].Heard(ignored), 10);
         GREATER(players[0].Heard(elsewhere), 10);
@@ -287,9 +349,18 @@ MODULE(voice_mumble_loopback, {
             router.SetLocalMute(listener, ignored, true);
             router.SetPlayerVirtualWorld(elsewhere, 5);
         });
-        VoiceMumbleLoopbackTest::Settle(rig, players);
+        EQUALS(VoiceMumbleLoopbackTest::Settle(rig, players,
+                   [&] {
+                       return rig.voice.GetRelayRecipients(muted).empty() && !VoiceMumbleLoopbackTest::HasRecipient(rig.voice.GetRelayRecipients(ignored), listener) && VoiceMumbleLoopbackTest::HasRecipient(rig.voice.GetRelayRecipients(ignored), players[5].guid)
+                              && rig.voice.GetRelayRecipients(elsewhere).empty();
+                   }),
+            true);
         VoiceMumbleLoopbackTest::Forget(players);
-        VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 40);
+        EQUALS(VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 40,
+                   [&] {
+                       return players[5].Heard(ignored) > 25 && players[0].Heard(normal) > 25;
+                   }),
+            true);
 
         EQUALS(players[0].Heard(muted), 0);
         EQUALS(players[5].Heard(muted), 0);
@@ -302,9 +373,17 @@ MODULE(voice_mumble_loopback, {
         rig.voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
             router.SetPlayerDeaf(listener, true);
         });
-        VoiceMumbleLoopbackTest::Settle(rig, players);
+        EQUALS(VoiceMumbleLoopbackTest::Settle(rig, players,
+                   [&] {
+                       return !VoiceMumbleLoopbackTest::HasRecipient(rig.voice.GetRelayRecipients(normal), listener) && VoiceMumbleLoopbackTest::HasRecipient(rig.voice.GetRelayRecipients(normal), players[5].guid);
+                   }),
+            true);
         VoiceMumbleLoopbackTest::Forget(players);
-        VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 30);
+        EQUALS(VoiceMumbleLoopbackTest::Talk(rig, players, talkers, 30,
+                   [&] {
+                       return players[5].Heard(normal) > 15;
+                   }),
+            true);
         EQUALS(players[0].Heard(normal), 0);
         GREATER(players[5].Heard(normal), 15);
     });
@@ -382,17 +461,22 @@ MODULE(voice_mumble_loopback, {
             players[i].session = std::make_unique<Framework::Voice::Mumble::VoiceSession>();
             EQUALS(players[i].session->Start(rig.SettingsFor(players[i].guid, false)), true);
         }
-        // The client proves its downstream through the good count in its TCP ping, every 5 s.
+        // Wait until both clients have decrypted UDP and the server received their TCP Ping
+        // confirming their good counts.
         EQUALS(VoiceMumbleLoopbackTest::WaitFor(
                    [&] {
-                       return players[0].session->IsUdpActive() && players[1].session->IsUdpActive();
+                       return players[0].session->IsUdpActive() && players[1].session->IsUdpActive() && players[0].session->GetStats().connection.crypt.good > 0 && players[1].session->GetStats().connection.crypt.good > 0
+                              && rig.voice.GetMumbleHost()->GetServer()->GetStats().udpConfirmedClients >= 2;
                    },
-                   8000),
+                   10000),
             true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(6000));
 
         const uint64_t tunnelBefore = rig.voice.GetMumbleHost()->GetServer()->GetStats().voiceOutTunnel;
-        VoiceMumbleLoopbackTest::Talk(rig, players, {1}, 40);
+        EQUALS(VoiceMumbleLoopbackTest::Talk(rig, players, {1}, 40,
+                   [&] {
+                       return players[0].Heard(players[1].guid) > 30;
+                   }),
+            true);
         const Framework::Voice::MumbleServer::Stats stats = rig.voice.GetMumbleHost()->GetServer()->GetStats();
         GREATER(players[0].Heard(players[1].guid), 30);
         GREATER(stats.voiceOutUdp, static_cast<uint64_t>(30));
@@ -472,11 +556,10 @@ MODULE(voice_mumble_loopback, {
                                return false;
                            }
                        }
-                       return true;
+                       return rig.voice.GetMumbleHost()->GetServer()->GetStats().udpConfirmedClients >= players.size();
                    },
-                   10000),
+                   15000),
             true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(6000));
         VoiceMumbleLoopbackTest::Talk(rig, players, everyone, 25);
 
         const Framework::Voice::MumbleServer::Stats before = rig.voice.GetMumbleHost()->GetServer()->GetStats();
@@ -497,6 +580,74 @@ MODULE(voice_mumble_loopback, {
             (after.voiceOutUdp - before.voiceOutUdp) / seconds, (after.voiceOutTunnel - before.voiceOutTunnel) / seconds, (after.udpBytesOut - before.udpBytesOut) * 8.0 / 1000.0 / seconds,
             static_cast<double>(after.udpBytesOut - before.udpBytesOut) / static_cast<double>(std::max<uint64_t>(1, after.voiceOutUdp - before.voiceOutUdp)), (after.udpBytesIn - before.udpBytesIn) * 8.0 / 1000.0 / seconds, least);
         GREATEREQ(least, 200);
+    });
+
+    IT("drops an unauthenticated peer that announces an oversized message header", {
+        VoiceMumbleLoopbackTest::Rig rig;
+        EQUALS(rig.started, true);
+
+        asio::io_context io;
+        asio::ssl::context ssl(asio::ssl::context::tls_client);
+        ssl.set_verify_mode(asio::ssl::verify_none);
+        asio::ssl::stream<asio::ip::tcp::socket> stream(io, ssl);
+        stream.lowest_layer().connect(asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), rig.voice.GetMumbleHost()->GetPort()));
+        stream.handshake(asio::ssl::stream_base::client);
+
+        // Claim a 100 KiB Authenticate payload before authentication without sending the body.
+        const uint8_t bogusHeader[6] = {0x00, 0x02, 0x00, 0x01, 0x90, 0x00};
+        asio::write(stream, asio::buffer(bogusHeader, sizeof(bogusHeader)));
+
+        EQUALS(VoiceMumbleLoopbackTest::WaitFor(
+                   [&] {
+                       return rig.voice.GetMumbleHost()->GetServer()->GetStats().clients == 0;
+                   },
+                   3000),
+            true);
+    });
+
+    IT("ignores stale SendSettingsTo after disconnect and clears external talking when voice is disabled", {
+        Framework::Networking::NetworkServer network;
+        MafiaNet::SocketDescriptor socket(0, "127.0.0.1");
+        EQUALS(network.GetPeer()->Startup(4, &socket, 1) == MafiaNet::RAKNET_STARTED, true);
+
+        Framework::Voice::VoiceBackendConfig config;
+        config.backend  = Framework::Voice::VoiceBackend::Mumble;
+        config.mode     = Framework::Voice::MumbleMode::External;
+        config.host     = "127.0.0.1";
+        config.port     = 64738;
+        config.password = "secret";
+
+        Framework::Voice::VoiceServer voice;
+        voice.Configure(config);
+        EQUALS(voice.Init(&network), true);
+
+        const MafiaNet::RakNetGUID guid = MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(4201));
+        const uint64_t gen              = voice.OnPlayerConnect(4201);
+        voice.OnPlayerDisconnect(4201);
+        // Queued SendSettingsTo from before the disconnect must not re-admit the player.
+        voice.SendSettingsTo(guid, gen);
+        std::vector<Framework::Voice::MumbleVoiceHost::TargetMessage> messages;
+        voice.GetMumbleHost()->ComputeTargetChanges({}, messages);
+        EQUALS(messages.empty(), true);
+
+        // Disabling voice clears retained external talking state so Update stops refreshing it.
+        const uint64_t liveGen = voice.OnPlayerConnect(4202);
+        voice.SendSettingsTo(MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(4202)), liveGen);
+        voice.OnPlayerTalking(4202, true);
+        voice.Update();
+        EQUALS(voice.IsPlayerTalking(4202), true);
+
+        voice.OnPlayerPreference(4202, false);
+        EQUALS(VoiceMumbleLoopbackTest::WaitFor(
+                   [&] {
+                       voice.Update();
+                       return !voice.IsPlayerTalking(4202);
+                   },
+                   static_cast<int>(Framework::Voice::kTalkingTimeoutMs) + 400),
+            true);
+
+        voice.Shutdown();
+        network.Shutdown();
     });
 });
 
