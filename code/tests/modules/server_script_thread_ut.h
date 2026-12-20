@@ -64,9 +64,21 @@ namespace ServerScriptThreadTest {
             lastTick = now;
             ++ticks;
             inTick = true;
-            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            std::this_thread::sleep_for(std::chrono::microseconds(300) + tickWork);
+            for (int i = 0; i < tasksPerTick; ++i) {
+                ++tasksPosted;
+                PostToScripts([this] {
+                    ++tasksRun;
+                });
+            }
             inTick = false;
         }
+
+        // What a tick spends in PostUpdate on top of its 300 us, and what it posts to scripts from there.
+        std::chrono::milliseconds tickWork {0};
+        int tasksPerTick = 0;
+        int tasksPosted  = 0;
+        std::atomic<int> tasksRun {0};
 
         // touchWorld(): a native as a project would bind one, standing in for anything that reads the world.
         void ModuleRegister(Framework::Scripting::Engine *engine) override {
@@ -787,6 +799,83 @@ MODULE(server_script_thread, {
         std::string seen;
         std::ifstream(server.Marker("deep")) >> seen;
         STREQUALS(seen.c_str(), "RangeError");
+        server.Stop();
+    });
+
+    IT("keeps running timers, promises and posted tasks while every tick overruns its interval", {
+        ServerScriptThreadTest::Server server;
+        const bool up = server.Start("fw_script_thread_overrun", R"(
+            const fs = require('node:fs');
+            let timers = 0;
+            let awaited = 0;
+            setInterval(async () => {
+                ++timers;
+                await Promise.resolve();
+                await new Promise((resolve) => setImmediate(resolve));
+                if (++awaited === 40) { fs.writeFileSync('$ROOT/ran', String(timers)); }
+            }, 10);
+            Events.on('mayProceed', () => true);
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        server.TickFor(std::chrono::milliseconds(100));
+        // From here every tick takes longer than the 16.7 ms it has, so the next one starts at once: the tick
+        // thread lets the world go and is back for it within the same microsecond, sixty times over.
+        server.tickWork     = std::chrono::milliseconds(20);
+        server.tasksPerTick = 5;
+        const int ticksBefore = server.ticks;
+        EQUALS(server.TickUntil([&] {
+            return server.ticks >= ticksBefore + 60;
+        }),
+            true);
+        const int posted = server.tasksPosted;
+        const int ran    = server.tasksRun.load();
+        fprintf(stderr, "server_script_thread: %d of %d posted tasks ran over 60 ticks that overran\n", ran, posted);
+        // Scripts had a turn after each of those ticks, long enough for what the tick posted: without one they
+        // run nothing, and with one that ends at the first checkpoint they run one task a tick, 60 of the 300.
+        GREATEREQ(ran, posted * 3 / 4);
+        // A packet handler that asks the scripts and waits for their answer, as a project's RPC handler does, is
+        // answered about a tick later each time. It waits on the script thread: with scripts kept out it never
+        // returned, and the packets behind it were never handled.
+        std::atomic<int> answered {0};
+        std::atomic<bool> allProceeded {true};
+        const auto askedAt = std::chrono::steady_clock::now();
+        std::thread packets([&] {
+            server.GetScriptingModule()->GetEngine()->BindOffThreadRuntime("packet");
+            for (int i = 0; i < 5; ++i) {
+                if (!server.EmitSyncAsProjectsDo("mayProceed")) {
+                    allProceeded = false;
+                }
+                ++answered;
+            }
+        });
+        const bool answeredAll = server.TickUntil([&] {
+            return answered.load() == 5;
+        });
+        const double answeredMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - askedAt).count();
+        fprintf(stderr, "server_script_thread: 5 synchronous events from a second thread answered in %.0f ms beside ticks that overran\n", answeredMs);
+        EQUALS(answeredAll, true);
+        if (!answeredAll) {
+            // Stopping the script thread drops the event, which is what lets that thread go.
+            server.Stop();
+            packets.join();
+            break;
+        }
+        packets.join();
+        EQUALS(allProceeded.load(), true);
+        // Five ticks of 20 ms or so; the bound is for a runner that stalls.
+        LESSER(answeredMs, 5000.0);
+        // Forty timers, each awaited twice over: a turn a tick is one timer a tick, so about a second of these.
+        EQUALS(server.TickUntil([&] {
+            return std::filesystem::exists(server.Marker("ran"));
+        }),
+            true);
+        // The scripts' wait for the world is told, and is about a tick: nowhere near the run of them.
+        const double waitedMs = server.GetLastTickBreakdown().scriptsWaitedMs;
+        GREATER(waitedMs, 0.0);
+        LESSER(waitedMs, 1000.0);
         server.Stop();
     });
 

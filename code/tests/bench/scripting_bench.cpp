@@ -23,9 +23,16 @@
 // Beside each time is the number of instructions the process ran per iteration, where the system counts
 // them (macOS): every thread's, so V8's helpers are in it, but it repeats to about half a percent on a
 // machine whose clock does not.
+//
+// `FrameworkScriptingBench overrun <tick work in ms> [seconds] [resources]` is a server instead: a whole
+// Instance with its script thread, whose every tick spends that long in PostUpdate, and resources that each
+// run setInterval(fn, 10) and await a promise and an immediate in it. It prints what the scripts got done
+// beside such ticks, and what the ticks waited for them. Past 16.7 ms every tick overruns its interval.
 
+#include "../free_port.h"
 #include "../replication_test_world.h"
 #include "core_modules.h"
+#include "integrations/server/instance.h"
 #include "integrations/server/scripting/builtins/pending_connection.h"
 #include "integrations/server/scripting/builtins/voice.h"
 #include "logging/logger.h"
@@ -55,7 +62,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #ifdef __APPLE__
 #include <libproc.h>
@@ -363,10 +373,174 @@ namespace {
         }
         Print((std::string(row.name) + suffix).c_str(), best / row.iterations, "ns", static_cast<double>(fewest) / row.iterations);
     }
+
+    // The server of the `overrun` mode: its tick is a busy wait, and its scripts report to it.
+    struct OverrunServer final: Framework::Integrations::Server::Instance {
+        std::chrono::microseconds tickWork {0};
+        // When each resource's timer ran, and how many of them got past their awaits. Written by the script
+        // thread, read once it is gone.
+        std::mutex mutex;
+        std::vector<std::vector<Clock::time_point>> timers;
+        uint64_t awaited = 0;
+        // Tick starts, and what each tick waited for the world.
+        std::vector<Clock::time_point> ticks;
+        std::vector<double> waitedMs;
+        double scriptsWaitedMs = 0;
+
+        void PostUpdate() override {
+            const auto start = Clock::now();
+            ticks.push_back(start);
+            // The tick before this one: the breakdown is stored when a tick ends.
+            waitedMs.push_back(GetLastTickBreakdown().scriptsMs);
+            scriptsWaitedMs = std::max(scriptsWaitedMs, GetLastTickBreakdown().scriptsWaitedMs);
+            while (Clock::now() - start < tickWork) {}
+        }
+
+        void ModuleRegister(Framework::Scripting::Engine *engine) override {
+            v8::Isolate *isolate = engine->GetIsolate();
+            v8::HandleScope handleScope(isolate);
+            v8::Local<v8::Context> context = isolate->GetCurrentContext();
+            if (context.IsEmpty()) {
+                return;
+            }
+            v8::Local<v8::External> self = v8::External::New(isolate, this);
+            v8::Local<v8::Function> timer = v8::Function::New(
+                                                context,
+                                                [](const v8::FunctionCallbackInfo<v8::Value> &info) {
+                                                    auto *server       = static_cast<OverrunServer *>(info.Data().As<v8::External>()->Value());
+                                                    const size_t index = info[0]->Uint32Value(info.GetIsolate()->GetCurrentContext()).FromMaybe(0);
+                                                    std::lock_guard lock(server->mutex);
+                                                    if (index < server->timers.size()) {
+                                                        server->timers[index].push_back(Clock::now());
+                                                    }
+                                                },
+                                                self)
+                                                .ToLocalChecked();
+            v8::Local<v8::Function> done = v8::Function::New(
+                                               context,
+                                               [](const v8::FunctionCallbackInfo<v8::Value> &info) {
+                                                   auto *server = static_cast<OverrunServer *>(info.Data().As<v8::External>()->Value());
+                                                   std::lock_guard lock(server->mutex);
+                                                   ++server->awaited;
+                                               },
+                                               self)
+                                               .ToLocalChecked();
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchTimer"), timer).Check();
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchAwaited"), done).Check();
+        }
+    };
+
+    int RunOverrun(double tickWorkMs, double seconds, int resources) {
+        const std::filesystem::path root = std::filesystem::path(FW_SCRIPTING_BENCH_RESOURCES).parent_path() / "scripting_bench_overrun";
+        std::filesystem::remove_all(root);
+        for (int i = 0; i < resources; ++i) {
+            const std::string name = "overrun-" + std::to_string(i);
+            const std::string script = "setInterval(async () => { benchTimer(" + std::to_string(i) + "); await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); benchAwaited(); }, 10);";
+            WriteResource(root / "resources", name, "\"exports\":[]", script.c_str());
+        }
+
+        static char arg0[]  = "bench";
+        static char *argv[] = {arg0, nullptr};
+        Framework::Integrations::Server::InstanceOptions opts;
+        opts.modSlug            = "scripting_bench";
+        opts.modName            = "Scripting bench";
+        opts.modVersion         = "1.0.0";
+        opts.gameName           = "bench";
+        opts.gameVersion        = "1";
+        opts.bindHost           = "127.0.0.1";
+        opts.bindPort           = TestNetwork::FreePort();
+        opts.maxPlayers         = 8;
+        opts.bindPublicServer   = false;
+        opts.enableSignals      = false;
+        opts.modConfigFile      = (root / "server.json").string();
+        opts.resourcesPath      = (root / "resources").string();
+        opts.replicationThreads = 0;
+        opts.backgroundThreads  = 1;
+        opts.slowScriptWarnMs   = 0;
+        opts.argc               = 1;
+        opts.argv               = argv;
+
+        OverrunServer server;
+        server.timers.resize(static_cast<size_t>(resources));
+        if (auto result = server.Init(opts); !result) {
+            std::fprintf(stderr, "server init failed: %s\n", result.GetError().message.c_str());
+            server.Shutdown();
+            std::filesystem::remove_all(root);
+            return 1;
+        }
+        // The resources start and settle beside ticks that keep their interval; then the measured ones.
+        const auto tickFor = [&](double duration) {
+            const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(duration));
+            while (Clock::now() < deadline) {
+                server.Update();
+                std::this_thread::yield();
+            }
+        };
+        tickFor(0.5);
+        server.tickWork = std::chrono::microseconds(static_cast<int64_t>(tickWorkMs * 1000.0));
+        tickFor(0.25);
+        {
+            std::lock_guard lock(server.mutex);
+            for (auto &times : server.timers) {
+                times.clear();
+            }
+            server.awaited = 0;
+        }
+        server.ticks.clear();
+        server.waitedMs.clear();
+        server.scriptsWaitedMs = 0;
+        const auto start       = Clock::now();
+        tickFor(seconds);
+        const auto end = Clock::now();
+        server.Shutdown();
+        std::filesystem::remove_all(root);
+
+        // The worst-served resource is the one that tells: timers a second, and the longest it went without one,
+        // the stretches before its first and after its last included.
+        const double measured = std::chrono::duration<double>(end - start).count();
+        double fewest         = std::numeric_limits<double>::max();
+        double total          = 0;
+        double worstGapMs     = 0;
+        for (const auto &times : server.timers) {
+            fewest       = std::min(fewest, static_cast<double>(times.size()) / measured);
+            total       += static_cast<double>(times.size()) / measured;
+            auto last    = start;
+            for (const auto at : times) {
+                if (at < start || at > end) {
+                    continue;
+                }
+                worstGapMs = std::max(worstGapMs, std::chrono::duration<double, std::milli>(at - last).count());
+                last       = at;
+            }
+            worstGapMs = std::max(worstGapMs, std::chrono::duration<double, std::milli>(end - last).count());
+        }
+        double waitMean = 0;
+        double waitMax  = 0;
+        for (const double waited : server.waitedMs) {
+            waitMean += waited;
+            waitMax   = std::max(waitMax, waited);
+        }
+        waitMean                = server.waitedMs.empty() ? 0 : waitMean / static_cast<double>(server.waitedMs.size());
+        const double tickPeriod = server.ticks.size() > 1 ? std::chrono::duration<double, std::milli>(server.ticks.back() - server.ticks.front()).count() / static_cast<double>(server.ticks.size() - 1) : 0;
+        std::printf("tick work %.1f ms, %d resource(s), %.0f s\n", tickWorkMs, resources, measured);
+        Print("  timers run, all resources", total, "/s");
+        Print("  timers run, worst-served resource", fewest, "/s");
+        Print("  awaits completed", static_cast<double>(server.awaited) / measured, "/s");
+        Print("  longest a resource went without a timer", worstGapMs, "ms");
+        Print("  tick period", tickPeriod, "ms");
+        Print("  tick's wait for the world, mean", waitMean, "ms");
+        Print("  tick's wait for the world, longest", waitMax, "ms");
+        Print("  scripts' wait for the world, longest", server.scriptsWaitedMs, "ms");
+        return 0;
+    }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     Framework::Logging::GetInstance()->PauseLogging(true);
+
+    if (argc > 1 && std::string(argv[1]) == "overrun") {
+        return RunOverrun(argc > 2 ? std::atof(argv[2]) : 20.0, argc > 3 ? std::atof(argv[3]) : 10.0, argc > 4 ? std::max(1, std::atoi(argv[4])) : 1);
+    }
 
     // In the build tree, wherever the bench is started from and however it was found.
     const std::filesystem::path resources = FW_SCRIPTING_BENCH_RESOURCES;
