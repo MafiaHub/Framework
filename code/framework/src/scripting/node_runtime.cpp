@@ -132,8 +132,9 @@ namespace Framework::Scripting {
     } // namespace
 
     std::unique_ptr<NodeRuntime> NodeRuntime::Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
-        // CommonEnvironmentSetup gives every runtime a fresh isolate and its own uv loop.
-        auto setup = source.Make(flags, error);
+        // CommonEnvironmentSetup gives every runtime a fresh isolate and its own uv loop. One made ahead was made on
+        // another thread, which left the isolate; from here it is this thread's.
+        auto setup = source.Take(flags, error);
         if (!setup) {
             return nullptr;
         }

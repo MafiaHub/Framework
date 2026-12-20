@@ -39,6 +39,14 @@ namespace {
     constexpr std::string_view kDefaultOffThreadRuntime = "tick";
     constexpr size_t kOffThreadRuntimesReserved         = 8;
 
+    // What every runtime but the engine's own is made with. The engine's own environment holds the inspector and the
+    // process state. File descriptors opened through fs.open() are tracked so freeing the environment closes them, as
+    // it does every other handle.
+    constexpr auto kRuntimeFlags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
+
+    // Engines that are initialised: the setup source they share keeps its spare environment while there is one.
+    size_t gInitializedEngines = 0;
+
     // Which off-thread runtime this thread bound, and in which engine's set: an engine that went away, or shut down,
     // leaves a set no later one has, so what is left here of it names nothing.
     struct OffThreadBinding {
@@ -149,6 +157,10 @@ namespace Framework::Scripting {
             return ScriptingError::SCRIPTING_ENGINE_INIT_FAILED;
         }
 
+        // From the first resource on, each runtime's environment is made while the one before it runs.
+        _setupSource->KeepSpare(kRuntimeFlags);
+        ++gInitializedEngines;
+
         _initialized = true;
         return ScriptingError::SCRIPTING_NONE;
     }
@@ -218,6 +230,11 @@ namespace Framework::Scripting {
         // Stops the environment with no V8 scope held, then disposes the isolate (embedtest.cc order).
         _runtime.reset();
 
+        // While V8 is certain to be there: nothing of the process tears it down before its last engine is gone.
+        if (--gInitializedEngines == 0) {
+            _setupSource->StopSpare();
+        }
+
         _initialized = false;
     }
 
@@ -271,10 +288,7 @@ namespace Framework::Scripting {
             error = "Node.js platform not initialized";
             return nullptr;
         }
-        // The engine's own environment holds the inspector and the process state. File descriptors opened through
-        // fs.open() are tracked so freeing the environment closes them, as it does every other handle.
-        const auto flags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
-        return NodeRuntime::Create(*_setupSource, _platform.get(), flags, kRuntimeBootstrap, error);
+        return NodeRuntime::Create(*_setupSource, _platform.get(), kRuntimeFlags, kRuntimeBootstrap, error);
     }
 
     bool NodeEngine::CreateEnvironment() {

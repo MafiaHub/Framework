@@ -14,7 +14,10 @@
 #include <cerrno>
 
 #include <node.h>
+#include <uv.h>
 
+#include <condition_variable>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -37,6 +40,14 @@ namespace Framework::Scripting {
      * export the snapshot's class, so Windows always bootstraps.
      *
      * One per process, made after V8 is initialised, against the platform every environment shares.
+     *
+     * It can keep one environment made ahead (KeepSpare): none of what making one costs depends on the resource that
+     * will use it, so a thread makes the next while the server runs, and a resource that starts takes it. The spare
+     * is made on that thread and used on the taker's only. The thread leaves the isolate when it has made it
+     * (node::CommonEnvironmentSetup holds no lock once constructed), V8 computes the stack limit again for the thread
+     * that next takes the v8::Locker, and nothing in Node ties an environment to the thread that made it: an isolate
+     * made on one thread and entered by another is V8's contract, which Node neither documents nor tests for its
+     * environment. The tests of node_runtime do. A spare's performance.timeOrigin is when it was made.
      */
     class NodeSetupSource final {
       public:
@@ -52,6 +63,23 @@ namespace Framework::Scripting {
          */
         std::unique_ptr<node::CommonEnvironmentSetup> Make(node::EnvironmentFlags::Flags flags, std::string &error);
 
+        /**
+         * An environment for a runtime that starts now: the spare when one is kept with these flags (when it is being
+         * made, the wait for it is shorter than making another), Make() otherwise. Then the thread makes the next.
+         * Called with no V8 scope held.
+         * @return The setup, or null with the reason in `error`.
+         */
+        std::unique_ptr<node::CommonEnvironmentSetup> Take(node::EnvironmentFlags::Flags flags, std::string &error);
+
+        // Keeps a spare made with `flags` from the next Take() of them on. After the process's first environment.
+        void KeepSpare(node::EnvironmentFlags::Flags flags);
+
+        // Stops the thread and frees the spare nobody took. Called with no V8 scope held; KeepSpare() starts over.
+        void StopSpare();
+
+        // How many environments Take() gave that the thread had made.
+        size_t SparesTaken() const;
+
         // Whether the next Make() starts from the snapshot.
         bool UsesSnapshot() const;
 
@@ -59,6 +87,13 @@ namespace Framework::Scripting {
         void DisableSnapshotForTesting();
 
       private:
+        // The thread's stack, as Node gives its Workers: V8 expects about 1 MiB under the point where it starts, and a
+        // thread's default is half of that on macOS.
+        static constexpr size_t kSpareStackBytes = size_t {4} * 1024 * 1024;
+
+        static void SpareMain(void *self);
+        void MakeSpares();
+
         node::MultiIsolatePlatform *_platform;
         std::vector<std::string> _args;
         std::vector<std::string> _execArgs;
@@ -71,6 +106,17 @@ namespace Framework::Scripting {
         // The snapshot has given an environment, so every later one has to come from it too.
         bool _snapshotProven = false;
 #endif
+
+        std::condition_variable _spareChanged;
+        std::unique_ptr<node::CommonEnvironmentSetup> _spare;
+        node::EnvironmentFlags::Flags _spareFlags = node::EnvironmentFlags::kNoFlags;
+        bool _spareKept                           = false;
+        bool _spareWanted                         = false;
+        bool _spareMaking                         = false;
+        bool _spareQuit                           = false;
+        bool _spareStarted                        = false;
+        uv_thread_t _spareThread {};
+        size_t _sparesTaken = 0;
     };
 
 } // namespace Framework::Scripting

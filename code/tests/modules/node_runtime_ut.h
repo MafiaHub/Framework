@@ -14,6 +14,7 @@
 
 #include "node_test_helpers.h"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -124,6 +125,132 @@ MODULE(node_runtime, {
         EQUALS(Framework::Scripting::ShouldFallBack(false, true), false);
         EQUALS(Framework::Scripting::ShouldFallBack(true, false), false);
         EQUALS(Framework::Scripting::ShouldFallBack(true, true), false);
+    });
+
+    IT("gives the second resource the environment made ahead, and it works on the thread that took it", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        const size_t takenBefore = engine.GetSetupSource().SparesTaken();
+
+        std::string error;
+        auto first = engine.CreateRuntime(error);
+        NEQUALS(first.get(), nullptr);
+        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore, 0u);
+        auto runtime = engine.CreateRuntime(error);
+        NEQUALS(runtime.get(), nullptr);
+        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore, 1u);
+
+        NodeTest::Eval(*runtime, "globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 5);");
+        EQUALS(NodeRuntimeTest::TickUntil(*runtime, [&] { return NodeTest::Eval(*runtime, "String(globalThis.fired)") == "true"; }), true);
+
+        // A file read goes through the loop's thread pool and comes back on the loop the taker runs.
+        const auto original = std::filesystem::current_path();
+        const auto file     = (std::filesystem::is_directory(original / "build") ? original / "build" : original) / "fw_node_runtime_spare_read.txt";
+        {
+            std::ofstream out(file);
+            out << "made ahead";
+        }
+        NodeTest::Eval(*runtime, "globalThis.read = '';"
+                                        "(async () => { globalThis.read = await require('node:fs').promises.readFile('" + file.generic_string() + "', 'utf8'); })()"
+                                        ".catch((e) => { globalThis.read = 'failed: ' + e.message; });");
+        EQUALS(NodeRuntimeTest::TickUntil(*runtime, [&] { return !NodeTest::Eval(*runtime, "globalThis.read").empty(); }), true);
+        STREQUALS(NodeTest::Eval(*runtime, "globalThis.read").c_str(), "made ahead");
+        std::filesystem::remove(file);
+
+        // The stack limit is this thread's, not that of the thread the environment was made on.
+        STREQUALS(NodeTest::Eval(*runtime, "try { (function f(){ f(); })(); 'returned' } catch (e) { e.name }").c_str(), "RangeError");
+        STREQUALS(NodeTest::Eval(*runtime, "1 + 1").c_str(), "2");
+
+        runtime.reset();
+        first.reset();
+        engine.Shutdown();
+    });
+
+    IT("gives a working runtime to every one of twenty creations in a row", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        const size_t takenBefore = engine.GetSetupSource().SparesTaken();
+
+        // Each creation finds the thread making the next environment, or about to.
+        int working = 0;
+        for (int i = 0; i < 20; ++i) {
+            std::string error;
+            auto runtime = engine.CreateRuntime(error);
+            if (runtime && NodeTest::Eval(*runtime, "require('node:path').basename('/a/b')") == "b") {
+                ++working;
+            }
+        }
+        EQUALS(working, 20);
+        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore, 19u);
+
+        engine.Shutdown();
+    });
+
+    IT("shuts down while the next environment is being made, and makes one ahead again afterwards", {
+        size_t takenBefore = 0;
+        {
+            Framework::Scripting::NodeEngine engine({});
+            EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+            takenBefore = engine.GetSetupSource().SparesTaken();
+
+            std::string error;
+            auto runtime = engine.CreateRuntime(error);
+            NEQUALS(runtime.get(), nullptr);
+            runtime.reset();
+            // The thread was asked for the next one a moment ago.
+        }
+
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        std::string error;
+        auto first  = engine.CreateRuntime(error);
+        auto second = engine.CreateRuntime(error);
+        NEQUALS(first.get(), nullptr);
+        NEQUALS(second.get(), nullptr);
+        // The first engine's untaken one went with it.
+        EQUALS(engine.GetSetupSource().SparesTaken() - takenBefore, 1u);
+        STREQUALS(NodeTest::Eval(*second, "typeof process.version").c_str(), "string");
+
+        first.reset();
+        second.reset();
+        engine.Shutdown();
+    });
+
+    IT("gives an environment to a thread that waits for the spare while the spare is stopped", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::NodeSetupSource &source = engine.GetSetupSource();
+        const auto flags                              = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
+
+        // The stop lands just after the thread was asked for a spare, which it may not have begun: the other thread's
+        // Take, waiting for that spare, must come back whichever of the two the thread saw first.
+        int given = 0;
+        for (int i = 0; i < 200; ++i) {
+            source.KeepSpare(flags);
+            std::atomic<bool> asked {false};
+            std::unique_ptr<node::CommonEnvironmentSetup> second;
+            std::thread taker([&] {
+                while (!asked.load(std::memory_order_acquire)) {
+                }
+                std::string takerError;
+                second = source.Take(flags, takerError);
+            });
+            std::string error;
+            auto first = source.Take(flags, error);
+            asked.store(true, std::memory_order_release);
+            // Long enough, in some rounds, for the other thread to be waiting and the spare's not to have started.
+            for (int spin = 0; spin < (i % 50) * 40; ++spin) {
+                asked.load(std::memory_order_acquire);
+            }
+            source.StopSpare();
+            taker.join();
+            if (first && second) {
+                ++given;
+            }
+        }
+        EQUALS(given, 200);
+
+        engine.Shutdown();
     });
 
     IT("gives every runtime its own globals", {
