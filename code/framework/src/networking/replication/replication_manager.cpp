@@ -164,6 +164,12 @@ namespace Framework::Networking::Replication {
         }
     }
 
+    void ReplicationManager::SetObserverRefresh(uint32_t passes, float moveFraction) {
+        Detail::WorldHold hold(_world.get(), true);
+        _observerRefresh   = MafiaNet::ObserverRefresh {passes, moveFraction};
+        _categoriesApplied = false;
+    }
+
     MafiaNet::PeerGuid ReplicationManager::GetMyGUID() const {
         return _peer != nullptr ? MafiaNet::ToPeerGuid(_peer->GetMyGUID()) : MafiaNet::UNASSIGNED_PEER_GUID;
     }
@@ -450,6 +456,9 @@ namespace Framework::Networking::Replication {
         }
         for (const auto &[category, enabled] : _categoryUsesEntityRange) {
             grid->SetCategoryUsesEntityRange(category, enabled);
+        }
+        if (_observerRefresh) {
+            grid->SetObserverRefresh(_observerRefresh->maxStaleEvaluations, _observerRefresh->moveFraction);
         }
         _categoriesApplied = true;
     }

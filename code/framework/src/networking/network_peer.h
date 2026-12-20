@@ -87,6 +87,9 @@ namespace Framework::Networking {
         std::mutex _identifierTokensMutex;
         std::unordered_map<std::uint64_t, RPC::Token> _identifierTokens;
 
+        // See SetImmediateEvents.
+        std::atomic<bool> _immediateEvents {false};
+
         static void DispatchRPC(MafiaNet::BitStream *bs, MafiaNet::Packet *packet, void *context) {
             auto *slot = static_cast<RPCSlot *>(context);
             if (slot && *slot) {
@@ -158,6 +161,28 @@ namespace Framework::Networking {
         // The RPC slot key for an identifier under the current salt, valid for the peer's lifetime.
         const char *ResolveIdentifier(RPC::Identifier identifier);
 
+        // RPCs sent at Priority::High on Channel::Events (SendRPC, BroadcastRPC, SendRawRPC) go at
+        // Priority::Immediate instead: they leave at the next send rather than behind what else is
+        // queued for that connection, such as the replication stream. Ordering on the channel is
+        // unchanged. Off by default (NetworkTuning::immediateEvents); any thread may send meanwhile.
+        void SetImmediateEvents(bool immediate) {
+            _immediateEvents.store(immediate, std::memory_order_relaxed);
+        }
+
+        bool GetImmediateEvents() const {
+            return _immediateEvents.load(std::memory_order_relaxed);
+        }
+
+        // The priority an RPC asked to go at `priority` on `channel` is sent at (SetImmediateEvents).
+        MafiaNet::Priority SendPriority(MafiaNet::Priority priority, Channel channel) const {
+            return priority == MafiaNet::Priority::High && channel == Channel::Events && GetImmediateEvents() ? MafiaNet::Priority::Immediate : priority;
+        }
+
+        // How long an unreliable message may wait in a connection's send queue before it is dropped
+        // unsent (RakPeerInterface::SetUnreliableTimeout; 0 never drops it). False once the peer is
+        // destroyed.
+        bool SetUnreliableTimeout(uint32_t timeoutMs);
+
       protected:
         // Register a handler for RPC payload type T (see networking/rpc/rpc.h). The handler receives
         // the already-decoded payload and the raw packet, and may capture (e.g. the owning instance).
@@ -184,7 +209,7 @@ namespace Framework::Networking {
         void BroadcastRPC(T &payload, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered, MafiaNet::RakNetGUID except = MafiaNet::UNASSIGNED_RAKNET_GUID, Channel channel = Channel::Events) {
             MafiaNet::BitStream bs;
             payload.Serialize(&bs, true);
-            Rpc().Signal(ResolveIdentifier(T::kIdentifier), &bs, priority, reliability, ToOrderingChannel(channel), except, true, false);
+            Rpc().Signal(ResolveIdentifier(T::kIdentifier), &bs, SendPriority(priority, channel), reliability, ToOrderingChannel(channel), except, true, false);
         }
 
         // Send an RPC payload to a single system, on the ordering channel `channel`.
@@ -192,7 +217,7 @@ namespace Framework::Networking {
         void SendRPC(T &payload, MafiaNet::RakNetGUID guid, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered, Channel channel = Channel::Events) {
             MafiaNet::BitStream bs;
             payload.Serialize(&bs, true);
-            Rpc().Signal(ResolveIdentifier(T::kIdentifier), &bs, priority, reliability, ToOrderingChannel(channel), guid, false, false);
+            Rpc().Signal(ResolveIdentifier(T::kIdentifier), &bs, SendPriority(priority, channel), reliability, ToOrderingChannel(channel), guid, false, false);
         }
 
       protected:
@@ -210,7 +235,7 @@ namespace Framework::Networking {
       public:
         // Send a pre-encoded bitstream under a raw identifier (pairs with RegisterRawRPC).
         void SendRawRPC(RPC::Identifier identifier, MafiaNet::BitStream &bs, MafiaNet::RakNetGUID guid, MafiaNet::Priority priority = MafiaNet::Priority::High, MafiaNet::Reliability reliability = MafiaNet::Reliability::ReliableOrdered) {
-            Rpc().Signal(ResolveIdentifier(identifier), &bs, priority, reliability, ToOrderingChannel(Channel::Events), guid, false, false);
+            Rpc().Signal(ResolveIdentifier(identifier), &bs, SendPriority(priority, Channel::Events), reliability, ToOrderingChannel(Channel::Events), guid, false, false);
         }
 
         void Update() override;

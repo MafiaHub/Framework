@@ -9,6 +9,7 @@
 #pragma once
 
 #include <networking/account_key.h>
+#include <networking/network_tuning.h>
 #include <networking/packet_thread.h>
 #include <networking/replication/replication_manager.h>
 #include <networking/rpc/rpc_identifier.h>
@@ -201,6 +202,11 @@ namespace Framework::Integrations::Server {
 
         bool enableSignals;
 
+        // How the server holds up when many players gather in one place: replication send rates, the
+        // interest rebuild, the transport's queues and the voice relay (server.json "network" object).
+        // Server-side only. The defaults change nothing; see Networking::NetworkTuning.
+        Framework::Networking::NetworkTuning network;
+
         // update intervals and streaming
         struct WorldConfig {
             float tickInterval = 0.016667f;
@@ -224,6 +230,11 @@ namespace Framework::Integrations::Server {
     Framework::Utils::Crypto::Key DerivePackageKey(const InstanceOptions &opts);
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
+    // server.json's "network" object onto `tuning`, key by key (see BuildDefaultConfigFile for the names).
+    // Throws on a value of the wrong type or range, as ApplyConfigDocument does.
+    void ApplyNetworkTuning(const nlohmann::json &network, Framework::Networking::NetworkTuning &tuning);
+    // The "network" object server.json writes for `tuning`; ApplyNetworkTuning reads it back the same.
+    nlohmann::json DescribeNetworkTuning(const Framework::Networking::NetworkTuning &tuning);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);
 
     // Connection metadata handed to the player-connect callback so the game can create and fully

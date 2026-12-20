@@ -232,6 +232,9 @@ namespace Framework::Integrations::Server {
         if (_opts.bindPassword.size() > 255) {
             return Error("password must be at most 255 bytes (got " + std::to_string(_opts.bindPassword.size()) + ")");
         }
+        if (const std::string error = _opts.network.Validate(); !error.empty()) {
+            return Error("network." + error);
+        }
         if (_opts.maxPlayersHardCap > 0 && _opts.maxPlayers > _opts.maxPlayersHardCap) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("maxplayers {} exceeds this build's hard cap; running with {}", _opts.maxPlayers, _opts.maxPlayersHardCap);
             _opts.maxPlayers = _opts.maxPlayersHardCap;
@@ -269,6 +272,10 @@ namespace Framework::Integrations::Server {
         if (auto netResult = _networkingEngine->Init(_opts.bindHost, _opts.bindPort, connectionSlots, _opts.bindPassword, admission); !netResult) {
             return netResult;
         }
+        if (_opts.network.unreliableTimeoutMs >= 0) {
+            _networkingEngine->GetNetworkServer()->SetUnreliableTimeout(static_cast<uint32_t>(_opts.network.unreliableTimeoutMs));
+        }
+        _networkingEngine->GetNetworkServer()->SetImmediateEvents(_opts.network.immediateEvents);
 
         // Same port number as the game, over TCP: MafiaNet only binds it for UDP.
         // A joining player holds a worker for the whole download, so one per slot keeps a join burst out of the queue.
@@ -296,6 +303,9 @@ namespace Framework::Integrations::Server {
         CoreModules::SetReplication(replication);
         if (replication) {
             replication->ConfigureGrid(_opts.worldConfig.streamCellSize, _opts.worldConfig.streamWorldMin, _opts.worldConfig.streamWorldMax);
+            if (_opts.network.observerRefreshPasses != 1 || _opts.network.observerRefreshMoveFraction != 0.0f) {
+                replication->SetObserverRefresh(_opts.network.observerRefreshPasses, _opts.network.observerRefreshMoveFraction);
+            }
             // A text label streams exactly as far as it draws. Held to its own range, labels are
             // filed apart and never widen what every other viewer queries.
             replication->SetInterestUsesEntityRange(Framework::Networking::Replication::EntityTypeId<Framework::Networking::Replication::Entities::TextLabelEntity>(), true);
@@ -306,6 +316,10 @@ namespace Framework::Integrations::Server {
 
         // Voice relay: attaches RakVoice to the live peer, so it must come up after the networking
         // engine. Failure is not fatal — the server simply runs without voice.
+        _voiceServer.SetMaxTalkersPerListener(_opts.network.voiceMaxTalkersPerListener);
+        if (!_voiceServer.SetRelayBatching(_opts.network.voiceRelayBatchMs)) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("network.voice-relay-batch-ms needs a MafiaNet built with relay batching; each voice frame is relayed alone");
+        }
         if (_voiceServer.Init(_networkingEngine->GetNetworkServer())) {
             CoreModules::SetVoiceServer(&_voiceServer);
         }
@@ -438,6 +452,8 @@ namespace Framework::Integrations::Server {
                 config.executor = _tickWorkers.get();
                 // Nothing replicates to a connection until its player joined (ClientJoin admits it).
                 config.requireAdmission = true;
+                // Crowd tuning (server.json "network"); what is left at its default leaves the config alone.
+                _opts.network.ApplyTo(config);
             });
             replication->Start();
         }
@@ -602,6 +618,74 @@ namespace Framework::Integrations::Server {
         read("slow-packet-handler-ms", opts.slowPacketHandlerWarnMs);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
+        if (document.contains("network")) {
+            ApplyNetworkTuning(document.at("network"), opts.network);
+        }
+    }
+
+    void ApplyNetworkTuning(const nlohmann::json &network, Framework::Networking::NetworkTuning &tuning) {
+        if (!network.is_object()) {
+            throw std::invalid_argument("network must be an object");
+        }
+        const auto read = [&network](const char *key, auto &field) {
+            if (network.contains(key)) {
+                field = network.at(key).get<std::decay_t<decltype(field)>>();
+            }
+        };
+        // Checked as written: get<uint32_t> would wrap -1 to 4294967295.
+        const auto count = [](const char *key, const nlohmann::json &value) {
+            if (!value.is_number_unsigned() || value.get<uint64_t>() > UINT32_MAX) {
+                throw std::out_of_range(std::string("network.") + key + " must be a whole number in the range 0-4294967295 (got " + value.dump() + ")");
+            }
+            return value.get<uint32_t>();
+        };
+        const auto readCount = [&network, &count](const char *key, uint32_t &field) {
+            if (network.contains(key)) {
+                field = count(key, network.at(key));
+            }
+        };
+
+        // [[count, everyTicks], ...], nearest first: [[16, 3], [48, 6], [0, 15]].
+        if (network.contains("rank-tiers")) {
+            const nlohmann::json &tiers = network.at("rank-tiers");
+            if (!tiers.is_array()) {
+                throw std::invalid_argument("network.rank-tiers must be an array of [count, everyTicks] pairs");
+            }
+            std::vector<MafiaNet::ecs::RankTier> parsed;
+            for (const nlohmann::json &tier : tiers) {
+                if (!tier.is_array() || tier.size() != 2) {
+                    throw std::invalid_argument("network.rank-tiers must be an array of [count, everyTicks] pairs (got " + tier.dump() + ")");
+                }
+                parsed.push_back(MafiaNet::ecs::RankTier {count("rank-tiers", tier[0]), count("rank-tiers", tier[1])});
+            }
+            tuning.rankTiers = std::move(parsed);
+        }
+        read("rank-facing", tuning.rankFacing);
+        readCount("mutation-bytes-per-pass", tuning.mutationBytesPerPass);
+        readCount("observer-refresh-passes", tuning.observerRefreshPasses);
+        read("observer-refresh-move-fraction", tuning.observerRefreshMoveFraction);
+        read("unreliable-timeout-ms", tuning.unreliableTimeoutMs);
+        read("immediate-events", tuning.immediateEvents);
+        readCount("voice-max-talkers", tuning.voiceMaxTalkersPerListener);
+        readCount("voice-relay-batch-ms", tuning.voiceRelayBatchMs);
+    }
+
+    nlohmann::json DescribeNetworkTuning(const Framework::Networking::NetworkTuning &tuning) {
+        nlohmann::json tiers = nlohmann::json::array();
+        for (const MafiaNet::ecs::RankTier &tier : tuning.rankTiers) {
+            tiers.push_back({tier.count, tier.everyTicks});
+        }
+        nlohmann::json network;
+        network["rank-tiers"]                     = tiers;
+        network["rank-facing"]                    = tuning.rankFacing;
+        network["mutation-bytes-per-pass"]        = tuning.mutationBytesPerPass;
+        network["observer-refresh-passes"]        = tuning.observerRefreshPasses;
+        network["observer-refresh-move-fraction"] = tuning.observerRefreshMoveFraction;
+        network["unreliable-timeout-ms"]          = tuning.unreliableTimeoutMs;
+        network["immediate-events"]               = tuning.immediateEvents;
+        network["voice-max-talkers"]              = tuning.voiceMaxTalkersPerListener;
+        network["voice-relay-batch-ms"]           = tuning.voiceRelayBatchMs;
+        return network;
     }
 
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts) {
@@ -719,6 +803,7 @@ namespace Framework::Integrations::Server {
         frameworkKeys["slow-packet-handler-ms"] = _opts.slowPacketHandlerWarnMs;
         frameworkKeys["replication-threads"] = _opts.replicationThreads;
         frameworkKeys["background-threads"]  = _opts.backgroundThreads;
+        frameworkKeys["network"]             = DescribeNetworkTuning(_opts.network);
         return Framework::Utils::BuildDefaultConfigDocument(_opts.modConfigSchema, frameworkKeys);
     }
 

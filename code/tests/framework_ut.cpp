@@ -48,6 +48,7 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/input_state_ut.h"
 #include "modules/nametag_ut.h"
 #include "modules/network_packets_ut.h"
+#include "modules/network_tuning_ut.h"
 #include "modules/persistent_config_ut.h"
 #include "modules/path_ut.h"
 #include "modules/playout_buffer_ut.h"
@@ -154,6 +155,7 @@ int main() {
     UNIT_MODULE(state_machine);
     UNIT_MODULE(persistent_config);
     UNIT_MODULE(server_config);
+    UNIT_MODULE(network_tuning);
     UNIT_MODULE(url_protocol);
     UNIT_MODULE(voice_router);
     UNIT_MODULE(voice_positions);

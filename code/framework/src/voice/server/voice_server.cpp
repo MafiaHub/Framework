@@ -45,6 +45,10 @@ namespace Framework::Voice {
             OnVoiceFrame(packet);
         });
         _voice.SetOrderingChannels(Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceFrames), Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceControl));
+#ifdef RAKVOICE_HAS_RELAY_BATCHING
+        // Before the plugin is attached: the network thread reads it unguarded once frames flow.
+        _voice.SetRelayBatching(static_cast<MafiaNet::TimeMS>(_relayBatchMs));
+#endif
         server->GetPeer()->AttachPlugin(&_voice);
         _attached = true;
 
@@ -295,6 +299,25 @@ namespace Framework::Voice {
     uint32_t VoiceServer::GetMaxTalkersPerListener() const {
         const std::lock_guard lock(_mutex);
         return _router.GetMaxTalkersPerListener();
+    }
+
+    bool VoiceServer::SetRelayBatching(uint32_t maxDelayMs) {
+        const std::lock_guard lock(_mutex);
+#ifdef RAKVOICE_HAS_RELAY_BATCHING
+        if (_attached) {
+            return false;
+        }
+        _relayBatchMs = maxDelayMs;
+        return true;
+#else
+        // Without relay batching in this MafiaNet build, only "off" is honoured.
+        return maxDelayMs == 0;
+#endif
+    }
+
+    uint32_t VoiceServer::GetRelayBatching() const {
+        const std::lock_guard lock(_mutex);
+        return _relayBatchMs;
     }
 
     void VoiceServer::SetTierRange(VoiceTier tier, float meters) {
