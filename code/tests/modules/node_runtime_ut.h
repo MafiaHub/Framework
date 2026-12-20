@@ -10,6 +10,7 @@
 
 #include "scripting/node_engine.h"
 #include "scripting/node_runtime.h"
+#include "scripting/node_setup.h"
 
 #include "node_test_helpers.h"
 
@@ -65,9 +66,66 @@ namespace NodeRuntimeTest {
         v8::String::Utf8Value text(isolate, result);
         return *text ? *text : "";
     }
+
+    // Runs `source` in the engine's own runtime and returns the result as a string, or "<threw> " and the exception.
+    static std::string EvalInEngine(Framework::Scripting::NodeEngine &engine, const std::string &source) {
+        v8::Isolate *isolate = engine.GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = engine.GetContext();
+        v8::Context::Scope contextScope(context);
+        v8::TryCatch tryCatch(isolate);
+
+        v8::Local<v8::Script> script;
+        v8::Local<v8::Value> result;
+        if (!v8::Script::Compile(context, v8::String::NewFromUtf8(isolate, source.c_str()).ToLocalChecked()).ToLocal(&script) || !script->Run(context).ToLocal(&result)) {
+            v8::String::Utf8Value text(isolate, tryCatch.Exception());
+            return std::string("<threw> ") + (*text ? *text : "");
+        }
+        v8::String::Utf8Value text(isolate, result);
+        return *text ? *text : "";
+    }
 } // namespace NodeRuntimeTest
 
 MODULE(node_runtime, {
+#ifndef _WIN32
+    IT("starts its environments from Node's built-in snapshot", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+
+        EQUALS(engine.GetSetupSource().UsesSnapshot(), true);
+
+        engine.Shutdown();
+    });
+#endif
+
+    IT("gives a runtime from the setup source a working Node", {
+        Framework::Scripting::NodeEngine engine({});
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+
+        std::string error;
+        auto runtime = engine.CreateRuntime(error);
+        NEQUALS(runtime.get(), nullptr);
+
+        STREQUALS(NodeTest::Eval(*runtime, "require('node:os').platform().length > 0").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*runtime, "typeof process.version").c_str(), "string");
+
+        NodeTest::Eval(*runtime, "globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 5);");
+        STREQUALS(NodeTest::Eval(*runtime, "String(globalThis.fired)").c_str(), "false");
+        EQUALS(NodeRuntimeTest::TickUntil(*runtime, [&] { return NodeTest::Eval(*runtime, "String(globalThis.fired)") == "true"; }), true);
+
+        runtime.reset();
+        engine.Shutdown();
+    });
+
+    IT("falls back from the snapshot only while it has never given an environment", {
+        EQUALS(Framework::Scripting::ShouldFallBack(false, false), true);
+        EQUALS(Framework::Scripting::ShouldFallBack(false, true), false);
+        EQUALS(Framework::Scripting::ShouldFallBack(true, false), false);
+        EQUALS(Framework::Scripting::ShouldFallBack(true, true), false);
+    });
+
     IT("gives every runtime its own globals", {
         Framework::Scripting::NodeEngine engine({});
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
@@ -97,6 +155,37 @@ MODULE(node_runtime, {
         NEQUALS(runtime.get(), nullptr);
 
         STREQUALS(NodeTest::Eval(*runtime, "try { process.chdir(process.cwd()); 'changed' } catch (e) { e.code }").c_str(), "ERR_WORKER_UNSUPPORTED_OPERATION");
+
+        // The engine's own keeps what an owner has.
+        STREQUALS(NodeRuntimeTest::EvalInEngine(engine, "try { process.chdir(process.cwd()); 'changed' } catch (e) { e.code }").c_str(), "changed");
+        STREQUALS(NodeRuntimeTest::EvalInEngine(engine, "typeof process.abort.disabled").c_str(), "undefined");
+
+        // What Node's bootstrap gives an environment that owns no process state, whichever way it started.
+        NodeTest::Eval(*runtime, "globalThis.refusal = (call) => {"
+                                 "  try { call(); return 'returned'; }"
+                                 "  catch (e) { return [e.name, e.code, e.message, e.stack.split('\\n')[0]].join('|'); }"
+                                 "};");
+        const auto refusal = [](const std::string &what) {
+            return "TypeError|ERR_WORKER_UNSUPPORTED_OPERATION|" + what + " is not supported in workers|TypeError [ERR_WORKER_UNSUPPORTED_OPERATION]: " + what + " is not supported in workers";
+        };
+        STREQUALS(NodeTest::Eval(*runtime, "refusal(() => process.chdir('/'))").c_str(), refusal("process.chdir()").c_str());
+        STREQUALS(NodeTest::Eval(*runtime, "refusal(() => process.abort())").c_str(), refusal("process.abort()").c_str());
+        STREQUALS(NodeTest::Eval(*runtime, "refusal(() => process.umask(0))").c_str(), refusal("Setting process.umask()").c_str());
+        STREQUALS(NodeTest::Eval(*runtime, "typeof process.umask()").c_str(), "number");
+        STREQUALS(NodeTest::Eval(*runtime, "typeof process.setuid !== 'function' || refusal(() => process.setuid(0)) === refusal(() => process.chdir('/')).replaceAll('chdir', 'setuid')").c_str(), "true");
+        STREQUALS(NodeTest::Eval(*runtime, "process.abort.name + ',' + process.abort.disabled + ',' + process.umask.name + ',' + process.cwd.name").c_str(), "unavailableInWorker,true,wrappedUmask,cwd");
+
+        // The working directory is the process's, read each time: a change the host makes shows at once.
+        const auto original = std::filesystem::current_path();
+        const auto other    = std::filesystem::is_directory(original / "build") ? original / "build" : original.parent_path();
+        STREQUALS(NodeTest::Eval(*runtime, "process.cwd()").c_str(), original.string().c_str());
+        std::filesystem::current_path(other);
+        const std::string seen     = NodeTest::Eval(*runtime, "process.cwd()");
+        const std::string resolved = NodeTest::Eval(*runtime, "require('node:path').resolve('.')");
+        std::filesystem::current_path(original);
+        STREQUALS(seen.c_str(), other.string().c_str());
+        STREQUALS(resolved.c_str(), other.string().c_str());
+        STREQUALS(NodeTest::Eval(*runtime, "process.cwd()").c_str(), original.string().c_str());
 
         runtime.reset();
         engine.Shutdown();

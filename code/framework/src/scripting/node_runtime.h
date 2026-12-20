@@ -16,6 +16,7 @@
 #include <node.h>
 #include <uv.h>
 
+#include "node_setup.h"
 #include "runtime_sample.h"
 
 #include <atomic>
@@ -94,14 +95,14 @@ namespace Framework::Scripting {
     class NodeRuntime final {
       public:
         /**
-         * Create the environment and run `bootstrap` as its main script.
+         * Create the environment from `source` and run `bootstrap` as its main script.
          *
          * Only one environment in the process may own the inspector (Node asserts on a second
          * agent) and only one should own process state such as the working directory, so every
          * environment after the first is created with flags that claim neither.
          * @return The runtime, or null with the reason in `error`.
          */
-        static std::unique_ptr<NodeRuntime> Create(node::MultiIsolatePlatform *platform, const std::vector<std::string> &args, const std::vector<std::string> &execArgs, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error);
+        static std::unique_ptr<NodeRuntime> Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error);
 
         ~NodeRuntime();
 

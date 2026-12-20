@@ -44,6 +44,80 @@ namespace Framework::Scripting {
         // A message per pause this long or longer: shorter scavenges would flood the timeline.
         constexpr double kGCReportMs = 1.0;
 
+        // What Node's bootstrap runs for an environment that does not own the process state, which Node leaves out
+        // of one it deserialises from its snapshot unless it is a worker's. Mirrors
+        // lib/internal/bootstrap/switches/does_not_own_process_state.js, with unavailable() of
+        // lib/internal/process/worker_thread_only.js and the error class of lib/internal/errors.js: to be checked
+        // against them whenever libnode is repinned. kIsNodeError is taken from an error of Node's own, and is what
+        // makes Node head the stack with the code. process.cwd is replaced from C++ (ProcessCwd).
+        constexpr std::string_view kNoProcessStateSwitch = R"JS((() => {
+  const key = 'ERR_WORKER_UNSUPPORTED_OPERATION';
+  let kIsNodeError;
+  try {
+    Buffer.alloc('');
+  } catch (error) {
+    for (let proto = error; proto !== null && kIsNodeError === undefined; proto = Object.getPrototypeOf(proto)) {
+      kIsNodeError = Object.getOwnPropertySymbols(proto).find((symbol) => symbol.description === 'kIsNodeError');
+    }
+  }
+  class NodeError extends TypeError {
+    constructor(name) {
+      super(`${name} is not supported in workers`);
+      Error.captureStackTrace(this, NodeError);
+      this.code = key;
+    }
+    get ['constructor']() {
+      return TypeError;
+    }
+    get [kIsNodeError]() {
+      return true;
+    }
+    toString() {
+      return `${this.name} [${key}]: ${this.message}`;
+    }
+  }
+  function unavailable(name) {
+    function unavailableInWorker() {
+      throw new NodeError(name);
+    }
+    unavailableInWorker.disabled = true;
+    return unavailableInWorker;
+  }
+  const umask = process.umask;
+  process.abort = unavailable('process.abort()');
+  process.chdir = unavailable('process.chdir()');
+  process.umask = function wrappedUmask(mask) {
+    if (mask !== undefined) {
+      throw new NodeError('Setting process.umask()');
+    }
+    return umask(mask);
+  };
+  if (typeof process.setuid === 'function') {
+    for (const name of ['initgroups', 'setgroups', 'setegid', 'seteuid', 'setgid', 'setuid']) {
+      process[name] = unavailable(`process.${name}()`);
+    }
+  }
+})();)JS";
+
+        // The working directory as the process has it now, as Node's own process.cwd is where the environment does
+        // not own the process state. The owner's, which the snapshot holds, remembers its first answer.
+        void ProcessCwd(const v8::FunctionCallbackInfo<v8::Value> &info) {
+            v8::Isolate *isolate = info.GetIsolate();
+            std::string path(1024, '\0');
+            size_t length = path.size();
+            int error     = uv_cwd(path.data(), &length);
+            if (error == UV_ENOBUFS) {
+                // length is now what the path needs, its terminator included.
+                path.resize(length);
+                error = uv_cwd(path.data(), &length);
+            }
+            if (error != 0) {
+                isolate->ThrowException(node::UVException(isolate, error, "uv_cwd"));
+                return;
+            }
+            info.GetReturnValue().Set(v8::String::NewFromUtf8(isolate, path.data(), v8::NewStringType::kNormal, static_cast<int>(length)).ToLocalChecked());
+        }
+
         // V8 names only the isolate when a call completes. Runtimes are made and freed on the scripting thread, while
         // a call completes on whichever thread made it: the tick and packet threads in their own runtimes. Hence
         // the mutex, held for the table only.
@@ -57,15 +131,10 @@ namespace Framework::Scripting {
         }
     } // namespace
 
-    std::unique_ptr<NodeRuntime> NodeRuntime::Create(node::MultiIsolatePlatform *platform, const std::vector<std::string> &args, const std::vector<std::string> &execArgs, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
+    std::unique_ptr<NodeRuntime> NodeRuntime::Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
         // CommonEnvironmentSetup gives every runtime a fresh isolate and its own uv loop.
-        std::vector<std::string> errors;
-        auto setup = node::CommonEnvironmentSetup::Create(platform, &errors, args, execArgs, flags);
+        auto setup = source.Make(flags, error);
         if (!setup) {
-            error = "Failed to create Node.js environment setup";
-            for (const auto &err : errors) {
-                error += "\n" + err;
-            }
             return nullptr;
         }
 
@@ -103,8 +172,35 @@ namespace Framework::Scripting {
         runtime->_isolate->AddGCPrologueCallback(&NodeRuntime::OnGCPrologue, runtime.get(), pauses);
         runtime->_isolate->AddGCEpilogueCallback(&NodeRuntime::OnGCEpilogue, runtime.get(), pauses);
 
-        const std::string source(bootstrap);
-        if (node::LoadEnvironment(runtime->_env, source.c_str()).IsEmpty()) {
+        v8::MaybeLocal<v8::Value> loaded;
+        // Node gives an environment made with kDefaultFlags the process state as well.
+        const bool ownsProcessState = (flags & (node::EnvironmentFlags::kDefaultFlags | node::EnvironmentFlags::kOwnsProcessState)) != 0;
+        if (source.UsesSnapshot() && !ownsProcessState) {
+            const std::string script = std::string(kNoProcessStateSwitch) + std::string(bootstrap);
+            // What the overload taking the script does, after process.cwd is replaced.
+            loaded = node::LoadEnvironment(runtime->_env, [&](const node::StartExecutionCallbackInfo &info) -> v8::MaybeLocal<v8::Value> {
+                v8::Isolate *isolate           = runtime->_isolate;
+                v8::Local<v8::Context> context = isolate->GetCurrentContext();
+                v8::Local<v8::Function> cwd;
+                if (!v8::FunctionTemplate::New(isolate, ProcessCwd, {}, {}, 0, v8::ConstructorBehavior::kThrow)->GetFunction(context).ToLocal(&cwd)) {
+                    return {};
+                }
+                cwd->SetName(v8::String::NewFromUtf8Literal(isolate, "cwd"));
+                if (info.process_object->Set(context, v8::String::NewFromUtf8Literal(isolate, "cwd"), cwd).IsNothing()) {
+                    return {};
+                }
+                v8::Local<v8::Value> main;
+                if (!v8::String::NewFromUtf8(isolate, script.c_str(), v8::NewStringType::kNormal, static_cast<int>(script.size())).ToLocal(&main)) {
+                    return {};
+                }
+                return info.run_cjs->Call(context, v8::Null(isolate), 1, &main);
+            });
+        }
+        else {
+            const std::string script(bootstrap);
+            loaded = node::LoadEnvironment(runtime->_env, script.c_str());
+        }
+        if (loaded.IsEmpty()) {
             error = "Failed to load Node.js environment";
             return nullptr;
         }

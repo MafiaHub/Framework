@@ -114,6 +114,7 @@ namespace Framework::Scripting {
 
     std::unique_ptr<node::MultiIsolatePlatform> NodeEngine::_platform   = nullptr;
     std::shared_ptr<node::InitializationResult> NodeEngine::_initResult = nullptr;
+    std::unique_ptr<NodeSetupSource> NodeEngine::_setupSource           = nullptr;
     bool NodeEngine::_platformInitialized                               = false;
 
     NodeEngine::NodeEngine(const NodeEngineOptions &options): _options(options) {}
@@ -252,6 +253,7 @@ namespace Framework::Scripting {
         _platform = node::MultiIsolatePlatform::Create(std::max(_options.platformThreads, 1));
         v8::V8::InitializePlatform(_platform.get());
         v8::V8::Initialize();
+        _setupSource = std::make_unique<NodeSetupSource>(_platform.get(), _initResult->args(), _initResult->exec_args());
 
         _platformInitialized = true;
 
@@ -272,11 +274,11 @@ namespace Framework::Scripting {
         // The engine's own environment holds the inspector and the process state. File descriptors opened through
         // fs.open() are tracked so freeing the environment closes them, as it does every other handle.
         const auto flags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
-        return NodeRuntime::Create(_platform.get(), _initResult->args(), _initResult->exec_args(), flags, kRuntimeBootstrap, error);
+        return NodeRuntime::Create(*_setupSource, _platform.get(), flags, kRuntimeBootstrap, error);
     }
 
     bool NodeEngine::CreateEnvironment() {
-        _runtime = NodeRuntime::Create(_platform.get(), _initResult->args(), _initResult->exec_args(), node::EnvironmentFlags::kDefaultFlags, kRuntimeBootstrap, _lastError);
+        _runtime = NodeRuntime::Create(*_setupSource, _platform.get(), node::EnvironmentFlags::kDefaultFlags, kRuntimeBootstrap, _lastError);
         if (!_runtime) {
             return false;
         }

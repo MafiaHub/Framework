@@ -199,6 +199,11 @@ namespace Framework::Scripting {
          */
         std::unique_ptr<NodeRuntime> CreateRuntime(std::string &error) const;
 
+        // Where the process's environments come from. After the first Init() in the process.
+        NodeSetupSource &GetSetupSource() const {
+            return *_setupSource;
+        }
+
         /**
          * Get the Node.js environment.
          */
@@ -322,6 +327,8 @@ namespace Framework::Scripting {
 
         static std::unique_ptr<node::MultiIsolatePlatform> _platform;
         static std::shared_ptr<node::InitializationResult> _initResult;
+        // What every environment in the process is made from, the engine's own first: they all start the same way.
+        static std::unique_ptr<NodeSetupSource> _setupSource;
         static bool _platformInitialized;
 
         // Before the runtimes, which report to it until they are destroyed.
