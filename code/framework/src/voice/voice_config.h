@@ -39,6 +39,12 @@ namespace Framework::Voice {
     // sets one, and takes that with it.
     constexpr uint32_t kMaxRelayedTalkers = 0;
 
+    // How long the relay holds a listener's frames to send them together (RakVoice::
+    // SetRelayBatching): one frame's time, so everything said to a listener in that frame goes in
+    // one datagram instead of one per talker. In a crowd that is most of a listener's packets a
+    // second, for at most this much more latency. Every client since the batch format reads it.
+    constexpr uint32_t kRelayBatchMs = (kFrameSamples * 1000) / kSampleRate;
+
     // Recipient sets are recomputed on this interval rather than per frame; at 50 frames
     // per second per talker, per-frame recomputation would be 50x the work for a set that
     // changes slowly.

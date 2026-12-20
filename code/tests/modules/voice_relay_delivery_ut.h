@@ -56,12 +56,35 @@ namespace VoiceRelayDeliveryTest {
                 return MafiaNet::RR_CONTINUE_PROCESSING;
             }
 
+            // A batch (RakVoice::SetRelayBatching) is read as VoiceTransport reads it: length-prefixed frames.
+            if (packet->data[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] == MafiaNet::RAKVOICE_RELAY_BATCH_VERSION) {
+                uint32_t offset = MafiaNet::RAKVOICE_RELAY_BATCH_HEADER_SIZE;
+                while (offset + sizeof(uint16_t) <= packet->length) {
+                    uint16_t length = 0;
+                    std::memcpy(&length, packet->data + offset, sizeof(length));
+                    offset += sizeof(length);
+                    if (length > packet->length - offset) {
+                        break;
+                    }
+                    Take(packet->data + offset, length);
+                    offset += length;
+                }
+            }
+            else {
+                Take(packet->data, packet->length);
+            }
+            return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
+        }
+
+        void Take(const unsigned char *frame, uint32_t length) {
+            if (length <= MafiaNet::RAKVOICE_RELAY_HEADER_SIZE || frame[0] != ID_RAKVOICE_RELAY_DATA) {
+                return;
+            }
             unsigned short sequence = 0;
-            std::memcpy(&sequence, packet->data + MafiaNet::RAKVOICE_RELAY_OFFSET_SEQUENCE, sizeof(sequence));
+            std::memcpy(&sequence, frame + MafiaNet::RAKVOICE_RELAY_OFFSET_SEQUENCE, sizeof(sequence));
             if (sequence < _received.size()) {
                 _received[sequence] = true;
             }
-            return MafiaNet::RR_STOP_PROCESSING_AND_DEALLOCATE;
         }
 
         size_t Count() const {

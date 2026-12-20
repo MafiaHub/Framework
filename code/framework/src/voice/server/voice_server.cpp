@@ -49,6 +49,7 @@ namespace Framework::Voice {
             OnVoiceFrame(packet);
         });
         _voice.SetOrderingChannels(Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceFrames), Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceControl));
+        _voice.SetRelayBatching(kRelayBatchMs);
         server->GetPeer()->AttachPlugin(&_voice);
         _attached = true;
 
