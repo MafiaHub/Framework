@@ -9,6 +9,8 @@
 #include "v8_engine.h"
 #include "builtins/builtins.h"
 #include "builtins/messages.h"
+#include "builtins/value_classes.h"
+#include "builtins/wrapper_cache.h"
 #include "engine_helpers.h"
 #include "v8_engine_callbacks.h"
 
@@ -96,6 +98,10 @@ namespace Framework::Scripting {
         _retiredTimers.clear();
         _nextTimerId = 1;
         ClearModuleCache();
+        // What was built in the old context goes with it: an entity's cached object, which on a client nothing else
+        // tells from the one a new session wants, and the value classes New() would go on building from.
+        Builtins::WrapperCache::UnregisterIsolate(_isolate);
+        Builtins::ValueClasses::Uninstall(_isolate);
 
         _context.Reset(_isolate, newContext);
         v8::Context::Scope newContextScope(newContext);

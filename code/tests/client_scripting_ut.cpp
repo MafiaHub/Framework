@@ -7,7 +7,10 @@
  */
 
 #include "alloc_counter.h"
+#include "core_modules.h"
 #include "logging/logger.h"
+#include "scripting/builtins/entity.h"
+#include "scripting/builtins/wrapper_cache.h"
 #include "scripting/resource/resource_manager.h"
 #include "scripting/v8_engine.h"
 #include "unit.h"
@@ -20,6 +23,8 @@
 #include <thread>
 
 #include "modules/fonts_ut.h"
+// For its loopback of a server and a client; its tests are FrameworkTests'.
+#include "modules/replication_ut.h"
 // The Node half of that file belongs to FrameworkTests: the two engines cannot share a process.
 #define FW_VALUE_CLASSES_NO_NODE
 #include "modules/value_classes_ut.h"
@@ -86,6 +91,40 @@ namespace ClientValueClasses {
         };
     }
 } // namespace ClientValueClasses
+
+namespace ClientEntityWrap {
+    // A client connected to a server in this process, and on it the copy of one of the server's entities: what a
+    // client's scripts are handed entities from.
+    class World final {
+      public:
+        World() {
+            connected = net.Connect();
+            id        = net.replication->GetWorld().Create<ReplicationTest::Walker>().Id();
+            streamed  = connected && net.rig.PumpUntil([this] {
+                return static_cast<bool>(net.OnClient(id));
+            });
+            Framework::CoreModules::SetReplication(net.Client());
+        }
+        ~World() {
+            Framework::CoreModules::SetReplication(nullptr);
+        }
+        World(const World &)            = delete;
+        World &operator=(const World &) = delete;
+
+        ReplicationTest::Loopback net;
+        bool connected = false;
+        bool streamed  = false;
+        uint64_t id    = 0;
+    };
+
+    // Hands the script the entity's object under `name`, as a native returning the entity does.
+    static void Give(Framework::Scripting::V8Engine &engine, uint64_t id, const char *name) {
+        ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            const v8::Local<v8::Value> object = Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, id);
+            context->Global()->Set(context, v8::String::NewFromUtf8(isolate, name).ToLocalChecked(), object).Check();
+        });
+    }
+} // namespace ClientEntityWrap
 
 MODULE(client_scripting, {
     IT("restarts packaged client scripts and timers without restarting other resources", {
@@ -537,6 +576,64 @@ MODULE(client_scripting, {
         ClientValueClasses::Install(next);
         STREQUALS(ValueClassesTest::FirstFailure(ValueClassesTest::kVector3, ClientValueClasses::Eval(next)).c_str(), "");
         next.Shutdown();
+    });
+    IT("builds a value type as the replaced client context's class before anything installs it there", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        ClientValueClasses::Install(engine);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+        STREQUALS(eval("Native.make() instanceof Vector3").c_str(), "true");
+
+        EQUALS(engine.ResetContext(), true);
+        ClientValueClasses::In(engine, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "early"), Framework::Scripting::Builtins::Vector3::NewInstance(isolate, glm::vec3(2.0f, 3.0f, 6.0f))).Check();
+        });
+        ClientValueClasses::Install(engine);
+        STREQUALS(eval("[early instanceof Vector3, early.length, Native.byValue(early)].join()").c_str(), "true,7,11");
+        engine.Shutdown();
+    });
+    IT("gives a client script the same object each time for the same entity", {
+        ClientEntityWrap::World world;
+        EQUALS(world.streamed, true);
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+
+        ClientEntityWrap::Give(engine, world.id, "a");
+        STREQUALS(eval("a.mine = 'kept'; String(a.id)").c_str(), std::to_string(world.id).c_str());
+        ClientEntityWrap::Give(engine, world.id, "b");
+        STREQUALS(eval("[a === b, b.mine].join()").c_str(), "true,kept");
+        engine.Shutdown();
+    });
+    IT("gives a replaced client context an entity object of its own, without what the last one's scripts set", {
+        ClientEntityWrap::World world;
+        EQUALS(world.streamed, true);
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        const ValueClassesTest::Eval eval = ClientValueClasses::Eval(engine);
+
+        ClientEntityWrap::Give(engine, world.id, "a");
+        STREQUALS(eval("a.mine = 'kept'; a.mine").c_str(), "kept");
+        bool same = true;
+        {
+            v8::Isolate *isolate = engine.GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Local<v8::Value> before;
+            {
+                v8::Context::Scope contextScope(engine.GetContext());
+                before = Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, world.id);
+            }
+            EQUALS(engine.ResetContext(), true);
+            v8::Context::Scope contextScope(engine.GetContext());
+            same = before->StrictEquals(Framework::Scripting::Builtins::Entity::Wrap<Framework::Scripting::Builtins::Entity>(isolate, world.id));
+        }
+        EQUALS(same, false);
+        ClientEntityWrap::Give(engine, world.id, "a");
+        ClientEntityWrap::Give(engine, world.id, "b");
+        STREQUALS(eval("[typeof a.mine, a === b].join()").c_str(), "undefined,true");
+        engine.Shutdown();
     });
     IT("runs no microtask of the script's while C++ builds a value outside any call", {
         Framework::Scripting::V8Engine engine;
