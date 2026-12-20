@@ -143,20 +143,39 @@ MODULE(isolate_data, {
         EQUALS(readsWhatApiSet, true);
     });
 
-    IT("keeps a pointer whose key is past the ones kept in the block", {
+    // An isolate the Framework did not set up: Builtins::UnregisterAll lets its block go while a runtime's entry,
+    // say, is still in it.
+    IT("keeps the block of an isolate it did not set up until the last who kept something takes it back", {
         IsolateDataTest::Pair pair;
         v8::Isolate *isolate = pair.first->GetIsolate();
-        const v8::Locker locker(isolate);
-        Framework::Scripting::IsolateData &data = *Framework::Scripting::IsolateData::Find(isolate);
-        const size_t key                        = Framework::Scripting::IsolateData::kInlineKeys + 7;
-        int value                               = 1;
+        int kept                      = 1;
+        int forLife                   = 2;
+        int *whileKept                = nullptr;
+        bool blockWhileKept = false, blockOnceErased = true, blockOnceLetGo = true;
+        {
+            const v8::Locker locker(isolate);
+            // Node's platform makes no isolate but Node's own, so the runtime's stands in, its block put aside.
+            std::unique_ptr<Framework::Scripting::IsolateData> own = Framework::Scripting::IsolateData::Detach(isolate);
+            isolate->SetData(Framework::Scripting::kIsolateDataSlot, nullptr);
+            IsolateDataTest::Numbers().Set(isolate, &kept);
+            IsolateDataTest::Others().SetForLife(isolate, &forLife);
 
-        EQUALS(data.Get(key), static_cast<void *>(nullptr));
-        data.Set(key, nullptr);
-        EQUALS(data.Get(key), static_cast<void *>(nullptr));
-        data.Set(key, &value);
-        EQUALS(data.Get(key), static_cast<void *>(&value));
-        data.Set(key, nullptr);
-        EQUALS(data.Get(key), static_cast<void *>(nullptr));
+            Framework::Scripting::IsolateData::DetachForeign(isolate);
+            whileKept      = IsolateDataTest::Numbers().Find(isolate);
+            blockWhileKept = Framework::Scripting::IsolateData::Find(isolate) != nullptr;
+
+            IsolateDataTest::Numbers().Erase(isolate, &kept);
+            blockOnceErased = Framework::Scripting::IsolateData::Find(isolate) != nullptr;
+
+            // What nobody takes back keeps no block.
+            IsolateDataTest::Others().SetForLife(isolate, &forLife);
+            Framework::Scripting::IsolateData::DetachForeign(isolate);
+            blockOnceLetGo = Framework::Scripting::IsolateData::Find(isolate) != nullptr;
+            isolate->SetData(Framework::Scripting::kIsolateDataSlot, own.release());
+        }
+        EQUALS(whileKept, &kept);
+        EQUALS(blockWhileKept, true);
+        EQUALS(blockOnceErased, false);
+        EQUALS(blockOnceLetGo, false);
     });
 });

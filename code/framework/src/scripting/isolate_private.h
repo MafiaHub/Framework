@@ -26,7 +26,8 @@ namespace Framework::Scripting {
 
         // With the isolate held and a handle scope open.
         v8::Local<v8::Private> Get(v8::Isolate *isolate) const {
-            // An Eternal is the address of its slot in the isolate, which is what is kept.
+            // An Eternal is the address of its slot in the isolate, which is what is kept. That is V8's layout and
+            // not its API: the assert catches a change of size only, so read v8::Eternal again on every V8 bump.
             static_assert(sizeof(v8::Eternal<v8::Private>) == sizeof(void *) && std::is_trivially_copyable_v<v8::Eternal<v8::Private>>);
             v8::Eternal<v8::Private> kept;
             if (void *slot = _kept.Find(isolate)) {
@@ -37,7 +38,7 @@ namespace Framework::Scripting {
             kept.Set(isolate, key);
             void *slot = nullptr;
             std::memcpy(&slot, static_cast<const void *>(&kept), sizeof(slot));
-            _kept.Set(isolate, slot);
+            _kept.SetForLife(isolate, slot);
             return key;
         }
 

@@ -11,6 +11,7 @@
 #include "logging/logger.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <unordered_set>
@@ -36,6 +37,13 @@ namespace Framework::Scripting {
             const std::lock_guard lock(live.mutex);
             live.isolates.insert(isolate);
             return data;
+        }
+
+        // With the mutex held, and nobody else inside the isolate.
+        void Free(Live &live, v8::Isolate *isolate, IsolateData *data) {
+            live.isolates.erase(isolate);
+            isolate->SetData(kIsolateDataSlot, nullptr);
+            delete data;
         }
 
         void Forget(v8::Isolate *isolate) {
@@ -66,10 +74,13 @@ namespace Framework::Scripting {
     }
 
     void IsolateData::DetachForeign(v8::Isolate *isolate) {
+        Live &live = GetLive();
+        const std::lock_guard lock(live.mutex);
         if (IsolateData *data = Find(isolate); data != nullptr && !data->_attached) {
-            Forget(isolate);
-            isolate->SetData(kIsolateDataSlot, nullptr);
-            delete data;
+            data->_letGo = true;
+            if (data->Unkept()) {
+                Free(live, isolate, data);
+            }
         }
     }
 
@@ -83,11 +94,20 @@ namespace Framework::Scripting {
         }
         if (IsolateData *data = Find(isolate)) {
             use(*data);
+            if (data->_letGo && data->Unkept()) {
+                Free(live, isolate, data);
+            }
         }
     }
 
     size_t IsolateData::NextKey() {
         static std::atomic<size_t> next {0};
-        return next.fetch_add(1, std::memory_order_relaxed);
+        const size_t key = next.fetch_add(1, std::memory_order_relaxed);
+        if (key >= kKeys) {
+            // May run before main, when no logger is up.
+            std::fprintf(stderr, "Framework: more than %zu IsolateLocal were made; raise IsolateData::kKeys\n", kKeys);
+            std::abort();
+        }
+        return key;
     }
 } // namespace Framework::Scripting
