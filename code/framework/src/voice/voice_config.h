@@ -26,9 +26,15 @@ namespace Framework::Voice {
     // bounds how many talkers the server relays at once.
     constexpr uint32_t kBitrate = 40000;
 
-    // Speaker slots the client-side mixer allocates. Not a server-side guard: the router
-    // returns every listener in range, and proximity is the only fan-out bound.
+    // Speaker slots the client-side mixer allocates.
     constexpr uint32_t kMaxAudibleTalkers = 6;
+
+    // Speakers the server relays to one listener at most, the nearest
+    // (VoiceRouter::SetMaxTalkersPerListener). Without it a crowd costs every listener one
+    // stream per talker in range, and the relay one send per pair. Above the mixer's slots, so
+    // the mixer still chooses by its own fresher positions; below kMaxDecodedTalkers, so a
+    // client always has a decoder free for the speaker the server switches to.
+    constexpr uint32_t kMaxRelayedTalkers = kMaxAudibleTalkers + 2;
 
     // Decoders the client keeps, via RakVoice::SetMaxDecodedSpeakers. Larger than
     // kMaxAudibleTalkers on purpose: were they equal, the codec's recency-based choice would
@@ -40,6 +46,11 @@ namespace Framework::Voice {
     // per second per talker, per-frame recomputation would be 50x the work for a set that
     // changes slowly.
     constexpr uint32_t kRecipientRefreshMs = 250;
+
+    // How soon after the last rebuild a talker starting rebuilds the sets again, so a nearer
+    // newcomer reaches a listener already given its kMaxRelayedTalkers without waiting out the
+    // refresh. Not immediately: in a crowd talkers start many times a second.
+    constexpr uint32_t kRecipientTalkStartRefreshMs = 50;
 
     // Starting proximity audibility radius, in world units. A server overrides it through
     // VoiceServer::SetProximityRange.

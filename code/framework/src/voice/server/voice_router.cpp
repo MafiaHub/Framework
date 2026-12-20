@@ -8,6 +8,9 @@
 
 #include "voice_router.h"
 
+#include <algorithm>
+#include <cstddef>
+
 namespace Framework::Voice {
     const VoiceRouter::PlayerState *VoiceRouter::Find(uint64_t guid) const {
         const auto it = _players.find(guid);
@@ -64,9 +67,10 @@ namespace Framework::Voice {
         _players.erase(guid);
 
         // A local mute naming the departed player must go too, or a recycled GUID would
-        // silently inherit it.
+        // silently inherit it. So must the slots they held, or it would inherit those.
         for (auto &entry : _players) {
             entry.second.locallyMuted.erase(guid);
+            std::erase(entry.second.heard, guid);
         }
     }
 
@@ -167,11 +171,29 @@ namespace Framework::Voice {
         return state && state->voiceDisabled;
     }
 
+    bool VoiceRouter::CanSpeak(const PlayerState &state) {
+        return state.placed && !state.serverMuted && !state.voiceDisabled;
+    }
+
+    bool VoiceRouter::Hears(const PlayerState &listener, uint64_t talker, const PlayerState &talkerState, float rangeSq, float &distSq) {
+        if (!listener.placed || listener.deaf || listener.voiceDisabled || listener.locallyMuted.contains(talker)) {
+            return false;
+        }
+        // Separate maps keep their own origins, so a player in another world can be "close".
+        if (!MafiaNet::VirtualWorldsCanSee(talkerState.virtualWorld, listener.virtualWorld)) {
+            return false;
+        }
+
+        const glm::vec3 delta = listener.position - talkerState.position;
+        distSq                = glm::dot(delta, delta);
+        return distSq <= rangeSq;
+    }
+
     void VoiceRouter::ComputeRecipients(uint64_t talker, std::vector<uint64_t> &out) const {
         out.clear();
 
         const auto talkerIt = _players.find(talker);
-        if (talkerIt == _players.end() || !talkerIt->second.placed || talkerIt->second.serverMuted || talkerIt->second.voiceDisabled) {
+        if (talkerIt == _players.end() || !CanSpeak(talkerIt->second)) {
             return;
         }
 
@@ -179,29 +201,118 @@ namespace Framework::Voice {
         const float range       = ResolveRange(talkerState);
         const float rangeSq     = range * range;
 
-        // Every eligible listener in range receives the frame; proximity is the only
-        // fan-out bound. Order is unspecified -- callers must not read anything into it.
+        // Order is unspecified -- callers must not read anything into it.
         out.reserve(_players.size());
 
         for (const auto &[guid, state] : _players) {
-            if (guid == talker || !state.placed || state.deaf || state.voiceDisabled) {
+            float distSq = 0.0f;
+            if (guid != talker && Hears(state, talker, talkerState, rangeSq, distSq)) {
+                out.push_back(guid);
+            }
+        }
+    }
+
+    void VoiceRouter::ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out) {
+        out.clear();
+
+        const size_t cap        = _maxTalkersPerListener;
+        const uint64_t lastPass = _relayPass++;
+        _lastPassCapped         = false;
+
+        // Everyone who can receive anyone, in one contiguous pass the speakers scan instead of
+        // the player map. Candidate vectors keep their capacity from the last pass.
+        size_t listenerCount = 0;
+        for (auto &[guid, state] : _players) {
+            if (!state.placed || state.deaf || state.voiceDisabled) {
                 continue;
             }
-            if (state.locallyMuted.count(talker) != 0) {
-                continue;
+            if (listenerCount == _listeners.size()) {
+                _listeners.emplace_back();
             }
-            // Separate maps keep their own origins, so a player in another world can be "close".
-            if (!MafiaNet::VirtualWorldsCanSee(talkerState.virtualWorld, state.virtualWorld)) {
+            Listener &listener = _listeners[listenerCount++];
+            listener.guid      = guid;
+            listener.state     = &state;
+            listener.candidates.clear();
+            // A set the player was given longer ago than the last pass makes nobody an incumbent.
+            if (state.heardPass != lastPass) {
+                state.heard.clear();
+            }
+        }
+
+        // Talkers first, then by rank; the guid breaks ties so a pass is deterministic.
+        const auto ahead = [](const Candidate &a, const Candidate &b) {
+            if (a.talking != b.talking) {
+                return a.talking;
+            }
+            if (a.rank != b.rank) {
+                return a.rank < b.rank;
+            }
+            return a.speaker < b.speaker;
+        };
+        constexpr float kIncumbentScale = kIncumbentAdvantage * kIncumbentAdvantage; // on distance squared
+
+        for (const Speaker &speaker : speakers) {
+            const PlayerState *talkerState = Find(speaker.guid);
+            if (talkerState == nullptr || !CanSpeak(*talkerState)) {
                 continue;
             }
 
-            const glm::vec3 delta = state.position - talkerState.position;
-            const float distSq    = glm::dot(delta, delta);
-            if (distSq > rangeSq) {
+            const float range   = ResolveRange(*talkerState);
+            const float rangeSq = range * range;
+            for (size_t i = 0; i < listenerCount; i++) {
+                Listener &listener = _listeners[i];
+                float distSq       = 0.0f;
+                if (listener.guid == speaker.guid || !Hears(*listener.state, speaker.guid, *talkerState, rangeSq, distSq)) {
+                    continue;
+                }
+
+                auto &candidates = listener.candidates;
+                Candidate candidate {speaker.guid, distSq, speaker.talking};
+                if (cap == 0) {
+                    candidates.push_back(candidate);
+                    continue;
+                }
+
+                // Only the best `cap` are kept, as a heap with the one to give up first on top, so
+                // a listener in a crowd costs a slot's worth of memory rather than the crowd's.
+                const std::vector<uint64_t> &heard = listener.state->heard;
+                if (std::binary_search(heard.begin(), heard.end(), candidate.speaker)) {
+                    candidate.rank *= kIncumbentScale;
+                }
+                if (candidates.size() < cap) {
+                    candidates.push_back(candidate);
+                    std::push_heap(candidates.begin(), candidates.end(), ahead);
+                    continue;
+                }
+                _lastPassCapped = true;
+                if (ahead(candidate, candidates.front())) {
+                    std::pop_heap(candidates.begin(), candidates.end(), ahead);
+                    candidates.back() = candidate;
+                    std::push_heap(candidates.begin(), candidates.end(), ahead);
+                }
+            }
+        }
+
+        for (size_t i = 0; i < listenerCount; i++) {
+            Listener &listener = _listeners[i];
+            if (listener.candidates.empty()) {
                 continue;
             }
 
-            out.push_back(guid);
+            for (const Candidate &candidate : listener.candidates) {
+                out[candidate.speaker].push_back(listener.guid);
+            }
+
+            // Without a cap nobody is ever ranked, so there is nothing to remember.
+            if (cap != 0) {
+                std::vector<uint64_t> &heard = listener.state->heard;
+                heard.clear();
+                for (const Candidate &candidate : listener.candidates) {
+                    heard.push_back(candidate.speaker);
+                }
+                std::sort(heard.begin(), heard.end());
+                listener.state->heardPass = _relayPass;
+            }
         }
     }
 } // namespace Framework::Voice
