@@ -90,6 +90,14 @@ namespace NodeRuntimeTest {
 } // namespace NodeRuntimeTest
 
 MODULE(node_runtime, {
+    IT("sizes libuv's thread pool from the machine's threads, between 8 and 64", {
+        EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(0), 8);
+        EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(2), 8);
+        EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(8), 16);
+        EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(18), 36);
+        EQUALS(Framework::Scripting::NodeEngine::IoThreadsFor(64), 64);
+    });
+
 #ifndef _WIN32
     IT("starts its environments from Node's built-in snapshot", {
         Framework::Scripting::NodeEngine engine({});

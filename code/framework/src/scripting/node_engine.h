@@ -115,6 +115,13 @@ namespace Framework::Scripting {
         void RunUntil(std::chrono::steady_clock::time_point deadline);
 
         /**
+         * The threads libuv's pool gets (file system, DNS, crypto and zlib work of every runtime) on a machine with
+         * `hardwareThreads` of them, 0 when that is unknown: twice as many, between 8 and 64. Init() sets
+         * UV_THREADPOOL_SIZE to it unless the variable is already in the environment, whatever its value.
+         */
+        static int IoThreadsFor(unsigned hardwareThreads) noexcept;
+
+        /**
          * Pending uncaught error from process.on('uncaughtException') or
          * process.on('unhandledRejection'), queued while script runs in
          * Tick() or RunUntil() for deferred processing outside of V8/libuv

@@ -238,9 +238,24 @@ namespace Framework::Scripting {
         _initialized = false;
     }
 
+    int NodeEngine::IoThreadsFor(unsigned hardwareThreads) noexcept {
+        const unsigned known = hardwareThreads == 0 ? 4U : hardwareThreads;
+        return static_cast<int>(std::clamp(known * 2U, 8U, 64U));
+    }
+
     bool NodeEngine::InitializeNode() {
         if (_platformInitialized) {
             return true;
+        }
+
+        // Before anything of Node runs: libuv reads the variable when its pool is first used, and never again. One the
+        // operator set stays as it is, empty or invalid included: UV_ENOBUFS is a value too long for the buffer.
+        char ioThreads[16];
+        size_t ioThreadsSize = sizeof(ioThreads);
+        if (uv_os_getenv("UV_THREADPOOL_SIZE", ioThreads, &ioThreadsSize) == UV_ENOENT) {
+            if (uv_os_setenv("UV_THREADPOOL_SIZE", std::to_string(IoThreadsFor(std::thread::hardware_concurrency())).c_str()) != 0) {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("The size of libuv's thread pool could not be set; it keeps libuv's default of 4 threads");
+            }
         }
 
         // Build args from options
