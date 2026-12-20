@@ -79,7 +79,8 @@ namespace Framework::Voice {
         // What the relay forwards `talker`'s frames to right now: the table Update last published.
         // Rebuilt every kRecipientRefreshMs, on the next Update after anything that decides
         // audibility other than distance changes, and kRecipientTalkStartRefreshMs after the last
-        // rebuild once someone starts talking. Each listener gets at most GetMaxTalkersPerListener().
+        // rebuild once someone starts talking while the cap leaves a speaker out of some
+        // listener's set. Each listener gets at most GetMaxTalkersPerListener().
         std::vector<MafiaNet::RakNetGUID> GetRelayRecipients(uint64_t talker) const;
 
         // The relay, on RakPeer's network thread, for every ID_RAKVOICE_RELAY_DATA packet.
@@ -108,7 +109,8 @@ namespace Framework::Voice {
 
         // How many speakers the relay sends one listener at most, the nearest; 0 leaves only the
         // range. Server-side only: clients need not know. Defaults to kMaxRelayedTalkers; keep it
-        // below the clients' kMaxDecodedTalkers, or a client refuses the speakers past its decoders.
+        // below the clients' kMaxDecodedTalkers, or a client refuses the speakers past its
+        // decoders. 0 or a count from there up is applied, with a warning in the log.
         void SetMaxTalkersPerListener(uint32_t count);
         uint32_t GetMaxTalkersPerListener() const;
 

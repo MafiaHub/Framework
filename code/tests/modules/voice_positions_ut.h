@@ -466,34 +466,93 @@ MODULE(voice_positions, {
         EQUALS(relayed, false);
     });
 
+    // The rebuilds below are told from the periodic one by when they happen, so a run the machine
+    // stalled past the refresh interval proves nothing and is taken again.
+    const auto withinRefresh = [](std::chrono::steady_clock::time_point since) {
+        return (std::chrono::steady_clock::now() - since) < std::chrono::milliseconds(Framework::Voice::kRecipientRefreshMs);
+    };
+    constexpr int kTimedAttempts = 5;
+
     IT("gives a full listener a nearer talker soon after they start again, not a refresh later", {
         // Placed straight on the router: no avatar pass runs here to unplace them.
         const MafiaNet::PeerGuid listener   = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(901));
         const MafiaNet::PeerGuid farTalker  = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(902));
         const MafiaNet::PeerGuid nearTalker = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(903));
-        Framework::Voice::VoiceServer voice;
-        voice.SetMaxTalkersPerListener(1);
-        voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
-            router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(0, 0, 0));
-            router.SetPlayerPosition(static_cast<uint64_t>(farTalker), glm::vec3(4, 0, 0));
-            router.SetPlayerPosition(static_cast<uint64_t>(nearTalker), glm::vec3(1, 0, 0));
-        });
 
-        // The near talker has spoken before and gone quiet; the far one takes the slot.
-        relay(voice, nearTalker, nearTalker);
-        voice.Update();
-        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kTalkingTimeoutMs + 20));
-        voice.Update();
-        relay(voice, farTalker, farTalker);
-        voice.Update();
-        const bool farTakesTheSlot = relayedTo(voice, farTalker, listener) && !relayedTo(voice, nearTalker, listener);
+        bool timed           = false;
+        bool farTakesTheSlot = false;
+        bool nearTakesItBack = false;
+        for (int attempt = 0; attempt < kTimedAttempts && !timed; attempt++) {
+            Framework::Voice::VoiceServer voice;
+            voice.SetMaxTalkersPerListener(1);
+            voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+                router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(0, 0, 0));
+                router.SetPlayerPosition(static_cast<uint64_t>(farTalker), glm::vec3(4, 0, 0));
+                router.SetPlayerPosition(static_cast<uint64_t>(nearTalker), glm::vec3(1, 0, 0));
+            });
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kRecipientTalkStartRefreshMs + 10));
-        relay(voice, nearTalker, nearTalker);
-        voice.Update();
-        const bool nearTakesItBack = relayedTo(voice, nearTalker, listener) && !relayedTo(voice, farTalker, listener);
+            // The near talker has spoken before and gone quiet; the far one takes the slot.
+            relay(voice, nearTalker, nearTalker);
+            voice.Update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kTalkingTimeoutMs + 20));
+            voice.Update();
+            const auto built = std::chrono::steady_clock::now();
+            relay(voice, farTalker, farTalker);
+            voice.Update();
+            farTakesTheSlot = relayedTo(voice, farTalker, listener) && !relayedTo(voice, nearTalker, listener);
 
+            std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kRecipientTalkStartRefreshMs + 10));
+            relay(voice, nearTalker, nearTalker);
+            voice.Update();
+            nearTakesItBack = relayedTo(voice, nearTalker, listener) && !relayedTo(voice, farTalker, listener);
+            timed           = withinRefresh(built);
+        }
+
+        EQUALS(timed, true);
         EQUALS(farTakesTheSlot, true);
         EQUALS(nearTakesItBack, true);
+    });
+
+    IT("leaves the table to the refresh when a talker starts and no listener is over the cap", {
+        const MafiaNet::PeerGuid listener = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(911));
+        const MafiaNet::PeerGuid talker   = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(912));
+
+        bool timed      = false;
+        bool heardFirst = false;
+        bool notRebuilt = false;
+        for (int attempt = 0; attempt < kTimedAttempts && !timed; attempt++) {
+            Framework::Voice::VoiceServer voice;
+            voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+                router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(0, 0, 0));
+                router.SetPlayerPosition(static_cast<uint64_t>(talker), glm::vec3(1, 0, 0));
+            });
+
+            // The talker has spoken before and gone quiet.
+            relay(voice, talker, talker);
+            voice.Update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kTalkingTimeoutMs + 20));
+            voice.Update();
+
+            // A rule change rebuilds the table now, which starts the clock.
+            const auto built = std::chrono::steady_clock::now();
+            voice.SetMaxTalkersPerListener(Framework::Voice::kMaxRelayedTalkers);
+            voice.Update();
+            heardFirst = relayedTo(voice, talker, listener);
+
+            // The listener walks out of earshot, which only a rebuild notices. The talker starting
+            // again is no reason for one: with room for everybody, they already reach who they can.
+            voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+                router.SetPlayerPosition(static_cast<uint64_t>(listener), glm::vec3(5000, 0, 0));
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(Framework::Voice::kRecipientTalkStartRefreshMs + 10));
+            relay(voice, talker, talker);
+            voice.Update();
+            notRebuilt = relayedTo(voice, talker, listener);
+            timed      = withinRefresh(built);
+        }
+
+        EQUALS(timed, true);
+        EQUALS(heardFirst, true);
+        EQUALS(notRebuilt, true);
     });
 });

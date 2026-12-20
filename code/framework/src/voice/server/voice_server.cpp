@@ -21,6 +21,7 @@
 #include <utils/time.h>
 
 #include <iterator>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -148,8 +149,10 @@ namespace Framework::Voice {
         const int64_t sinceMs = nowMs - _relayTableBuiltAtMs;
         // A talker starting is not a rule change, so it waits out a shorter interval rather than
         // none: every start would otherwise cost a rebuild in a crowd. It lets a nearer newcomer
-        // take a full listener's slot without waiting for the refresh.
-        const bool due = _relayTableDirty || sinceMs >= static_cast<int64_t>(kRecipientRefreshMs) || (_talkerStarted && sinceMs >= static_cast<int64_t>(kRecipientTalkStartRefreshMs));
+        // take a full listener's slot without waiting for the refresh, so it counts only while the
+        // cap is leaving someone out: otherwise the newcomer already reaches everyone in range.
+        const bool talkStartDue = _talkerStarted && _router.WasLastRelayTableCapped() && sinceMs >= static_cast<int64_t>(kRecipientTalkStartRefreshMs);
+        const bool due          = _relayTableDirty || sinceMs >= static_cast<int64_t>(kRecipientRefreshMs) || talkStartDue;
         if (!due) {
             return;
         }
@@ -280,6 +283,11 @@ namespace Framework::Voice {
 
     void VoiceServer::SetMaxTalkersPerListener(uint32_t count) {
         const std::lock_guard lock(_mutex);
+        // Allowed, since a project may have its reasons, but said: past its decoders a client
+        // drops whoever arrives last, which is the choice this cap exists to make for it.
+        if (count == 0 || count >= kMaxDecodedTalkers) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Voice relays up to {} talkers per listener, but a client decodes {} at most", count == 0 ? "any number of" : std::to_string(count), kMaxDecodedTalkers);
+        }
         _router.SetMaxTalkersPerListener(count);
         InvalidateRecipients();
     }
