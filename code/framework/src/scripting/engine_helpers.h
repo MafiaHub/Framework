@@ -12,6 +12,8 @@
 
 #include <v8.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 
@@ -69,10 +71,68 @@ namespace Framework::Scripting {
         isolate->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8(isolate, message).ToLocalChecked()));
     }
 
+    // A string's UTF-8 into `out`, replacing its contents. One-byte ASCII is read in place; a string of at
+    // most 4096 units skips the length pass. Lone surrogates are replaced, as String::Utf8Value does, unless
+    // `flags` says otherwise (v8pp's conversion keeps them, for one).
+    inline void WriteUtf8(v8::Isolate *isolate, v8::Local<v8::String> string, std::string &out, int flags = v8::String::WriteFlags::kReplaceInvalidUtf8) {
+        constexpr size_t kSmallString = 4096;
+        const size_t length           = static_cast<size_t>(string->Length());
+        if (length == 0) {
+            out.clear();
+            return;
+        }
+        if (string->IsOneByte()) {
+            // Latin-1, which is UTF-8 only where it is ASCII. The view is not kept: it forbids a collection while it lives.
+            const v8::String::ValueView view(isolate, string);
+            if (view.is_one_byte()) {
+                const uint8_t *bytes = view.data8();
+                uint8_t seen         = 0;
+                for (size_t i = 0; i < length; ++i) {
+                    seen |= bytes[i];
+                }
+                if (seen < 0x80U) {
+                    out.assign(reinterpret_cast<const char *>(bytes), length);
+                    return;
+                }
+            }
+        }
+        // A UTF-16 unit is at most three bytes of UTF-8.
+        constexpr size_t kInlineUnits = 80;
+        if (length <= kInlineUnits) {
+            // Written here first, so a short string still fits std::string's own storage. Kept small: the copy that
+            // calls this recurses.
+            char buffer[kInlineUnits * 3];
+            out.assign(buffer, string->WriteUtf8V2(isolate, buffer, sizeof(buffer), flags));
+            return;
+        }
+        if (length <= kSmallString) {
+            out.resize_and_overwrite(length * 3, [&](char *data, size_t capacity) {
+                return string->WriteUtf8V2(isolate, data, capacity, flags);
+            });
+            return;
+        }
+        const size_t size = string->Utf8LengthV2(isolate);
+        out.resize(size);
+        string->WriteUtf8V2(isolate, out.data(), size, flags);
+    }
+
     // Any value as UTF-8 text, the way String(value) would read; empty when even that throws.
     inline std::string ToUtf8(v8::Isolate *isolate, v8::Local<v8::Value> value) {
-        v8::String::Utf8Value text(isolate, value);
-        return *text ? std::string(*text, text.length()) : std::string();
+        std::string text;
+        if (value.IsEmpty()) {
+            return text;
+        }
+        if (value->IsString()) {
+            WriteUtf8(isolate, value.As<v8::String>(), text);
+            return text;
+        }
+        v8::HandleScope handleScope(isolate);
+        v8::TryCatch tryCatch(isolate);
+        v8::Local<v8::String> string;
+        if (value->ToString(isolate->GetCurrentContext()).ToLocal(&string)) {
+            WriteUtf8(isolate, string, text);
+        }
+        return text;
     }
 
 } // namespace Framework::Scripting

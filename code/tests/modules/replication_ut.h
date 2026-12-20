@@ -80,6 +80,8 @@ namespace ReplicationTest {
     };
 } // namespace ReplicationTest
 
+#ifndef FW_REPLICATION_RIGS_ONLY
+
 MODULE(replication, {
     IT("admits a viewer by its filter: only, except and the followed player", {
         const MafiaNet::PeerGuid a = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(1));
@@ -526,3 +528,5 @@ MODULE(replication, {
         EQUALS(admitted, true);
     });
 });
+
+#endif // FW_REPLICATION_RIGS_ONLY

@@ -10,6 +10,7 @@
 
 #include "color.h"
 #include "quaternion.h"
+#include "value_classes.h"
 #include "vector2.h"
 #include "vector3.h"
 #include "vector4.h"
@@ -17,6 +18,7 @@
 #include "../value_transfer.h"
 
 #include <v8.h>
+#include <v8pp/class.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -37,11 +39,7 @@ namespace Framework::Scripting::Builtins {
      * themselves — see README.md. Counterpart to UnregisterAll.
      */
     inline void RegisterValueTypes(v8::Isolate *isolate, v8::Local<v8::Object> target) {
-        Vector2::Register(isolate, target);
-        Vector3::Register(isolate, target);
-        Vector4::Register(isolate, target);
-        Quaternion::Register(isolate, target);
-        Color::Register(isolate, target);
+        ValueClasses::Install(isolate, isolate->GetCurrentContext(), target);
     }
 
     // Drops every builtin type's cached class wrapper for this isolate, then everything v8pp holds for it

@@ -53,7 +53,7 @@ namespace Framework::Scripting {
 
         Kind kind = Kind::Undefined;
 
-        // Boolean; whether a BigInt is negative.
+        // Boolean; whether a BigInt is negative; whether a HostObject's type was registered with RegisterScriptType.
         bool boolean = false;
 
         // Number; Date as milliseconds since the epoch; RegExp flags.
@@ -107,6 +107,12 @@ namespace Framework::Scripting {
          * it: the framework registers its own types first, and a project's derived entities come after.
          */
         static void RegisterHostType(std::string name, HostCopy copy, HostRebuild rebuild);
+
+        /**
+         * The same for a type that is a class written in script: its instances carry no internal field, so `copy` is
+         * asked about every plain object before its properties are read, and must say no cheaply.
+         */
+        static void RegisterScriptType(std::string name, HostCopy copy, HostRebuild rebuild);
 
         // A copy holds at most this many values and this many bytes of strings and binary data. An object reached twice
         // is copied twice, so without a bound a few kilobytes of nested references would expand without end.

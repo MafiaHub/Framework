@@ -80,6 +80,13 @@ target_include_directories(FrameworkValueTransferBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkValueTransferBench Framework FrameworkServer libnode)
 target_compile_definitions(FrameworkValueTransferBench PRIVATE NODE_WANT_INTERNALS=1)
 
+# Not a test: what the scripting layer's hot paths cost, from starting a runtime to wrapping an entity
+# (see the file). Build it in RelWithDebInfo or Release.
+add_executable(FrameworkScriptingBench bench/scripting_bench.cpp)
+target_include_directories(FrameworkScriptingBench PRIVATE ../framework/src)
+target_link_libraries(FrameworkScriptingBench Framework FrameworkServer libnode)
+target_compile_definitions(FrameworkScriptingBench PRIVATE NODE_WANT_INTERNALS=1 FW_SCRIPTING_BENCH_RESOURCES="${CMAKE_CURRENT_BINARY_DIR}/scripting_bench_resources")
+
 # Not a test: what a log call costs its caller while the outputs keep up, fall behind and stall (see the
 # file). Build it in RelWithDebInfo or Release.
 add_executable(FrameworkLoggingBench bench/logging_bench.cpp)
@@ -106,7 +113,9 @@ endif()
 # the client runtime in its own process.
 add_executable(FrameworkClientScriptingTests client_scripting_ut.cpp
     # Fonts.register's checks, without the atlas it hands families to.
-    ../framework/src/integrations/client/scripting/builtins/fonts.cpp)
+    ../framework/src/integrations/client/scripting/builtins/fonts.cpp
+    # The transport half of the client, as for FrameworkTests: a client's world to wrap entities from.
+    ../framework/src/networking/network_client.cpp)
 target_include_directories(FrameworkClientScriptingTests PRIVATE . ../framework/src)
 if(WIN32)
     # Key.bind dispatch, without linking the rest of FrameworkClient.

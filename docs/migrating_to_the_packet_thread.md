@@ -409,8 +409,12 @@ tick thread; the entities it touches are reached through
 `WrapScriptPlayer` and `WrapScriptEntity` keep their signatures and are
 called on every thread that raises an event about an entity: the tick
 thread, the packet thread (from a handler, with a handle held or not) and
-the script thread, each in its own isolate. An override asks the world for
-no handle and guards any cache of its own. To choose a wrapper class by
+the script thread, each in its own isolate. The Framework keeps what they
+answer as the entity's one object in that isolate, so an override needs no
+cache of its own and is not asked each time; a mod's own events get the same
+object from `Instance::ScriptPlayer(isolate, id)` or
+`Builtins::Entity::Wrap<T>(isolate, id)`. An override asks the world for
+no handle and guards any cache it does keep. To choose a wrapper class by
 the entity's type it asks `world.TypeIdOf(id)`, which like `Exists` reads
 the table of ids and takes no entity lock:
 

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "scripting/builtins/builtins.h"
+#include "scripting/engine_helpers.h"
 #include "scripting/node_engine.h"
 #include "scripting/node_runtime.h"
 #include "scripting/value_transfer.h"
@@ -88,6 +89,49 @@ namespace ValueTransferTest {
         }
         context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "received"), rebuilt).Check();
         return "";
+    }
+
+    // What WriteUtf8 leaves in a string that held something else, for the string `expression` evaluates to.
+    static std::string Utf8Of(Pair &pair, const std::string &expression) {
+        v8::Isolate *isolate = pair.source->GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = pair.source->GetContext();
+        v8::Context::Scope contextScope(context);
+
+        v8::Local<v8::Value> value = v8::Script::Compile(context, v8::String::NewFromUtf8(isolate, ("(" + expression + ")").c_str()).ToLocalChecked()).ToLocalChecked()->Run(context).ToLocalChecked();
+        std::string out            = "what it held before";
+        Framework::Scripting::WriteUtf8(isolate, value.As<v8::String>(), out);
+        return out;
+    }
+
+    // `expression` through ToUtf8 and through V8's own Utf8Value, which it stands in for: "same", or both readings.
+    static std::string AgainstUtf8Value(Pair &pair, const std::string &expression) {
+        v8::Isolate *isolate = pair.source->GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = pair.source->GetContext();
+        v8::Context::Scope contextScope(context);
+        v8::TryCatch tryCatch(isolate);
+
+        v8::Local<v8::Value> value = v8::Script::Compile(context, v8::String::NewFromUtf8(isolate, ("(" + expression + ")").c_str()).ToLocalChecked()).ToLocalChecked()->Run(context).ToLocalChecked();
+        const std::string ours     = Framework::Scripting::ToUtf8(isolate, value);
+        if (tryCatch.HasCaught()) {
+            return "an exception was left pending";
+        }
+        const v8::String::Utf8Value theirs(isolate, value);
+        const std::string expected = *theirs ? std::string(*theirs, theirs.length()) : std::string();
+        return ours == expected ? "same" : "'" + ours + "' instead of '" + expected + "'";
+    }
+
+    static std::string Repeated(const std::string &unit, size_t count) {
+        std::string out;
+        for (size_t i = 0; i < count; ++i) {
+            out += unit;
+        }
+        return out;
     }
 } // namespace ValueTransferTest
 
@@ -205,9 +249,51 @@ MODULE(value_transfer, {
         STREQUALS(NodeTest::Eval(*pair.target, "JSON.stringify(received)").c_str(), "[[1,[2,[3,[]]]],[{\"id\":0,\"tags\":[\"a\",\"b\"]},{\"id\":1,\"tags\":[\"a\",\"b\"]},{\"id\":2,\"tags\":[\"a\",\"b\"]}]]");
     });
 
+    IT("gives an object nested in a record its names, the record's own among them", {
+        ValueTransferTest::Pair pair;
+        // The first object's names are made as they come, later objects' are kept: one name is in both.
+        STREQUALS(ValueTransferTest::Send(pair, "{ id: 1, inner: { id: 2, deeper: { id: 3, name: 'n' }, name: 'm' }, name: 'o', empty: {} }").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "JSON.stringify(received)").c_str(), "{\"id\":1,\"inner\":{\"id\":2,\"deeper\":{\"id\":3,\"name\":\"n\"},\"name\":\"m\"},\"name\":\"o\",\"empty\":{}}");
+    });
+
     IT("replaces a lone surrogate and keeps every other character", {
         ValueTransferTest::Pair pair;
         STREQUALS(ValueTransferTest::Send(pair, "{ text: 'caf\\u00e9 \\ud83d\\ude00 \\ud800!', ['\\u00fcber']: 1 }").c_str(), "");
         STREQUALS(NodeTest::Eval(*pair.target, "received.text === 'caf\\u00e9 \\ud83d\\ude00 \\ufffd!' && received['\\u00fcber'] === 1").c_str(), "true");
+    });
+
+    IT("writes a string's UTF-8 over what the output held", {
+        ValueTransferTest::Pair pair;
+        EQUALS(ValueTransferTest::Utf8Of(pair, "''") == std::string(), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'abc'") == std::string("abc"), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'a'.repeat(4096)") == std::string(4096, 'a'), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'a'.repeat(5000)") == std::string(5000, 'a'), true);
+        // One byte a character in V8, two in UTF-8.
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u00e9'") == std::string("\xC3\xA9"), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u65e5\\u672c'") == std::string("\xE6\x97\xA5\xE6\x9C\xAC"), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\ud800'") == std::string("\xEF\xBF\xBD"), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\ud83d\\ude00'") == std::string("\xF0\x9F\x98\x80"), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'a\\0b'") == std::string("a\0b", 3), true);
+    });
+
+    IT("writes a string that grows in UTF-8 whole, either side of the length it measures first", {
+        ValueTransferTest::Pair pair;
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u00e9'.repeat(4096)") == ValueTransferTest::Repeated("\xC3\xA9", 4096), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u00e9'.repeat(5000)") == ValueTransferTest::Repeated("\xC3\xA9", 5000), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u65e5'.repeat(4096)") == ValueTransferTest::Repeated("\xE6\x97\xA5", 4096), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u65e5'.repeat(5000)") == ValueTransferTest::Repeated("\xE6\x97\xA5", 5000), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'a'.repeat(4095) + '\\u00e9'") == std::string(4095, 'a') + "\xC3\xA9", true);
+        // Either side of the length written through the stack.
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u65e5'.repeat(80)") == ValueTransferTest::Repeated("\xE6\x97\xA5", 80), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\u65e5'.repeat(81)") == ValueTransferTest::Repeated("\xE6\x97\xA5", 81), true);
+        EQUALS(ValueTransferTest::Utf8Of(pair, "'\\ud800'.repeat(81)") == ValueTransferTest::Repeated("\xEF\xBF\xBD", 81), true);
+    });
+
+    IT("reads any value as text the way V8's Utf8Value does", {
+        ValueTransferTest::Pair pair;
+        for (const char *expression : {"'abc'", "''", "'caf\\u00e9 \\ud83d\\ude00 \\ud800!'", "'a\\0b'", "42", "-0.5", "undefined", "null", "true", "[1, [2, 3]]", "({})", "new Error('refused')", "12345678901234567890n",
+                 "({ toString() { return '\\u65e5\\u672c' } })", "({ toString() { throw new Error('no') } })", "Symbol('tag')", "Object.create(null)", "'x'.repeat(5000)"}) {
+            STREQUALS(ValueTransferTest::AgainstUtf8Value(pair, expression).c_str(), "same");
+        }
     });
 });

@@ -32,7 +32,7 @@ namespace Framework::Scripting {
 
         // The script is a call from the host: what it queues runs as it returns. Opened outside the try/catch so a
         // throwing nextTick callback is the runtime's uncaught error, not this script's failure.
-        const auto callbackScope = OpenCallbackScope(isolate);
+        const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
 
         v8::TryCatch tryCatch(isolate);
 

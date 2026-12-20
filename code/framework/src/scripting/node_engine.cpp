@@ -39,6 +39,15 @@ namespace {
     constexpr std::string_view kDefaultOffThreadRuntime = "tick";
     constexpr size_t kOffThreadRuntimesReserved         = 8;
 
+    // What every runtime but the engine's own is made with. The engine's own environment holds the inspector and the
+    // process state. File descriptors opened through fs.open() are tracked so freeing the environment closes them, as
+    // it does every other handle.
+    constexpr auto kRuntimeFlags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
+
+    // Engines that are initialised: the setup source they share keeps its spare environment while there is one.
+    // Engines are initialised and shut down on one thread, so neither this nor StopSpare() is reached by two at once.
+    size_t gInitializedEngines = 0;
+
     // Which off-thread runtime this thread bound, and in which engine's set: an engine that went away, or shut down,
     // leaves a set no later one has, so what is left here of it names nothing.
     struct OffThreadBinding {
@@ -114,6 +123,7 @@ namespace Framework::Scripting {
 
     std::unique_ptr<node::MultiIsolatePlatform> NodeEngine::_platform   = nullptr;
     std::shared_ptr<node::InitializationResult> NodeEngine::_initResult = nullptr;
+    std::unique_ptr<NodeSetupSource> NodeEngine::_setupSource           = nullptr;
     bool NodeEngine::_platformInitialized                               = false;
 
     NodeEngine::NodeEngine(const NodeEngineOptions &options): _options(options) {}
@@ -147,6 +157,10 @@ namespace Framework::Scripting {
         if (!CreateEnvironment()) {
             return ScriptingError::SCRIPTING_ENGINE_INIT_FAILED;
         }
+
+        // From the first resource on, each runtime's environment is made while the one before it runs.
+        _setupSource->KeepSpare(kRuntimeFlags);
+        ++gInitializedEngines;
 
         _initialized = true;
         return ScriptingError::SCRIPTING_NONE;
@@ -217,12 +231,33 @@ namespace Framework::Scripting {
         // Stops the environment with no V8 scope held, then disposes the isolate (embedtest.cc order).
         _runtime.reset();
 
+        // While V8 is certain to be there: nothing of the process tears it down before its last engine is gone.
+        if (--gInitializedEngines == 0) {
+            _setupSource->StopSpare();
+        }
+
         _initialized = false;
+    }
+
+    int NodeEngine::IoThreadsFor(unsigned hardwareThreads) noexcept {
+        const unsigned known = hardwareThreads == 0 ? 4U : hardwareThreads;
+        return static_cast<int>(std::clamp(known * 2U, 8U, 64U));
     }
 
     bool NodeEngine::InitializeNode() {
         if (_platformInitialized) {
             return true;
+        }
+
+        // Before anything of Node runs: libuv reads the variable when its pool is first used, and never again. One the
+        // operator set stays as it is, empty or invalid included: UV_ENOBUFS is a value too long for the buffer.
+        // Sized from what the process may use: its affinity and, on Linux, its cgroup's CPU quota.
+        char ioThreads[16];
+        size_t ioThreadsSize = sizeof(ioThreads);
+        if (uv_os_getenv("UV_THREADPOOL_SIZE", ioThreads, &ioThreadsSize) == UV_ENOENT) {
+            if (uv_os_setenv("UV_THREADPOOL_SIZE", std::to_string(IoThreadsFor(uv_available_parallelism())).c_str()) != 0) {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("The size of libuv's thread pool could not be set; it keeps libuv's default of 4 threads");
+            }
         }
 
         // Build args from options
@@ -252,6 +287,7 @@ namespace Framework::Scripting {
         _platform = node::MultiIsolatePlatform::Create(std::max(_options.platformThreads, 1));
         v8::V8::InitializePlatform(_platform.get());
         v8::V8::Initialize();
+        _setupSource = std::make_unique<NodeSetupSource>(_platform.get(), _initResult->args(), _initResult->exec_args());
 
         _platformInitialized = true;
 
@@ -269,14 +305,11 @@ namespace Framework::Scripting {
             error = "Node.js platform not initialized";
             return nullptr;
         }
-        // The engine's own environment holds the inspector and the process state. File descriptors opened through
-        // fs.open() are tracked so freeing the environment closes them, as it does every other handle.
-        const auto flags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
-        return NodeRuntime::Create(_platform.get(), _initResult->args(), _initResult->exec_args(), flags, kRuntimeBootstrap, error);
+        return NodeRuntime::Create(*_setupSource, _platform.get(), kRuntimeFlags, kRuntimeBootstrap, error);
     }
 
     bool NodeEngine::CreateEnvironment() {
-        _runtime = NodeRuntime::Create(_platform.get(), _initResult->args(), _initResult->exec_args(), node::EnvironmentFlags::kDefaultFlags, kRuntimeBootstrap, _lastError);
+        _runtime = NodeRuntime::Create(*_setupSource, _platform.get(), node::EnvironmentFlags::kDefaultFlags, kRuntimeBootstrap, _lastError);
         if (!_runtime) {
             return false;
         }
@@ -342,7 +375,7 @@ namespace Framework::Scripting {
             v8::HandleScope handleScope(isolate);
             v8::Local<v8::Context> context = _runtime->GetContext();
             v8::Context::Scope contextScope(context);
-            const auto callbackScope = OpenCallbackScope(isolate);
+            const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
             _interruptDrainFn.Get(isolate)->Call(context, v8::Undefined(isolate), 0, nullptr).FromMaybe(v8::Local<v8::Value>());
         }
 #endif
@@ -678,12 +711,11 @@ namespace Framework::Scripting {
         for (NodeRuntime *runtime : _ready) {
             ResourceRuntime *entry = nullptr;
             if (runtime != _runtime.get()) {
-                const std::shared_lock guard(_runtimeByIsolateMutex);
-                const auto it = _runtimeByIsolate.find(runtime->GetIsolate());
-                if (it == _runtimeByIsolate.end() || it->second->exited || it->second->retired) {
+                // Not entered, but the runtime is this thread's to free: its isolate is there to be read.
+                entry = EnteredRuntime(runtime->GetIsolate());
+                if (entry == nullptr || entry->exited || entry->retired) {
                     continue;
                 }
-                entry = it->second;
             }
             // One executing further up the stack cannot run its loop, and is not waited on either.
             if (!runtime->GetIsolate()->IsInUse()) {
@@ -855,11 +887,8 @@ namespace Framework::Scripting {
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         // A resource's runtime the caller is inside comes first, on any thread: one started from the tick thread
         // is set up there.
-        if (current != nullptr) {
-            const std::shared_lock guard(_runtimeByIsolateMutex);
-            if (_runtimeByIsolate.contains(current)) {
-                return current;
-            }
+        if (current != nullptr && EnteredRuntime(current) != nullptr) {
+            return current;
         }
         if (NodeRuntime *offThread = OffThreadRuntimeFor(current)) {
             return offThread->GetIsolate();
@@ -873,14 +902,8 @@ namespace Framework::Scripting {
         }
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         if (current != nullptr) {
-            // The caller is inside that runtime, so it is not freed under it once the table is let go.
-            ResourceRuntime *entered = nullptr;
-            {
-                const std::shared_lock guard(_runtimeByIsolateMutex);
-                const auto it = _runtimeByIsolate.find(current);
-                entered       = it != _runtimeByIsolate.end() ? it->second : nullptr;
-            }
-            if (entered != nullptr) {
+            // The caller is inside that runtime, so it is not freed under it.
+            if (const ResourceRuntime *entered = EnteredRuntime(current)) {
                 return entered->runtime->GetContext();
             }
         }
@@ -934,8 +957,9 @@ namespace Framework::Scripting {
             node::Stop(env);
         });
 
+        RuntimesByIsolate().Set(isolate, runtime);
         {
-            const std::unique_lock guard(_runtimeByIsolateMutex);
+            const std::lock_guard lock(_runtimeByIsolateMutex);
             _runtimeByIsolate[isolate] = runtime;
         }
         _resourceRuntimes[resourceName] = std::move(entry);
@@ -997,8 +1021,9 @@ namespace Framework::Scripting {
         }
         Builtins::UnregisterAll(isolate);
         ClearScriptingCatalog(isolate);
+        RuntimesByIsolate().Erase(isolate);
         {
-            const std::unique_lock guard(_runtimeByIsolateMutex);
+            const std::lock_guard lock(_runtimeByIsolateMutex);
             _runtimeByIsolate.erase(isolate);
         }
         _monitor.Untrack(isolate);
@@ -1041,9 +1066,24 @@ namespace Framework::Scripting {
     }
 
     std::string NodeEngine::GetResourceForIsolate(v8::Isolate *isolate) const {
-        const std::shared_lock guard(_runtimeByIsolateMutex);
+        // The caller is inside `isolate`, or on the thread that destroys runtimes: nothing else keeps the entry alive.
+        if (isolate == v8::Isolate::TryGetCurrent()) {
+            const ResourceRuntime *runtime = EnteredRuntime(isolate);
+            return runtime != nullptr ? runtime->resourceName : std::string();
+        }
+        const std::lock_guard lock(_runtimeByIsolateMutex);
         const auto it = _runtimeByIsolate.find(isolate);
         return it != _runtimeByIsolate.end() ? it->second->resourceName : std::string();
+    }
+
+    IsolateLocal<NodeEngine::ResourceRuntime> &NodeEngine::RuntimesByIsolate() {
+        static IsolateLocal<ResourceRuntime> runtimes;
+        return runtimes;
+    }
+
+    NodeEngine::ResourceRuntime *NodeEngine::EnteredRuntime(v8::Isolate *isolate) const {
+        ResourceRuntime *runtime = RuntimesByIsolate().Find(isolate);
+        return runtime != nullptr && runtime->engine == this ? runtime : nullptr;
     }
 
     NodeRuntime *NodeEngine::GetResourceRuntime(const std::string &resourceName) const {

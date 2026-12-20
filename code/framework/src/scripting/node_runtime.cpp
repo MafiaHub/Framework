@@ -8,64 +8,132 @@
 
 #include "node_runtime.h"
 
-#include "callback_scope.h"
+#include "isolate_data.h"
 #include "script_gate.h"
 
+#include <logging/logger.h>
 #include <utils/profiler.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
-#include <mutex>
-#include <unordered_map>
-
-namespace {
-    // Node's own scope on the runtime's environment, as Node opens around its callbacks and the platform's tasks:
-    // closing it runs the nextTick queue, the microtasks and the unhandled rejections. Node keeps the resource object
-    // by handle, so the caller's handle scope must outlive this, which every entry's does.
-    class NodeCallbackScope final: public Framework::Scripting::CallbackScope {
-      public:
-        NodeCallbackScope(node::Environment *env, v8::Isolate *isolate, Framework::Scripting::NodeRuntime *runtime): _ran {runtime}, _scope(env, v8::Object::New(isolate), {0, 0}) {}
-
-      private:
-        // Told once the scope has closed: the microtasks it runs then are script V8 reports no completed call for.
-        struct TellOnExit {
-            Framework::Scripting::NodeRuntime *runtime;
-            ~TellOnExit() {
-                runtime->ScheduleChanged();
-            }
-        } _ran;
-        node::CallbackScope _scope;
-    };
-} // anonymous namespace
+#include <atomic>
+#include <cstddef>
+#include <new>
 
 namespace Framework::Scripting {
     namespace {
         // A message per pause this long or longer: shorter scavenges would flood the timeline.
         constexpr double kGCReportMs = 1.0;
 
-        // V8 names only the isolate when a call completes. Runtimes are made and freed on the scripting thread, while
-        // a call completes on whichever thread made it: the tick and packet threads in their own runtimes. Hence
-        // the mutex, held for the table only.
-        std::mutex &RuntimesByIsolateMutex() {
-            static std::mutex mutex;
-            return mutex;
+        // What Node's bootstrap runs for an environment that does not own the process state, which Node leaves out
+        // of one it deserialises from its snapshot unless it is a worker's. Mirrors
+        // lib/internal/bootstrap/switches/does_not_own_process_state.js, with unavailable() of
+        // lib/internal/process/worker_thread_only.js and the error class of lib/internal/errors.js: to be checked
+        // against them whenever libnode is repinned. kIsNodeError is taken from an error of Node's own, and is what
+        // makes Node head the stack with the code; a Node that no longer has it under that name is reported through
+        // the function Create() leaves on process for the script to take. process.cwd is replaced from C++
+        // (ProcessCwd).
+        constexpr std::string_view kNoProcessStateSwitch = R"JS((() => {
+  const key = 'ERR_WORKER_UNSUPPORTED_OPERATION';
+  const symbolMissing = process._frameworkNodeErrorSymbolMissing;
+  delete process._frameworkNodeErrorSymbolMissing;
+  let kIsNodeError;
+  try {
+    Buffer.alloc('');
+  } catch (error) {
+    for (let proto = error; proto !== null && kIsNodeError === undefined; proto = Object.getPrototypeOf(proto)) {
+      kIsNodeError = Object.getOwnPropertySymbols(proto).find((symbol) => symbol.description === 'kIsNodeError');
+    }
+  }
+  class NodeError extends TypeError {
+    constructor(name) {
+      super(`${name} is not supported in workers`);
+      Error.captureStackTrace(this, NodeError);
+      this.code = key;
+    }
+    get ['constructor']() {
+      return TypeError;
+    }
+    toString() {
+      return `${this.name} [${key}]: ${this.message}`;
+    }
+  }
+  if (kIsNodeError !== undefined) {
+    Object.defineProperty(NodeError.prototype, kIsNodeError, { get() { return true; }, configurable: true });
+  } else if (typeof symbolMissing === 'function') {
+    symbolMissing();
+  }
+  function unavailable(name) {
+    function unavailableInWorker() {
+      throw new NodeError(name);
+    }
+    unavailableInWorker.disabled = true;
+    return unavailableInWorker;
+  }
+  const umask = process.umask;
+  process.abort = unavailable('process.abort()');
+  process.chdir = unavailable('process.chdir()');
+  process.umask = function wrappedUmask(mask) {
+    if (mask !== undefined) {
+      throw new NodeError('Setting process.umask()');
+    }
+    return umask(mask);
+  };
+  if (typeof process.setuid === 'function') {
+    for (const name of ['initgroups', 'setgroups', 'setegid', 'seteuid', 'setgid', 'setuid']) {
+      process[name] = unavailable(`process.${name}()`);
+    }
+  }
+})();)JS";
+
+        // Once per process: every environment of it comes from the same libnode.
+        void NodeErrorSymbolMissing(const v8::FunctionCallbackInfo<v8::Value> &) {
+            static std::atomic_flag warned;
+            if (!warned.test_and_set()) {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Node's errors no longer carry kIsNodeError: what process.chdir() and its like throw in a resource has its code, but no code in its stack. Check the process-state switch against this libnode");
+            }
         }
-        std::unordered_map<v8::Isolate *, Framework::Scripting::NodeRuntime *> &RuntimesByIsolate() {
-            static std::unordered_map<v8::Isolate *, Framework::Scripting::NodeRuntime *> runtimes;
+
+        // The working directory as the process has it now, as Node's own process.cwd is where the environment does
+        // not own the process state. The owner's, which the snapshot holds, remembers its first answer.
+        void ProcessCwd(const v8::FunctionCallbackInfo<v8::Value> &info) {
+            v8::Isolate *isolate = info.GetIsolate();
+            std::string path(1024, '\0');
+            size_t length = path.size();
+            int error     = uv_cwd(path.data(), &length);
+            if (error == UV_ENOBUFS) {
+                // length is now what the path needs, its terminator included.
+                path.resize(length);
+                error = uv_cwd(path.data(), &length);
+            }
+            if (error != 0) {
+                isolate->ThrowException(node::UVException(isolate, error, "uv_cwd"));
+                return;
+            }
+            info.GetReturnValue().Set(v8::String::NewFromUtf8(isolate, path.data(), v8::NewStringType::kNormal, static_cast<int>(length)).ToLocalChecked());
+        }
+
+        // V8 names only the isolate when a call completes. Runtimes are made and freed on the scripting thread, while
+        // a call completes on whichever thread made it: the tick and packet threads in their own runtimes.
+        IsolateLocal<NodeRuntime> &RuntimesByIsolate() {
+            static IsolateLocal<NodeRuntime> runtimes;
             return runtimes;
         }
+
+        static_assert(sizeof(node::CallbackScope) <= kCallbackScopeStorage && alignof(node::CallbackScope) <= alignof(std::max_align_t));
     } // namespace
 
-    std::unique_ptr<NodeRuntime> NodeRuntime::Create(node::MultiIsolatePlatform *platform, const std::vector<std::string> &args, const std::vector<std::string> &execArgs, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
-        // CommonEnvironmentSetup gives every runtime a fresh isolate and its own uv loop.
-        std::vector<std::string> errors;
-        auto setup = node::CommonEnvironmentSetup::Create(platform, &errors, args, execArgs, flags);
+    // For the tests, which declare it themselves: not part of what the header offers.
+    std::string_view NoProcessStateSwitch() {
+        return kNoProcessStateSwitch;
+    }
+
+    std::unique_ptr<NodeRuntime> NodeRuntime::Create(NodeSetupSource &source, node::MultiIsolatePlatform *platform, node::EnvironmentFlags::Flags flags, std::string_view bootstrap, std::string &error) {
+        // CommonEnvironmentSetup gives every runtime a fresh isolate and its own uv loop. One made ahead was made on
+        // another thread, which left the isolate; from here it is this thread's.
+        auto setup = source.Take(flags, error);
         if (!setup) {
-            error = "Failed to create Node.js environment setup";
-            for (const auto &err : errors) {
-                error += "\n" + err;
-            }
             return nullptr;
         }
 
@@ -78,24 +146,22 @@ namespace Framework::Scripting {
         runtime->_keepAlive = new uv_async_t();
         uv_async_init(runtime->_setup->event_loop(), runtime->_keepAlive, nullptr);
 
-        {
-            const std::lock_guard guard(RuntimesByIsolateMutex());
-            RuntimesByIsolate()[runtime->_isolate] = runtime.get();
-        }
+        // Node keeps nothing in an isolate's data slots, and this is where it is found out if that changes.
+        IsolateData::Attach(runtime->_isolate);
+        RuntimesByIsolate().Set(runtime->_isolate, runtime.get());
         runtime->_isolate->AddCallCompletedCallback(&NodeRuntime::OnCallCompleted);
         // Before it runs any script: a server with a script thread asks it for safe points.
         RegisterIsolate(runtime->_isolate);
-
-        // From here every entry into the runtime (a script, an event handler, another runtime's call) runs inside
-        // Node's scope, as its own callbacks do.
-        RegisterCallbackScope(runtime->_isolate, [env = runtime->_env, isolate = runtime->_isolate, self = runtime.get()] {
-            return std::make_unique<NodeCallbackScope>(env, isolate, self);
-        });
 
         v8::Locker locker(runtime->_isolate);
         v8::Isolate::Scope isolateScope(runtime->_isolate);
         v8::HandleScope handleScope(runtime->_isolate);
         v8::Context::Scope contextScope(runtime->_setup->context());
+
+        // From here every entry into the runtime (a script, an event handler, another runtime's call) runs inside
+        // Node's scope, as its own callbacks do.
+        runtime->_scopeResource.Reset(runtime->_isolate, v8::Object::New(runtime->_isolate));
+        RegisterCallbackScope(runtime->_isolate, runtime.get());
 
         // Every runtime pauses its own heap on this thread, so a long pause is a server tick lost to one resource.
         // The runtime outlives its isolate's last collection: the destructor disposes the isolate inside its body.
@@ -103,8 +169,39 @@ namespace Framework::Scripting {
         runtime->_isolate->AddGCPrologueCallback(&NodeRuntime::OnGCPrologue, runtime.get(), pauses);
         runtime->_isolate->AddGCEpilogueCallback(&NodeRuntime::OnGCEpilogue, runtime.get(), pauses);
 
-        const std::string source(bootstrap);
-        if (node::LoadEnvironment(runtime->_env, source.c_str()).IsEmpty()) {
+        v8::MaybeLocal<v8::Value> loaded;
+        // Node gives an environment made with kDefaultFlags the process state as well.
+        const bool ownsProcessState = (flags & (node::EnvironmentFlags::kDefaultFlags | node::EnvironmentFlags::kOwnsProcessState)) != 0;
+        if (source.UsesSnapshot() && !ownsProcessState) {
+            const std::string script = std::string(kNoProcessStateSwitch) + std::string(bootstrap);
+            // What the overload taking the script does, after process.cwd is replaced.
+            loaded = node::LoadEnvironment(runtime->_env, [&](const node::StartExecutionCallbackInfo &info) -> v8::MaybeLocal<v8::Value> {
+                v8::Isolate *isolate           = runtime->_isolate;
+                v8::Local<v8::Context> context = isolate->GetCurrentContext();
+                v8::Local<v8::Function> cwd;
+                if (!v8::FunctionTemplate::New(isolate, ProcessCwd, {}, {}, 0, v8::ConstructorBehavior::kThrow)->GetFunction(context).ToLocal(&cwd)) {
+                    return {};
+                }
+                cwd->SetName(v8::String::NewFromUtf8Literal(isolate, "cwd"));
+                if (info.process_object->Set(context, v8::String::NewFromUtf8Literal(isolate, "cwd"), cwd).IsNothing()) {
+                    return {};
+                }
+                v8::Local<v8::Function> symbolMissing;
+                if (!v8::Function::New(context, NodeErrorSymbolMissing).ToLocal(&symbolMissing) || info.process_object->Set(context, v8::String::NewFromUtf8Literal(isolate, "_frameworkNodeErrorSymbolMissing"), symbolMissing).IsNothing()) {
+                    return {};
+                }
+                v8::Local<v8::Value> main;
+                if (!v8::String::NewFromUtf8(isolate, script.c_str(), v8::NewStringType::kNormal, static_cast<int>(script.size())).ToLocal(&main)) {
+                    return {};
+                }
+                return info.run_cjs->Call(context, v8::Null(isolate), 1, &main);
+            });
+        }
+        else {
+            const std::string script(bootstrap);
+            loaded = node::LoadEnvironment(runtime->_env, script.c_str());
+        }
+        if (loaded.IsEmpty()) {
             error = "Failed to load Node.js environment";
             return nullptr;
         }
@@ -153,11 +250,12 @@ namespace Framework::Scripting {
 #endif
         LeaveSchedule();
         UnregisterCallbackScope(_isolate);
-        {
-            const std::lock_guard guard(RuntimesByIsolateMutex());
-            RuntimesByIsolate().erase(_isolate);
-        }
+        RuntimesByIsolate().Erase(_isolate);
         UnregisterIsolate(_isolate);
+        {
+            const v8::Locker locker(_isolate);
+            _scopeResource.Reset();
+        }
 
         // CommonEnvironmentSetup's teardown runs the loop until the platform lets go of the isolate, which takes at
         // least one run, and that run frees this handle. Left open, it would keep that run waiting and the loop from
@@ -170,8 +268,10 @@ namespace Framework::Scripting {
         // Per embedtest.cc: stop with no V8 scope held, then let CommonEnvironmentSetup free the
         // environment (which stops its workers), dispose the isolate and close the loop.
         node::Stop(_env);
-        _env     = nullptr;
-        _isolate = nullptr;
+        // What runs as the environment is freed still reads the isolate's block: freed after the isolate.
+        const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
+        _env                                    = nullptr;
+        _isolate                                = nullptr;
         _setup.reset();
     }
 
@@ -238,7 +338,17 @@ namespace Framework::Scripting {
         // A call that entered through raw V8, past the framework's entries, ran with no Node callback scope, so the
         // process.nextTick callbacks it queued wait for one to close; a microtask checkpoint alone never runs them.
         // Closing this empty scope runs the nextTick queue, the microtasks and pending unhandled rejections.
-        node::CallbackScope scope(_env, v8::Object::New(_isolate), {0, 0});
+        node::CallbackScope scope(_env, &_scopeResource, {0, 0});
+    }
+
+    void NodeRuntime::OpenScope(void *storage) {
+        new (storage) node::CallbackScope(_env, &_scopeResource, {0, 0});
+    }
+
+    void NodeRuntime::CloseScope(void *storage) {
+        static_cast<node::CallbackScope *>(storage)->~CallbackScope();
+        // The microtasks the scope ran as it closed are script V8 reports no completed call for.
+        ScheduleChanged();
     }
 
     void NodeRuntime::RunLoop() {
@@ -270,13 +380,7 @@ namespace Framework::Scripting {
 
     void NodeRuntime::OnCallCompleted(v8::Isolate *isolate) {
         // The runtime of the isolate this thread is inside, which nobody frees meanwhile.
-        NodeRuntime *runtime = nullptr;
-        {
-            const std::lock_guard guard(RuntimesByIsolateMutex());
-            const auto it = RuntimesByIsolate().find(isolate);
-            runtime       = it != RuntimesByIsolate().end() ? it->second : nullptr;
-        }
-        if (runtime != nullptr) {
+        if (NodeRuntime *runtime = RuntimesByIsolate().Find(isolate)) {
             runtime->_entered = true;
             runtime->ScheduleChanged();
         }

@@ -192,6 +192,13 @@ MODULE(function_references, {
         STREQUALS(NodeTest::Eval(*pair.caller, "const r = api.add(2); [r.total, r.where, typeof secret].join('|')").c_str(), "42|number|undefined");
     });
 
+    IT("passes every argument of a call, however many", {
+        FunctionReferencesTest::Pair pair;
+        STREQUALS(FunctionReferencesTest::Export(pair, "{ join(...parts) { return parts.length + ':' + parts.join('') } }").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.caller, "[api.join(), api.join(1), api.join(1, 2, 3, 4, 5, 6, 7, 8), api.join(1, 2, 3, 4, 5, 6, 7, 8, 9), api.join(...Array.from({ length: 40 }, (_, i) => i % 10))].join('|')").c_str(),
+            "0:|1:1|8:12345678|9:123456789|40:0123456789012345678901234567890123456789");
+    });
+
     IT("passes callbacks both ways and brings a function home as itself", {
         FunctionReferencesTest::Pair pair;
         NodeTest::Eval(*pair.owner, "globalThis.marker = function marker() {}");
@@ -350,6 +357,35 @@ MODULE(function_references, {
         EQUALS(pair.TickUntil("out !== ''"), true);
         STREQUALS(NodeTest::Eval(*pair.caller, "out").c_str(), "owner stopped before the call finished");
     });
+    IT("knows a runtime that also takes part in another set of references", {
+        FunctionReferencesTest::Pair pair;
+        Framework::Scripting::FunctionReferences second;
+        v8::Isolate *isolate = pair.caller->GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Context::Scope contextScope(pair.caller->GetContext());
+
+        // The isolate names the set it joined first; the second finds it all the same.
+        const uint32_t id = second.AddRuntime(isolate, pair.caller->GetContext(), "caller");
+        EQUALS(second.FindRuntime(isolate), id);
+        EQUALS(pair.references->FindRuntime(isolate), pair.callerId);
+        EQUALS(second.CopyArguments(isolate, {v8::Number::New(isolate, 1)}).has_value(), true);
+        EQUALS(pair.references->CopyArguments(isolate, {v8::Number::New(isolate, 1)}).has_value(), true);
+
+        second.RemoveRuntime(id);
+        EQUALS(second.FindRuntime(isolate), 0u);
+        EQUALS(pair.references->CopyArguments(isolate, {v8::Number::New(isolate, 1)}).has_value(), true);
+    });
+
+    IT("does not know an isolate that has gone, asked by its address", {
+        FunctionReferencesTest::Pair pair;
+        v8::Isolate *gone = pair.owner->GetIsolate();
+        EQUALS(pair.references->FindRuntime(gone), pair.ownerId);
+        pair.StopOwner();
+        EQUALS(pair.references->FindRuntime(gone), 0u);
+    });
+
     IT("calls a method sent on an object with that object as this", {
         FunctionReferencesTest::Pair pair;
         STREQUALS(FunctionReferencesTest::Export(pair, "{ balance: 10, getBalance() { 'use strict'; return this.balance; }, nested: { name: 'inner', who() { 'use strict'; return this.name; } }, list: [function () { 'use strict'; return Array.isArray(this); }] }").c_str(), "");

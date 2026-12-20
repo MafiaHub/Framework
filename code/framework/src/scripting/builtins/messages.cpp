@@ -446,7 +446,7 @@ namespace Framework::Scripting::Builtins {
             v8::Local<v8::Context> context = request.context.Get(isolate);
             v8::Context::Scope contextScope(context);
             // The requester's continuations run as this closes, so no lock of this class may be held here.
-            const auto callbackScope = OpenCallbackScope(isolate);
+            const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
             settle(isolate, context, request.resolver.Get(isolate));
         }
         if (monitor) {

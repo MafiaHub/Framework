@@ -90,6 +90,26 @@ a worker thread; what changes is that the worker now dies with its resource.
   Every further environment is created with `kNoCreateInspector`: Node allows
   one inspector agent per process and asserts on a second. A sandboxed engine
   applies its sandbox to every resource's environment, not only its own.
+- An environment starts from Node's built-in startup snapshot
+  (`NodeSetupSource`, `scripting/node_setup.h`), which takes most of the
+  bootstrap out of creating it. `libnode.dll` does not export the snapshot's
+  class, so on Windows every environment runs the full bootstrap. Elsewhere
+  libnode has to be built with its snapshot, as the pinned one is: Node
+  aborts when asked for an environment from a snapshot it was built without.
+  Node gives every isolate of a process the snapshot blob of the first
+  isolate created, because V8 shares its read-only heap between them, and a
+  first isolate created without the blob makes a later start from the
+  snapshot fatal. So the first environment is made alone and decides for the
+  process: if the snapshot gives none that once, all are bootstrapped. Node
+  leaves the switch that denies process state out of an environment it
+  deserialises, unless the environment is a worker's, so `NodeRuntime::Create`
+  applies a copy of it (`kNoProcessStateSwitch` in `node_runtime.cpp`). The
+  copy mirrors Node's `does_not_own_process_state.js` and has to be checked
+  against it whenever libnode is repinned.
+- The next resource's environment is made ahead, on a thread of its own, while
+  the server runs: nothing of what making one costs depends on the resource
+  that will use it. A resource that starts takes the spare and the thread
+  makes another. On every platform, with or without the snapshot.
 - A resource's runtime is created when the resource starts and destroyed after
   its `resourceStop` handlers settle. A runtime stopped from inside itself (a
   resource stopping itself, one it is waiting on, or one stopped by another
@@ -139,8 +159,8 @@ is copied out of one isolate and rebuilt in the other:
 | `undefined`, `null`, booleans, numbers, bigints, strings | the same value |
 | arrays, plain objects | copies, with cycles rejected |
 | `Date`, `Map`, `Set`, `ArrayBuffer`, typed arrays | copies |
-| framework value types (`Vector3`, `Quaternion`, `Color`, ...) | the same type, by value |
-| framework entities (`Player`, ...) | the same entity, wrapped again |
+| framework value types (`Vector3`, `Quaternion`, `Color`, ...) | the receiving resource's class of the same name, by value; the components cross as doubles, and an instance of a script's subclass arrives as the base class. One holding a component that is not a number crosses as a plain object |
+| framework entities (`Player`, ...) | the same entity, wrapped again: a new object each time, not the one the receiving resource is otherwise given for that entity |
 | functions | a callable reference into the owning resource |
 | instances of a resource's own classes | plain objects; the prototype does not cross |
 | symbols, promises, cycles, weak collections | refused, with the path to the value |
@@ -225,6 +245,128 @@ that is executing and values built in the host are copied into resources:
 This is a scripting-layer change and a minor version bump under the versioning
 rules.
 
+### Start-up, entity objects and value types
+
+How runtimes start, how an entity reaches a script and how the value types are
+bound are all built for speed (figures under "Cost per runtime" below and in
+`code/tests/bench/scripting_bench.cpp`). Little of it shows. What does, for a
+resource, on the server unless said otherwise. The client, out of scope for
+the rest of this document, shares the items on entity objects, on the value
+types and what a script can tell of them, on natives that take a vector and on
+client timers; the others are Node's and the server's alone.
+
+- **An entity is one object.** Whatever hands a script an entity (an event
+  argument, `Players`, a query, `entityStateChange`, `entity.state`) hands it
+  the same object each time, per runtime, so `a === b` holds and a property a
+  script set on it is still there. The object is kept until the entity is
+  destroyed, or on the client until it streams out; an entity that streams
+  in again is given a new one. Not covered: a handle that came from another resource (the table
+  above), what `new Entity(id)` makes in a script, and a wrapper of an entity
+  that is already gone.
+- **`Vector2`, `Vector3`, `Vector4`, `Quaternion` and `Color` are JavaScript
+  classes**, on the client too. Their components are doubles while they are in
+  script (`v.x = 0.1; v.x === 0.1`) and become floats when a native takes
+  them. They are own enumerable data fields: `Object.keys(v)` lists them and
+  `{...v}` copies them, as a plain object.
+- **A native that takes a vector takes an instance of the class**, a script's
+  subclass included, and answers a plain `{x, y, z}` with a `TypeError`;
+  natives bound with the `glm` types accept any object with the fields. A
+  component that is not a number is refused with a `TypeError` when the value
+  reaches the native, not when it is assigned. `NaN` and the infinities are
+  numbers and pass. Two forms answer differently: a native whose parameter
+  is a `std::optional` of a vector refuses a value of another type with a
+  plain `Error`, and one whose parameter is a `std::variant` with a vector
+  among its alternatives no longer takes the vector at all (a known
+  limitation of v8pp, below).
+- **What else a script can tell of the value types.** An error a vector's
+  method throws has frames of `framework:value_classes` in its stack, above
+  the script's own. `console.log(v)` and `util.inspect(v)` on the server show
+  the fields (`Vector3 { x: 1, y: 2, z: 3 }`). The methods and `length`
+  compute in doubles, so results differ from the float ones in the last
+  digits. A frozen vector's mutating methods (`add`, `normalize`, ...) throw
+  a `TypeError`, as assigning to its fields does in strict code. Own
+  properties a script added to a vector do not cross to another resource:
+  only the components do.
+- **`process.cwd()`** in a resource is the process's working directory at the
+  time of the call, not the one the resource started in. `process.chdir()`
+  stays refused there.
+- **`UV_THREADPOOL_SIZE`** is set to twice the processors the server may use
+  (its affinity and, on Linux, its cgroup's CPU quota counted), no fewer than
+  8 and no more than 64, unless the server's environment has the variable
+  already, whatever its value. It shows in `process.env` and child processes
+  inherit it.
+- **`async_hooks.executionAsyncResource()`** inside a call the host makes into
+  a runtime (an event handler, an export called from another resource) is one
+  object shared by every such call into that runtime, not one per call.
+  `AsyncLocalStorage` does not use it, unless Node runs with
+  `--no-async-context-frame` (which `NODE_OPTIONS` can carry): there
+  `enterWith()` keeps its store on that object, so a store entered in one
+  host call would still be there in the next ones into that runtime. The
+  flag is not supported.
+- **Client timers** behave as before, except that two live timers never share
+  an id: not after the id counter wraps, and not after a timer callback
+  replaces the context (`V8Engine::ResetContext`).
+
+And for a project's C++:
+
+- **Raise events with the entity's one object.** `Instance::ScriptPlayer(isolate,
+  id)` on the server gives the object the Framework's own events carry, which
+  is what `WrapScriptPlayer` answered for that player before or answers now.
+  For any handle class, `Builtins::Entity::Wrap<T>(isolate, id)` does the
+  same. A wrapper built directly (`T::GetClass(isolate).import_external(...)`,
+  `v8pp::class_<T>::create_object`) still works and is a new object each time.
+- **`WrapScriptPlayer` and `WrapScriptEntity` overrides stay as they are.**
+  The Framework keeps what they answer. `WrapScriptPlayer` may be called for
+  an object that is then discarded: when a collection wrapped the player
+  first, it is asked once, for that player and runtime, to compare classes. An
+  override whose class differs from the one the collection wraps replaces the
+  kept object each time one follows the other; have both wrap the same class.
+- **The value types are not v8pp classes.** This is a source break:
+  `Vector3::GetClass` is gone, and `v8pp::class_<Vector3>` (its
+  `unwrap_object`, `import_external` and the rest) no longer compiles for the
+  five types, with a message naming what to use instead. A bound function
+  cannot take a `Vector3 *` or a non-const `Vector3 &`. Take and return the
+  types by value (or `const &`), or from a raw callback use
+  `ValueClasses::Read` and `Vector3::NewInstance`
+  (`scripting/builtins/README.md`, "Value types"). `NewInstance` never
+  returns an empty handle: where script cannot run (the stack at its limit,
+  an isolate being terminated) it builds the instance without.
+- **A `std::variant` parameter with a value type among its alternatives
+  still builds and no longer takes it.** For an object, v8pp's variant
+  converter tries only the alternatives that are wrapped classes, so a
+  vector passed to `std::variant<Vector3, double>` throws `Error: Unable to
+  convert argument to variant.`, where it was accepted before. Until
+  MafiaHub's v8pp handles it, bind the vector and the other types as
+  separate overloads or take a `v8::Local<v8::Value>`. A wrong-typed
+  argument for a `std::optional<Vector3>` parameter is v8pp's plain `Error`,
+  not a `TypeError`.
+- **Isolate data slot 2 is the Framework's.** `Scripting::kIsolateDataSlot`
+  (`scripting/isolate_data.h`) names the `v8::Isolate::SetData` slot the
+  Framework keeps its own state of an isolate in; v8pp is built to use slot
+  3 and Node uses none, so slots 0 and 1 are free for a mod. Setting up an
+  isolate aborts if the slot is already taken. `Scripting::IsolateLocal<T>`
+  is how that state is keyed: a pointer per isolate, read from the isolate
+  itself, so a lookup takes no lock on any thread and costs the same
+  whichever isolate the thread asked about last. `Find` reads the isolate,
+  so the caller is inside it; `Erase` may be given an isolate that is
+  already gone. An isolate the Framework did not create gets its block the
+  first time a Framework handle class is used in it. `Builtins::UnregisterAll`
+  lets that block go: it is freed there, or, while something is still kept
+  in it (a runtime of `FunctionReferences`, a callback scope host), when the
+  last of those is taken back. A process may make 256 `IsolateLocal`
+  (`IsolateData::kKeys`), handle classes included, and aborts at start past
+  that.
+- **Open a Node callback scope with `Scripting::CallbackScopeGuard`**
+  (`scripting/callback_scope.h`), an object on the stack, where `EngineScope`
+  is not used. `OpenCallbackScope(isolate)` still compiles and does the same
+  through an allocation of the guard; it now returns a
+  `std::unique_ptr<CallbackScopeGuard>`, under the old name `CallbackScope`.
+  What an engine of your own used to say how its scope opens no longer
+  compiles: `CallbackScopeOpener` is gone, `CallbackScope` is a final class
+  nothing derives from, and `RegisterCallbackScope` takes a
+  `CallbackScopeHost *` (implement `OpenScope` and `CloseScope`) in place of
+  the opener function.
+
 ### Monitoring resources
 
 `ResourceMonitor` (`scripting/resource_monitor.h`) charges script time to the
@@ -294,19 +436,43 @@ It runs on the main thread only.
 - **Inspector.** Only one environment can own it. Debugging a resource needs
   either the inspector attached to that resource's environment on demand, or
   Node's worker-style inspector parent handles.
-- **Cost per runtime.** Each environment pays for an isolate and Node's
-  bootstrap. Measured on Apple Silicon (release build, 30 trivial resources):
-  about 15 ms to start a resource, 6.4 MB of resident memory each, and 0.2 ms
-  to stop one. Idle, a resource costs nothing: on Windows (RelWithDebInfo),
+- **Cost per runtime.** Each environment pays for an isolate and, where there
+  is no snapshot, Node's bootstrap. Measured on Apple Silicon (RelWithDebInfo,
+  `build/bin/FrameworkScriptingBench`, on a machine doing other work):
+  creating and destroying a runtime takes 2.65 ms, and 3.10 ms from the
+  snapshot without an environment made ahead. Fully bootstrapped it took
+  14.37 ms on that machine. Windows still runs the full bootstrap, since
+  libnode.dll does not export the snapshot; what a runtime costs there, with
+  its environment made ahead, is not measured. Memory per resource has not been
+  measured since environments start from the snapshot. Idle, a resource costs
+  nothing: on Windows (RelWithDebInfo),
   60 resources holding a timer or nothing add under 3 ms of scripting-thread
   time a second, where ticking every runtime and visiting every live loop each
   millisecond cost about 90 ms. On Windows each runtime also has a watcher
-  thread, blocked on its loop's port while there is no I/O. A server with 200
-  resources would spend about 3 s starting them and 1.3 GB holding them. Starting from a
-  Node snapshot could cut the bootstrap: node.h has the embedder API for it
-  (`CommonEnvironmentSetup::CreateFromSnapshot`, `EmbedderSnapshotData`),
-  marked experimental, and it is not measured yet. Still to measure on Windows
-  and Linux servers.
+  thread, blocked on its loop's port while there is no I/O. The snapshot API
+  (`CommonEnvironmentSetup::CreateFromSnapshot`, `EmbedderSnapshotData`) is
+  marked experimental in node.h. Start-up and memory are still to measure on
+  Windows and Linux servers.
+- **Cost per call.** From the same bench and machine, before and after the
+  work described under "Start-up, entity objects and value types":
+
+  | | Before | After |
+  | --- | --- | --- |
+  | event, handler in the same resource | ~190 ns | ~137 ns |
+  | event, handler in another resource | ~650 ns | ~460 ns |
+  | export call, two numbers | ~635 ns | ~440 ns |
+  | export call, a record | ~1025 ns | ~830 ns |
+  | the same entity wrapped again | 163 ns | ~96 ns |
+  | `new Vector3(1, 2, 3)` | 158 ns | 4.6 ns |
+  | `a.add(b)` | 128 ns | 2.0 ns |
+  | reading `v.x` | 55 ns | 0.5 ns |
+  | a native returning a `Vector3` | ~165 ns | 44 ns |
+  | a native taking a `Vector3` | 57 ns | 85 ns |
+
+  The figures come from several runs on a machine whose runs differ by about
+  10%, so only the larger differences mean anything. A native taking a vector
+  is slower: it reads three fields where it used to unwrap a pointer. Not
+  measured on Windows or Linux.
 - **Worker permission.** FiveM refuses workers unless the operator names the
   resource. Whether to do the same is a security decision; adding it later
   breaks servers that already rely on workers.

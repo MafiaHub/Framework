@@ -14,6 +14,7 @@ set(FRAMEWORK_SRC
     src/utils/task_scheduler.cpp
     src/utils/thread_budget.cpp
     src/utils/world_lock.cpp
+    src/utils/stack_thread.cpp
     src/utils/command_listener.cpp
     src/utils/command_processor.cpp
     src/utils/crypto.cpp
@@ -43,11 +44,14 @@ set(FRAMEWORK_SRC
     # JavaScript scripting engine base and builtins (used by both client and server)
     # Note: node_engine.cpp and v8_engine.cpp are in OBJECT libraries due to special compile flags
     src/scripting/engine.cpp
+    src/scripting/isolate_data.cpp
     src/scripting/script_gate.cpp
     src/scripting/value_transfer.cpp
     src/scripting/function_references.cpp
     src/scripting/resource_monitor.cpp
     src/scripting/builtins/builtins.cpp
+    src/scripting/builtins/wrapper_cache.cpp
+    src/scripting/builtins/value_classes.cpp
     src/scripting/builtins/vector2.cpp
     src/scripting/builtins/vector3.cpp
     src/scripting/builtins/vector4.cpp
@@ -333,7 +337,7 @@ option(FW_NODE_INSPECTOR "Enable Node.js inspector for script debugging" OFF)
 if(LIBNODE_AVAILABLE)
     # This is separate because it needs NODE_WANT_INTERNALS and libuv headers which
     # cause Windows SDK errno conflicts (EINVAL/ERANGE undefined) when applied to PCH.
-    add_library(FrameworkNodeEngine OBJECT src/scripting/node_engine.cpp src/scripting/node_runtime.cpp)
+    add_library(FrameworkNodeEngine OBJECT src/scripting/node_engine.cpp src/scripting/node_runtime.cpp src/scripting/node_setup.cpp)
 
     # Apply the same shared dependencies as Framework
     target_include_directories(FrameworkNodeEngine PUBLIC
@@ -566,6 +570,14 @@ if(WIN32)
         target_link_options(FrameworkServer INTERFACE "/DEF:$<TARGET_PROPERTY:FrameworkServer,FW_NODE_API_DEF>")
         set_property(TARGET FrameworkServer APPEND PROPERTY INTERFACE_LINK_DEPENDS "$<BUILD_INTERFACE:${LIBNODE_NODE_API_DEF}>")
         install(FILES "${LIBNODE_NODE_API_DEF}" DESTINATION "${FW_SDK_SHARE_ARCH_DIR}")
+    endif()
+
+    # A server's tick thread is its main thread, and script runs there too, in that thread's own runtime. V8 lets a
+    # script go 984 KB down its thread's stack, and the linker gives the main thread 1 MB: every executable linking
+    # FrameworkServer reserves what the script threads are given instead (Utils::StackThread::kScriptStackBytes).
+    # Reserved, not committed, and also what a thread created without a size reserves.
+    if(TARGET FrameworkServer AND MSVC)
+        target_link_options(FrameworkServer INTERFACE "/STACK:4194304")
     endif()
 endif()
 
