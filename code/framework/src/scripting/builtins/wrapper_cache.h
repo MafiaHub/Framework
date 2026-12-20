@@ -59,8 +59,9 @@ namespace Framework::Scripting::Builtins {
         // How many entities the isolate has something cached for. With the isolate held; for tests.
         static size_t Count(v8::Isolate *isolate);
 
-        // Drops everything cached for the isolate. With the isolate held, before it is disposed and before v8pp's
-        // own cleanup.
+        // Drops everything cached for the isolate. With the isolate the calling thread's, before it is disposed and
+        // before v8pp's own cleanup; also when a handle class of the isolate is dropped or replaced (ClassCache),
+        // whose objects are dead from then on.
         static void UnregisterIsolate(v8::Isolate *isolate);
     };
 } // namespace Framework::Scripting::Builtins

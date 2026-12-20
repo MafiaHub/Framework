@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "builtins/wrapper_cache.h"
 #include "isolate_data.h"
 #include "scripting_catalog.h"
 
@@ -29,6 +30,10 @@ namespace Framework::Scripting {
     // looked up on every wrap and unwrap, in the isolate itself (IsolateLocal); it is built and dropped
     // outside the mutex that guards who owns it, and the reference handed out stays good until
     // that isolate is unregistered, whatever is added meanwhile.
+    //
+    // Dropping or replacing a class while its isolate lives follows v8pp destroying it (class_<H>::destroy), which
+    // frees the C++ handles behind its objects, and WrapperCache gives a cached object again without unwrapping it:
+    // so either drops everything the isolate has cached, of whichever class.
     template <typename H>
     class ClassCache final {
       public:
@@ -58,6 +63,9 @@ namespace Framework::Scripting {
                 replaced = std::exchange(_classes[isolate], std::move(cls));
                 _byIsolate.Set(isolate, &added);
             }
+            if (replaced) {
+                Builtins::WrapperCache::UnregisterIsolate(isolate);
+            }
             return added;
         }
 
@@ -73,6 +81,7 @@ namespace Framework::Scripting {
                 _classes.erase(it);
                 _byIsolate.Erase(isolate);
             }
+            Builtins::WrapperCache::UnregisterIsolate(isolate);
         }
 
       private:

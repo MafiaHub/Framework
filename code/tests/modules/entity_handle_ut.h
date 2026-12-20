@@ -689,6 +689,30 @@ MODULE(entity_handle, {
         EQUALS(made, 2);
     });
 
+    // v8pp frees the handles behind a class's objects when the class is destroyed, and a cached object is given again
+    // without unwrapping.
+    IT("gives no object of a class that was destroyed and unregistered while its isolate lives", {
+        EntityWrapRig rig;
+        const uint64_t id = rig.world.server.Make();
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.first, id, "before");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.first, id, "again");
+        STREQUALS(NodeTest::Eval(*rig.first, "before === again").c_str(), "true");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.second, id, "other");
+
+        EntityWrapRig::In(*rig.first, [](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            v8pp::class_<Framework::Scripting::Builtins::Player>::destroy(isolate);
+            Framework::Scripting::Builtins::Player::UnregisterIsolate(isolate);
+        });
+        EQUALS(EntityWrapRig::Cached(*rig.first), 0u);
+        EQUALS(EntityWrapRig::Cached(*rig.second), 1u);
+
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.first, id, "after");
+        STREQUALS(NodeTest::Eval(*rig.first, "after === before").c_str(), "false");
+        STREQUALS(NodeTest::Eval(*rig.first, "after.id === " + std::to_string(id)).c_str(), "true");
+        EntityWrapRig::Keep<Framework::Scripting::Builtins::Player>(*rig.first, id, "kept");
+        STREQUALS(NodeTest::Eval(*rig.first, "after === kept").c_str(), "true");
+    });
+
     // Its old copy is still drawn, despawning, when the entity comes back into view as a new one with the same id.
     IT("keeps the object of an entity that streamed back in when its old copy is deleted", {
         flecs::world world;
