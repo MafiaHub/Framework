@@ -296,10 +296,12 @@ PostToScripts([this, guid = data.guid] {
 });
 ```
 
-- `PostToScripts(task)` queues `task` for the script thread, which looks at
-  its queue about every 2 ms between the scripts it runs. That is an
-  interval, not a deadline: a task waits behind the tasks queued before it
-  and behind a script that is in the middle of a long callback.
+- `PostToScripts(task)` queues `task` for the script thread and wakes it:
+  a script thread that is waiting for its runtimes to have work starts the
+  task at once (0.05 ms measured). One that is running scripts looks at its
+  queue every 2 ms between them. Neither is a deadline: a task waits behind
+  the tasks queued before it, behind a script that is in the middle of a
+  long callback, and behind a tick that has the world.
 - `RunOnScriptThread(task)` waits for it. From the tick thread the world may
   have changed when it returns. Like any wait for scripts, not with a handle
   held.
@@ -331,7 +333,8 @@ Two things are not supported:
 ### What it costs
 
 - An event raised by the tick or by a packet handler reaches its handlers
-  about 2 ms later when the script thread is idle, and later than that
+  when the script thread next has the world: at once when it is idle and no
+  tick is running, within 2 ms behind other scripts, and later than that
   behind a long callback. Its arguments are copied once more on the way.
 - A handler's answer to an asynchronous emit can no longer be read where it
   was raised; a synchronous emit waits for the script thread.
@@ -657,8 +660,8 @@ both changes in the same pass.
   it, from every connection.
 - The automatic replication worker count is one lower than before on the
   same host: the packet thread has a core.
-- One more scripting runtime, and the 2 ms an event takes to reach the
-  script thread now applies to events raised by RPC handlers.
+- One more scripting runtime, and the hop to the script thread now applies
+  to events raised by RPC handlers.
 - Nothing here has been measured under load yet.
 
 ## What still runs on the tick thread

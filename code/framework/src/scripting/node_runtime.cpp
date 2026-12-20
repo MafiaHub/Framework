@@ -386,6 +386,10 @@ namespace Framework::Scripting {
         }
     }
 
+    void NodeRuntime::Wake() {
+        uv_async_send(_keepAlive);
+    }
+
     int NodeRuntime::GetBackendFd() const {
         return uv_backend_fd(_setup->event_loop());
     }

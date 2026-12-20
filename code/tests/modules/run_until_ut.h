@@ -475,6 +475,59 @@ MODULE(run_until, {
         STREQUALS(errors[0].resourceName.c_str(), "thrower");
     });
 
+    IT("returns when another thread interrupts the wait, and at once when it was interrupted before", {
+        TestManagerHelper::Cleanup();
+        RunUntilTest::Rig rig;
+        EQUALS(rig.Start({}), true);
+        rig.engine.Tick();
+
+        // Nothing to run for two seconds: only the interrupt ends this.
+        std::thread other([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            rig.engine.Interrupt();
+        });
+        auto started = RunUntilTest::Clock::now();
+        rig.engine.RunUntil(started + std::chrono::seconds(2));
+        const auto interrupted = RunUntilTest::Clock::now() - started;
+        other.join();
+        EQUALS(interrupted < std::chrono::seconds(1), true);
+
+        // Asked before the wait began, as a task posted while the thread was busy elsewhere.
+        rig.engine.Interrupt();
+        started = RunUntilTest::Clock::now();
+        rig.engine.RunUntil(started + std::chrono::seconds(2));
+        EQUALS(RunUntilTest::Clock::now() - started < std::chrono::seconds(1), true);
+
+        // One interrupt ends one wait: the next lasts its time.
+        started = RunUntilTest::Clock::now();
+        rig.engine.RunUntil(started + std::chrono::milliseconds(100));
+        EQUALS(RunUntilTest::Clock::now() - started >= std::chrono::milliseconds(100), true);
+    });
+
+    IT("comes back after its slice while runtimes have work, and waits out the deadline when they have none", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("busy", R"(
+            globalThis.spin = () => { const again = () => { __record('spins', 1); setImmediate(again); }; again(); };
+        )");
+        RunUntilTest::Rig rig;
+        EQUALS(rig.Start({"busy"}), true);
+        rig.engine.Tick();
+
+        // Idle: the slice is for running, so the wait is the deadline's.
+        auto started = RunUntilTest::Clock::now();
+        rig.engine.RunUntil(started + std::chrono::milliseconds(100), std::chrono::milliseconds(2));
+        EQUALS(RunUntilTest::Clock::now() - started >= std::chrono::milliseconds(100), true);
+
+        // A runtime that always has an immediate due: back after the slice, long before the deadline.
+        TestManagerHelper::EvalIntIn(rig.engine, "busy", "spin(); 0");
+        started = RunUntilTest::Clock::now();
+        rig.engine.RunUntil(started + std::chrono::seconds(2), std::chrono::milliseconds(20));
+        const auto sliced = RunUntilTest::Clock::now() - started;
+        EQUALS(sliced >= std::chrono::milliseconds(20), true);
+        EQUALS(sliced < std::chrono::seconds(1), true);
+        EQUALS(TestManagerHelper::RecordedValue("spins"), 1);
+    });
+
     IT("stops a resource that exits while it runs between ticks", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("leaver", "globalThis.arm = () => setTimeout(() => process.exit(3), 20);");

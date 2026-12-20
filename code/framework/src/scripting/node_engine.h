@@ -23,9 +23,11 @@
 #include <node.h>
 #include <uv.h>
 
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -111,8 +113,18 @@ namespace Framework::Scripting {
          * as it is ready instead of at the next tick. The server calls this in place of sleeping between ticks. It starts
          * no script in the last millisecond and sleeps that out, and returns early while an uncaught error waits in
          * DrainPendingErrors(), so the error is handled before its runtime runs again.
+         *
+         * With a `slice`, it also returns once runtimes have had work for that long since it was called, for a caller
+         * that has other things to look at between scripts; waiting with nothing to run still lasts until `deadline`.
+         * Interrupt() ends either.
          */
-        void RunUntil(std::chrono::steady_clock::time_point deadline);
+        void RunUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice = std::chrono::steady_clock::duration::max());
+
+        /**
+         * Any thread: makes the RunUntil() in progress return without waiting out its deadline, or the next one
+         * return at once. For whoever has just given the engine's thread something else to do.
+         */
+        void Interrupt();
 
         /**
          * The threads libuv's pool gets (file system, DNS, crypto and zlib work of every runtime) on a machine with
@@ -395,6 +407,12 @@ namespace Framework::Scripting {
         // The loops this tick's poll found I/O ready in.
         std::vector<NodeRuntime *> _ioReady;
 #endif
+
+        // Set by Interrupt(), taken by the RunUntil() it ends.
+        std::atomic<bool> _interrupted {false};
+        // The runtime Interrupt() wakes: the engine's own, from when it can run until it is taken down.
+        std::mutex _wakeMutex;
+        NodeRuntime *_wakeTarget = nullptr;
 
         RunGate *_runGate = nullptr;
         // The gate turned the engine away during a wait or between runtimes: it no longer has the world.

@@ -16,7 +16,7 @@
 namespace Framework::Integrations::Server {
     namespace {
         // How long the script thread runs scripts before it looks at its task queue again: what a tick-thread
-        // event waits, at most, before its handlers start.
+        // event waits, at most, behind scripts that have work. With none to run it is woken by the post.
         constexpr auto kTaskLatency = std::chrono::milliseconds(2);
 
         // How long the script thread keeps the world, at most, when a tick comes back for it right after one the
@@ -74,6 +74,9 @@ namespace Framework::Integrations::Server {
         }
         _stop = true;
         _world.Close();
+        if (_hooks.wake) {
+            _hooks.wake();
+        }
         if (_thread.Joinable()) {
             _thread.Join();
         }
@@ -94,6 +97,10 @@ namespace Framework::Integrations::Server {
             task = nullptr;
             Checkpoint();
         });
+        // A script thread that waits for its runtimes to have work stops waiting.
+        if (_running && _hooks.wake) {
+            _hooks.wake();
+        }
     }
 
     void ScriptThread::Run(Task task) {
@@ -230,10 +237,10 @@ namespace Framework::Integrations::Server {
             if (!Checkpoint()) {
                 break;
             }
-            const auto until = std::min(nextRound, std::chrono::steady_clock::now() + kTaskLatency);
-            if (!_hooks.runUntil || !_hooks.runUntil(until)) {
+            if (!_hooks.runUntil || !_hooks.runUntil(nextRound, kTaskLatency)) {
+                // Nothing wakes this: the queue is looked at on a period until there is an engine to wait in.
                 Release();
-                std::this_thread::sleep_until(until);
+                std::this_thread::sleep_until(std::min(nextRound, std::chrono::steady_clock::now() + kTaskLatency));
             }
         }
         Release();

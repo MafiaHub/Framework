@@ -349,8 +349,11 @@ namespace Framework::Integrations::Server {
         hooks.round = [this] {
             ScriptRound();
         };
-        hooks.runUntil = [this](std::chrono::steady_clock::time_point until) {
-            return _scriptingModule->RunScriptsUntil(until);
+        hooks.runUntil = [this](std::chrono::steady_clock::time_point until, std::chrono::steady_clock::duration slice) {
+            return _scriptingModule->RunScriptsUntil(until, slice);
+        };
+        hooks.wake = [this] {
+            _scriptingModule->InterruptScripts();
         };
         _scriptThread->Start(std::move(hooks));
         std::string scriptingError;
