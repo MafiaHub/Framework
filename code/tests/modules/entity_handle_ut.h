@@ -700,6 +700,62 @@ MODULE(entity_handle, {
         EQUALS(made, 2);
     });
 
+    IT("keeps no object for an entity forgotten while it was made, though making it asked for another", {
+        Framework::Scripting::NodeEngine engine;
+        engine.Init();
+        std::string error;
+        std::unique_ptr<Framework::Scripting::NodeRuntime> runtime = engine.CreateRuntime(error);
+        const uint64_t id = 0x10000000bull, other = 0x10000000cull;
+        int asked = 0, made = 0;
+        bool otherKept = false;
+        {
+            v8::Isolate *isolate = runtime->GetIsolate();
+            v8::Locker locker(isolate);
+            v8::Isolate::Scope isolateScope(isolate);
+            v8::HandleScope handleScope(isolate);
+            v8::Context::Scope contextScope(runtime->GetContext());
+            const auto wrapOther = [&] {
+                return Framework::Scripting::Builtins::WrapperCache::Get(
+                    isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, other,
+                    [](v8::Local<v8::Object>) {
+                        return true;
+                    },
+                    [&]() -> v8::Local<v8::Value> {
+                        return v8::Object::New(isolate);
+                    });
+            };
+            bool forget     = true;
+            const auto wrap = [&] {
+                return Framework::Scripting::Builtins::WrapperCache::Get(
+                    isolate, Framework::Scripting::Builtins::WrapperCache::Family::Entity, id,
+                    [&](v8::Local<v8::Object>) {
+                        ++asked;
+                        return true;
+                    },
+                    [&]() -> v8::Local<v8::Value> {
+                        ++made;
+                        if (forget) {
+                            // The entity goes, and the request for another drops what was forgotten so far.
+                            Framework::Scripting::Builtins::WrapperCache::Forget(id);
+                            wrapOther();
+                        }
+                        return v8::Object::New(isolate);
+                    });
+            };
+            wrap();
+            forget = false;
+            // Nothing was kept, so nothing is asked whether it fits: it is made again.
+            wrap();
+            otherKept = wrapOther()->StrictEquals(wrapOther());
+        }
+        Framework::Scripting::Builtins::UnregisterAll(runtime->GetIsolate());
+        runtime.reset();
+        engine.Shutdown();
+        EQUALS(asked, 0);
+        EQUALS(made, 2);
+        EQUALS(otherKept, true);
+    });
+
     // v8pp frees the handles behind a class's objects when the class is destroyed, and a cached object is given again
     // without unwrapping.
     IT("gives no object of a class that was destroyed and unregistered while its isolate lives", {

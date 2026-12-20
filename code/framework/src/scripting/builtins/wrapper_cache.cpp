@@ -140,6 +140,14 @@ namespace Framework::Scripting::Builtins {
             nothingMade();
             return made;
         }
+        // Forgotten while `make` ran, and `make` may have asked for another entity, which dropped what was forgotten
+        // until then: kept now, nothing would drop it.
+        {
+            const std::lock_guard lock(wrappers.mutex);
+            if (!wrappers.cached.contains(id)) {
+                return made;
+            }
+        }
         // What `make` made has not been found fit for anything yet: the next request asks.
         Wrapper &wrapper = objects[id];
         wrapper.object.Reset(isolate, made.As<v8::Object>());
