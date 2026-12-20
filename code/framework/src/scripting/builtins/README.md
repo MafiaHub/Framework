@@ -79,22 +79,57 @@ what it needs, and nothing else diverges:
 
 `RegisterValueTypes` registers **only** the pure value types — its name says so.
 It is the counterpart to `UnregisterAll`, which additionally drops the handle
-types' cached class wrappers on isolate disposal.
+types' cached class wrappers and the cached entity objects (below) on isolate
+disposal.
+
+## Entity objects
+
+An entity has one script object per isolate. Hand an entity to script with
+`Entity::Wrap<T>(isolate, id)`, `T` being `Entity` or a handle derived from it,
+never with `import_external` or `create_object` directly: the script then meets
+the same object each time (`a === b`, and a property it set is still there).
+The objects live in `WrapperCache` (`wrapper_cache.h`), which holds them
+strongly.
+
+- **What goes through it**: `EntityCollection`, the `entity.state` bag (a family
+  of its own, one bag object per entity), `TextLabel`, the entity of
+  `entityStateChange` (`WrapEntityDefault`, or a game's `WrapScriptEntity`
+  through `Entity::WrapWith`) and the player of the server's events
+  (`Instance::ScriptPlayer`, which puts a game's `WrapScriptPlayer` through
+  `Player::WrapPlayer`).
+- **When an object is let go**: when its entity is destroyed on a server
+  (`Entity::ForgetDestroyed`, a flecs observer of the Framework's own, so the
+  game's `SetOnEntityDestroyed` callback stays the game's), when it streams out
+  on a client (`Entity::ForgetStreamedOut`), and when the isolate is
+  unregistered. `WrapperCache::Forget` enters no isolate: each one drops its
+  handles the next time it is asked for an object.
+- **When a cached object is replaced**: when it is not a `T` (an entity first
+  wrapped as the base class gives way to the derived class asked for later),
+  or, on a server, when it names an earlier entity of the same id. A script
+  that kept the replaced object keeps a working handle.
+- **What is not cached**: a wrapper of an id that names no entity, which is a
+  new object each time, since nothing would ever forget it; what
+  `new Entity(id)` makes in a script; a handle rebuilt from another resource
+  (`RegisterHandleTransfer`); and anything a mod builds with `import_external`
+  itself.
 
 ## Value types
 
 `Vector2/3/4`, `Quaternion` and `Color` are not v8pp classes. In script they are
 JavaScript classes, defined by the script in `value_classes.cpp` that
 `ValueClasses::Install` runs once per context: components are plain number
-fields (doubles), and every method is script, so `v.x` and `a.add(b)` never
-enter C++. The C++ types of the same names are what a bound function takes and
+fields (doubles), own and enumerable (`Object.keys(v)` lists them, `{...v}`
+copies them into a plain object), and every method is script, so `v.x` and
+`a.add(b)` never enter C++. The C++ types of the same names are what a bound function takes and
 returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
 `ValueClasses::New`).
 
 - **Binding a function** needs nothing special: take a `Vector3` by value or by
   `const &`, return one by value, or use the `glm` types. A `Vector3 *` or a
   non-const `Vector3 &` parameter does not build: there is no C++ object
-  behind the script's vector to point at.
+  behind the script's vector to point at. For the same reason the types have
+  no `GetClass`, and `v8pp::class_<Vector3>::unwrap_object` and
+  `import_external` do not apply to them.
 - **A `Vector3` parameter accepts instances of the class** (a script's subclass
   included) and refuses anything else with a `TypeError`. A **`glm::vec3`
   parameter accepts any object** with the fields, and reads a missing or
@@ -113,8 +148,9 @@ returns; `v8pp::convert` copies between the two (`ValueClasses::Read` and
   type's own method, which stays for C++ callers. `value_classes_ut.h` lists
   what every member answers and `scripting_catalog_ut.h` holds the declared
   surface.
-- **Between resources** a value crosses as its kind and its components
-  (`RegisterTransferTypes`), and arrives as the receiving runtime's class.
+- **Between resources** a value crosses as its kind and its components, as
+  doubles (`RegisterTransferTypes`), and arrives as the receiving runtime's
+  class.
 
 ## Color representations
 
