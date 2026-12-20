@@ -120,7 +120,9 @@ namespace Framework::Voice {
 
         // Fills `out` with the GUIDs that should receive `talker`'s frames. Clears `out`
         // first. Every eligible listener in range and in a visible virtual world is returned --
-        // the per-listener cap is ComputeRelayTable's, and the order is unspecified.
+        // the per-listener cap is ComputeRelayTable's, and the order is unspecified. The relay
+        // does not route by this: it is the uncapped answer for one talker, which the tests hold
+        // ComputeRelayTable to.
         void ComputeRecipients(uint64_t talker, std::vector<uint64_t> &out) const;
 
         // At most this many speakers reach one listener; 0 leaves only the range. Defaults to
@@ -151,6 +153,13 @@ namespace Framework::Voice {
         // Clears `out`; a speaker nobody receives has no entry.
         void ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out);
 
+        // Whether the last ComputeRelayTable left a speaker out of some listener's set for the
+        // cap. While it did not, every speaker already reaches everyone in range of them, so one
+        // starting to talk changes nobody's set.
+        bool WasLastRelayTableCapped() const {
+            return _lastPassCapped;
+        }
+
         // How much nearer a listener's incumbent speaker counts, as a factor on distance: a
         // newcomer takes the slot only from under three quarters of the incumbent's distance.
         static constexpr float kIncumbentAdvantage = 0.75f;
@@ -167,6 +176,10 @@ namespace Framework::Voice {
             bool deaf                             = false;
             bool voiceDisabled                    = false;
             std::unordered_set<uint64_t> locallyMuted; // talkers this player does not hear
+            // The speakers the ComputeRelayTable pass numbered heardPass gave this player, sorted,
+            // for kIncumbentAdvantage. Kept here so a pass allocates nothing to remember them.
+            std::vector<uint64_t> heard;
+            uint64_t heardPass = 0;
         };
 
         const PlayerState *Find(uint64_t guid) const;
@@ -187,8 +200,8 @@ namespace Framework::Voice {
 
         // A player who receives anyone, in a ComputeRelayTable pass.
         struct Listener {
-            uint64_t guid            = 0;
-            const PlayerState *state = nullptr;
+            uint64_t guid      = 0;
+            PlayerState *state = nullptr;
             std::vector<Candidate> candidates;
         };
 
@@ -197,8 +210,10 @@ namespace Framework::Voice {
 
         std::unordered_map<uint64_t, PlayerState> _players;
         uint32_t _maxTalkersPerListener = kMaxRelayedTalkers;
-        // Listener -> the speakers the last ComputeRelayTable gave them, for kIncumbentAdvantage.
-        std::unordered_map<uint64_t, std::unordered_set<uint64_t>> _heardLastPass;
+        // Numbers the ComputeRelayTable passes from 1, so a set a player was given longer ago
+        // than the last one is told apart from an incumbent's.
+        uint64_t _relayPass  = 0;
+        bool _lastPassCapped = false;
         // Reused between passes, so a rebuild does not allocate one vector per listener.
         std::vector<Listener> _listeners;
         float _defaultRange         = kDefaultProximityRange;

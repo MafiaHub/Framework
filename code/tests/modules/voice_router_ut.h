@@ -642,4 +642,49 @@ MODULE(voice_router, {
         EQUALS(Hears(table, 100, 2), true);
         EQUALS(Hears(table, 100, 1), false);
     });
+
+    IT("reports whether the cap left anyone out of the last table", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(2);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(2, 0, 0));
+        router.SetPlayerPosition(3, glm::vec3(3, 0, 0));
+        EQUALS(router.WasLastRelayTableCapped(), false);
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, true}, {2, true}}, table);
+        EQUALS(router.WasLastRelayTableCapped(), false);
+
+        // A silent speaker left out counts: they are who a rebuild would let in once they talk.
+        router.ComputeRelayTable({{1, true}, {2, true}, {3, false}}, table);
+        EQUALS(router.WasLastRelayTableCapped(), true);
+
+        router.SetMaxTalkersPerListener(0);
+        router.ComputeRelayTable({{1, true}, {2, true}, {3, false}}, table);
+        EQUALS(router.WasLastRelayTableCapped(), false);
+    });
+
+    IT("counts a speaker as an incumbent only from the pass before, not from an older one", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(4, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(10, 0, 0));
+        const std::vector<Framework::Voice::VoiceRouter::Speaker> speakers {{1, true}, {2, true}};
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(Hears(table, 100, 1), true);
+
+        // Deaf for a pass, the listener is given nobody, and so comes back with no incumbent.
+        router.SetPlayerDeaf(100, true);
+        router.ComputeRelayTable(speakers, table);
+        router.SetPlayerDeaf(100, false);
+        router.SetPlayerPosition(2, glm::vec3(3.6f, 0, 0));
+        router.ComputeRelayTable(speakers, table);
+
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 1), false);
+    });
 });

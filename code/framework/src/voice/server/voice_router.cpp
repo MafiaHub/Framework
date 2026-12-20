@@ -70,10 +70,7 @@ namespace Framework::Voice {
         // silently inherit it. So must the slots they held, or it would inherit those.
         for (auto &entry : _players) {
             entry.second.locallyMuted.erase(guid);
-        }
-        _heardLastPass.erase(guid);
-        for (auto &entry : _heardLastPass) {
-            entry.second.erase(guid);
+            std::erase(entry.second.heard, guid);
         }
     }
 
@@ -218,10 +215,14 @@ namespace Framework::Voice {
     void VoiceRouter::ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out) {
         out.clear();
 
+        const size_t cap        = _maxTalkersPerListener;
+        const uint64_t lastPass = _relayPass++;
+        _lastPassCapped         = false;
+
         // Everyone who can receive anyone, in one contiguous pass the speakers scan instead of
         // the player map. Candidate vectors keep their capacity from the last pass.
         size_t listenerCount = 0;
-        for (const auto &[guid, state] : _players) {
+        for (auto &[guid, state] : _players) {
             if (!state.placed || state.deaf || state.voiceDisabled) {
                 continue;
             }
@@ -232,7 +233,23 @@ namespace Framework::Voice {
             listener.guid      = guid;
             listener.state     = &state;
             listener.candidates.clear();
+            // A set the player was given longer ago than the last pass makes nobody an incumbent.
+            if (state.heardPass != lastPass) {
+                state.heard.clear();
+            }
         }
+
+        // Talkers first, then by rank; the guid breaks ties so a pass is deterministic.
+        const auto ahead = [](const Candidate &a, const Candidate &b) {
+            if (a.talking != b.talking) {
+                return a.talking;
+            }
+            if (a.rank != b.rank) {
+                return a.rank < b.rank;
+            }
+            return a.speaker < b.speaker;
+        };
+        constexpr float kIncumbentScale = kIncumbentAdvantage * kIncumbentAdvantage; // on distance squared
 
         for (const Speaker &speaker : speakers) {
             const PlayerState *talkerState = Find(speaker.guid);
@@ -245,52 +262,57 @@ namespace Framework::Voice {
             for (size_t i = 0; i < listenerCount; i++) {
                 Listener &listener = _listeners[i];
                 float distSq       = 0.0f;
-                if (listener.guid != speaker.guid && Hears(*listener.state, speaker.guid, *talkerState, rangeSq, distSq)) {
-                    listener.candidates.push_back({speaker.guid, distSq, speaker.talking});
+                if (listener.guid == speaker.guid || !Hears(*listener.state, speaker.guid, *talkerState, rangeSq, distSq)) {
+                    continue;
+                }
+
+                auto &candidates = listener.candidates;
+                Candidate candidate {speaker.guid, distSq, speaker.talking};
+                if (cap == 0) {
+                    candidates.push_back(candidate);
+                    continue;
+                }
+
+                // Only the best `cap` are kept, as a heap with the one to give up first on top, so
+                // a listener in a crowd costs a slot's worth of memory rather than the crowd's.
+                const std::vector<uint64_t> &heard = listener.state->heard;
+                if (std::binary_search(heard.begin(), heard.end(), candidate.speaker)) {
+                    candidate.rank *= kIncumbentScale;
+                }
+                if (candidates.size() < cap) {
+                    candidates.push_back(candidate);
+                    std::push_heap(candidates.begin(), candidates.end(), ahead);
+                    continue;
+                }
+                _lastPassCapped = true;
+                if (ahead(candidate, candidates.front())) {
+                    std::pop_heap(candidates.begin(), candidates.end(), ahead);
+                    candidates.back() = candidate;
+                    std::push_heap(candidates.begin(), candidates.end(), ahead);
                 }
             }
         }
 
-        const size_t cap                = _maxTalkersPerListener;
-        constexpr float kIncumbentScale = kIncumbentAdvantage * kIncumbentAdvantage; // on distance squared
-        std::unordered_map<uint64_t, std::unordered_set<uint64_t>> heard;
         for (size_t i = 0; i < listenerCount; i++) {
             Listener &listener = _listeners[i];
-            auto &candidates   = listener.candidates;
-            if (candidates.empty()) {
+            if (listener.candidates.empty()) {
                 continue;
             }
 
-            size_t admitted = candidates.size();
-            if (cap != 0 && candidates.size() > cap) {
-                if (const auto last = _heardLastPass.find(listener.guid); last != _heardLastPass.end()) {
-                    for (Candidate &candidate : candidates) {
-                        if (last->second.contains(candidate.speaker)) {
-                            candidate.rank *= kIncumbentScale;
-                        }
-                    }
-                }
-
-                // Talkers first, then by rank; the guid breaks ties so a pass is deterministic.
-                std::nth_element(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(cap), candidates.end(), [](const Candidate &a, const Candidate &b) {
-                    if (a.talking != b.talking) {
-                        return a.talking;
-                    }
-                    if (a.rank != b.rank) {
-                        return a.rank < b.rank;
-                    }
-                    return a.speaker < b.speaker;
-                });
-                admitted = cap;
+            for (const Candidate &candidate : listener.candidates) {
+                out[candidate.speaker].push_back(listener.guid);
             }
 
-            auto &kept = heard[listener.guid];
-            for (size_t c = 0; c < admitted; c++) {
-                out[candidates[c].speaker].push_back(listener.guid);
-                kept.insert(candidates[c].speaker);
+            // Without a cap nobody is ever ranked, so there is nothing to remember.
+            if (cap != 0) {
+                std::vector<uint64_t> &heard = listener.state->heard;
+                heard.clear();
+                for (const Candidate &candidate : listener.candidates) {
+                    heard.push_back(candidate.speaker);
+                }
+                std::sort(heard.begin(), heard.end());
+                listener.state->heardPass = _relayPass;
             }
         }
-
-        _heardLastPass = std::move(heard);
     }
 } // namespace Framework::Voice
