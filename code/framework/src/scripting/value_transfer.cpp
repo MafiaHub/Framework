@@ -118,7 +118,8 @@ namespace Framework::Scripting {
 
         class Copier final {
           public:
-            Copier(v8::Isolate *isolate, v8::Local<v8::Context> context, const TransferFunctions &functions): _isolate(isolate), _context(context), _functions(functions) {}
+            // `caught` is the scope the copy runs in: what a getter threw is there once the read has failed.
+            Copier(v8::Isolate *isolate, v8::Local<v8::Context> context, const TransferFunctions &functions, const v8::TryCatch &caught): _isolate(isolate), _context(context), _functions(functions), _caught(caught) {}
 
             // `holder` is the object or array `value` was read from, if any.
             bool Copy(v8::Local<v8::Value> value, TransferredValue &out, const Path &where, v8::Local<v8::Object> holder = {}) {
@@ -324,6 +325,11 @@ namespace Framework::Scripting {
                         out.boolean = isScriptType;
                         return Spend(where, out.bytes.size());
                     }
+                    // Not this type, or a getter threw while it was read: then the object is not read again as
+                    // another type or as a plain object, which could leave out the property or read it twice.
+                    if (_caught.HasCaught()) {
+                        return Fail(where, "it could not be read");
+                    }
                 }
 
                 out.kind = TransferredValue::Kind::Object;
@@ -393,6 +399,7 @@ namespace Framework::Scripting {
             v8::Isolate *_isolate;
             v8::Local<v8::Context> _context;
             const TransferFunctions &_functions;
+            const v8::TryCatch &_caught;
             std::vector<v8::Local<v8::Object>> _ancestors;
             size_t _valuesLeft = ValueTransfer::kMaxValues;
             size_t _bytesLeft  = ValueTransfer::kMaxBytes;
@@ -637,7 +644,7 @@ namespace Framework::Scripting {
         FW_PROFILE_SCOPE_N("Scripting::CopyValue");
         // Getters run during the copy; one that throws fails the copy rather than leaking the exception to the caller.
         v8::TryCatch tryCatch(isolate);
-        Copier copier(isolate, context, functions);
+        Copier copier(isolate, context, functions, tryCatch);
         TransferredValue out;
         const bool copied = copier.Copy(value, out, Path {});
         FW_PROFILE_VALUE(copier.GetCopiedCount());

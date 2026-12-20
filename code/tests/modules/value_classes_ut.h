@@ -791,6 +791,29 @@ MODULE(value_classes, {
         STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, String(received)].join()").c_str(), "true,Vector3(1, 2, 3)");
     });
 
+    IT("fails the copy of a value whose component getter threw, with what it threw", {
+        ValueTransferTest::Pair pair;
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "stopNow"), v8::Function::New(context, ValueClassesTest::StopNow).ToLocalChecked()).Check();
+        });
+        // An own getter that is not enumerable: the plain object the value would be copied as has no x.
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'x', { enumerable: false, get() { throw new RangeError('mine'); } }); return v; })()").c_str(), "Cannot copy value: it could not be read (RangeError: mine)");
+        // One that throws the first time only: it is not read again.
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { globalThis.reads = 0; const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'x', { enumerable: true, get() { if (++reads === 1) { throw new RangeError('once'); } return 1; } }); return v; })()").c_str(), "Cannot copy value: it could not be read (RangeError: once)");
+        STREQUALS(NodeTest::Eval(*pair.source, "reads").c_str(), "1");
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'y', { enumerable: true, get() { throw new RangeError('always'); } }); return v; })()").c_str(), "Cannot copy value: it could not be read (RangeError: always)");
+        // Inside another value, the place is named.
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'z', { enumerable: false, get() { throw new RangeError('deep'); } }); return { at: [v] }; })()").c_str(), "Cannot copy value.at[0]: it could not be read (RangeError: deep)");
+        // A getter that gives something else than a number throws nothing: the plain object, as before.
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'x', { enumerable: true, get() { return 'east'; } }); return v; })()").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, received.x, received.y, received.z].join()").c_str(), "false,east,2,3");
+        // A stop that lands in the getter fails the copy too, and names no exception.
+        STREQUALS(ValueTransferTest::Send(pair, "(() => { const v = new Vector3(1, 2, 3); Object.defineProperty(v, 'x', { enumerable: false, get() { stopNow(); for (;;) {} } }); return v; })()").c_str(), "Cannot copy value: it could not be read");
+        EntityWrapRig::In(*pair.source, [](v8::Isolate *isolate, v8::Local<v8::Context>) {
+            isolate->CancelTerminateExecution();
+        });
+    });
+
     IT("gives each runtime its own classes, and a runtime that published none still gets vectors from natives", {
         ValueTransferTest::Pair pair;
         STREQUALS(NodeTest::Eval(*pair.source, "globalThis.kept = new Vector3(1, 2, 3); Vector3.prototype.mine = 1; new Vector3(0, 0, 0).mine").c_str(), "1");
