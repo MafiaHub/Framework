@@ -246,7 +246,7 @@ namespace Framework::Scripting::Builtins {
             return make();
         }
         // Any Entity handle will do, which is a request of its own.
-        static const char anyEntity = 0;
+        static char anyEntity = 0;
         return GetCached(
             isolate, WrapperCache::Family::Entity, networkId, {&anyEntity, incarnation},
             [&](v8::Local<v8::Object> cached) {

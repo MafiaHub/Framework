@@ -90,6 +90,9 @@ never with `import_external` or `create_object` directly: the script then meets
 the same object each time (`a === b`, and a property it set is still there).
 The objects live in `WrapperCache` (`wrapper_cache.h`), which holds them
 strongly.
+Do not destroy the handle behind such an object yourself
+(`v8pp::class_<T>::destroy_object`): the cache gives the same object again
+until the entity is gone, and every use of it then throws.
 
 - **What goes through it**: `EntityCollection`, the `entity.state` bag (a family
   of its own, one bag object per entity), `TextLabel`, the entity of

@@ -86,7 +86,8 @@ namespace Framework::Scripting {
     // life of the process.
     //
     // Find reads the isolate, so its caller is inside it. Set is called there too. Erase may be called for an
-    // isolate that is already gone, and then does nothing. Whoever has to ask about an isolate it is not inside (one
+    // isolate that is already gone, and then does nothing. (That holds for an isolate the Framework set up; a mod's own
+    // isolate has to go through Builtins::UnregisterAll before it is disposed, or its address may come to name another.) Whoever has to ask about an isolate it is not inside (one
     // whose pointer it kept, which may have been disposed) keeps a guarded map of its own.
     template <typename T>
     class IsolateLocal final {

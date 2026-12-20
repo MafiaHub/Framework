@@ -1057,7 +1057,9 @@ namespace Framework::Scripting {
                 ++settlement;
             }
             state.Forget(it->second);
-            state.runtimeByIsolate.erase(it->second.isolate);
+            if (const auto byIsolate = state.runtimeByIsolate.find(it->second.isolate); byIsolate != state.runtimeByIsolate.end() && byIsolate->second == it->first) {
+                state.runtimeByIsolate.erase(byIsolate);
+            }
             state.runtimes.erase(it);
         }
 

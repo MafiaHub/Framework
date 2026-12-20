@@ -132,7 +132,7 @@ namespace Framework::Scripting::Builtins {
         // What stands for T in a WrapperCache::Request.
         template <typename T>
         static const void *WrappedAs() {
-            static const char as = 0;
+            static char as = 0;
             return &as;
         }
 

@@ -96,6 +96,8 @@ namespace Framework::Scripting::Builtins {
         auto &objects = wrappers.objects[static_cast<size_t>(family)];
         if (const auto it = objects.find(id); it != objects.end()) {
             const v8::Local<v8::Object> cached = it->second.object.Get(isolate);
+            // Trusted without unwrapping: a mod that destroys the handle behind a cached wrapper (v8pp destroy_object)
+            // is given the dead wrapper again until the entity goes, and using it is v8pp's unwrap error.
             if (request.as != nullptr && it->second.as == request.as && it->second.incarnation == request.incarnation) {
                 return cached;
             }

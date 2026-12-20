@@ -76,8 +76,13 @@ namespace Framework::Scripting {
     void IsolateData::IfAlive(v8::Isolate *isolate, fu2::function_view<void(IsolateData &)> use) {
         Live &live = GetLive();
         const std::lock_guard lock(live.mutex);
-        if (live.isolates.contains(isolate)) {
-            use(*Find(isolate));
+        // The set is by address: an isolate disposed without DetachForeign leaves its address here, and a new
+        // isolate may be given it with nothing in its slot.
+        if (!live.isolates.contains(isolate)) {
+            return;
+        }
+        if (IsolateData *data = Find(isolate)) {
+            use(*data);
         }
     }
 

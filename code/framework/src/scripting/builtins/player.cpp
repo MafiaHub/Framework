@@ -204,7 +204,7 @@ namespace Framework::Scripting::Builtins {
         const v8::Local<v8::Context> context      = isolate->GetCurrentContext();
         // The player of this id as it is now, which the cache gives again without asking while that is what it
         // last gave. An object that could not be marked is asked about again, so it is not remembered as one.
-        static const char asPlayer = 0;
+        static char asPlayer = 0;
         WrapperCache::Request request {&asPlayer, incarnation};
         const auto mark = [&](v8::Local<v8::Value> player) {
             if (!player.IsEmpty() && player->IsObject() && !player.As<v8::Object>()->SetPrivate(context, madeAsPlayer, v8::True(isolate)).FromMaybe(false)) {
