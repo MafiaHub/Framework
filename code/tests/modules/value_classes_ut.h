@@ -777,6 +777,20 @@ MODULE(value_classes, {
         STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, String(received)].join()").c_str(), "true,Vector3(1, 2, 3)");
     });
 
+    IT("rebuilds a value as the value it is, though a project's host type has the name it crosses under", {
+        ValueTransferTest::Pair pair;
+        Framework::Scripting::ValueTransfer::RegisterHostType(
+            "Framework::ValueClasses",
+            [](v8::Isolate *, v8::Local<v8::Object>, std::vector<uint8_t> &) {
+                return false;
+            },
+            [](v8::Isolate *isolate, v8::Local<v8::Context>, const std::vector<uint8_t> &) -> v8::MaybeLocal<v8::Value> {
+                return v8::String::NewFromUtf8Literal(isolate, "the project's").As<v8::Value>();
+            });
+        STREQUALS(ValueTransferTest::Send(pair, "new Vector3(1, 2, 3)").c_str(), "");
+        STREQUALS(NodeTest::Eval(*pair.target, "[received instanceof Vector3, String(received)].join()").c_str(), "true,Vector3(1, 2, 3)");
+    });
+
     IT("gives each runtime its own classes, and a runtime that published none still gets vectors from natives", {
         ValueTransferTest::Pair pair;
         STREQUALS(NodeTest::Eval(*pair.source, "globalThis.kept = new Vector3(1, 2, 3); Vector3.prototype.mine = 1; new Vector3(0, 0, 0).mine").c_str(), "1");

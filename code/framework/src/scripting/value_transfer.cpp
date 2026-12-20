@@ -315,11 +315,13 @@ namespace Framework::Scripting {
 
                 // Native-backed objects carry internal fields; a plain object has none and is asked only whether it is
                 // an instance of a script class. Checked last: array buffers and views carry fields too.
-                const auto &types = object->InternalFieldCount() > 0 ? HostTypes() : ScriptTypes();
+                const bool isScriptType = object->InternalFieldCount() == 0;
+                const auto &types       = isScriptType ? ScriptTypes() : HostTypes();
                 for (auto it = types.rbegin(); it != types.rend(); ++it) {
                     if (it->copy(_isolate, object, out.bytes)) {
-                        out.kind = TransferredValue::Kind::HostObject;
-                        out.text = it->name;
+                        out.kind    = TransferredValue::Kind::HostObject;
+                        out.text    = it->name;
+                        out.boolean = isScriptType;
                         return Spend(where, out.bytes.size());
                     }
                 }
@@ -577,11 +579,10 @@ namespace Framework::Scripting {
             }
 
             v8::MaybeLocal<v8::Value> BuildHostObject(const TransferredValue &value) {
-                for (const auto *types : {&HostTypes(), &ScriptTypes()}) {
-                    for (const auto &type : *types) {
-                        if (type.name == value.text) {
-                            return type.rebuild(_isolate, _context, value.bytes);
-                        }
+                // Of the kind it was copied as: a host type and a script type may have the same name.
+                for (const auto &type : value.boolean ? ScriptTypes() : HostTypes()) {
+                    if (type.name == value.text) {
+                        return type.rebuild(_isolate, _context, value.bytes);
                     }
                 }
                 return Throw("Unknown host type " + value.text);

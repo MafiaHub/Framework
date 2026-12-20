@@ -53,7 +53,7 @@ namespace Framework::Scripting {
 
         Kind kind = Kind::Undefined;
 
-        // Boolean; whether a BigInt is negative.
+        // Boolean; whether a BigInt is negative; whether a HostObject's type was registered with RegisterScriptType.
         bool boolean = false;
 
         // Number; Date as milliseconds since the epoch; RegExp flags.

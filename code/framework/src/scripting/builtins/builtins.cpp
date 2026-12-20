@@ -28,8 +28,8 @@ namespace Framework::Scripting::Builtins {
     namespace {
         // A value type crosses as its kind and its components, the doubles the script holds. One with a component
         // that is not a number is no value any more, and crosses as the plain object it is.
-        // Under a name of the Framework's own: a transfer names the type it carries, and a project's host types,
-        // which may well have a "Value", are looked up first.
+        // Under a name of the Framework's own: a transfer names the type it carries, and a project's script types
+        // may well have a "Value".
         void RegisterValueTransfer() {
             ValueTransfer::RegisterScriptType(
                 "Framework::ValueClasses",
