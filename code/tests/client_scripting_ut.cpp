@@ -299,21 +299,50 @@ MODULE(client_scripting, {
         Framework::Scripting::V8Engine engine;
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         EQUALS(engine.Execute("globalThis.fired = 0; setInterval(() => ++fired, 300);"), true);
-        // One period and most of a second have gone by.
+        // At least one period and most of a second have gone by; however many more, the pass runs it once.
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        const auto firstPass = std::chrono::steady_clock::now();
+        const auto beforeFirst = std::chrono::steady_clock::now();
         engine.Tick();
         EQUALS(engine.Execute("if (fired !== 1) throw Error('first pass: ' + fired);"), true);
-        engine.Tick();
-        // Counted from its scheduled time, the second fire would be due 100 ms after the first pass.
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        engine.Tick();
-        if (std::chrono::steady_clock::now() - firstPass < std::chrono::milliseconds(300)) {
-            EQUALS(engine.Execute("if (fired !== 1) throw Error('before the period ended: ' + fired);"), true);
+
+        // It was re-armed somewhere between those two times, so it is due between one period after each. Counted from
+        // its scheduled time it would be due about 100 ms after the first pass, or already. Every expectation is
+        // taken from the clock around a pass, never from how long a sleep was meant to last: a pass that ended
+        // before the period did must not have run it, one that began after it must have, once, and one that
+        // straddles the end may have done either, and is where the next period is then counted from.
+        const auto period  = std::chrono::milliseconds(300);
+        const auto giveUp  = afterFirst + std::chrono::seconds(30);
+        const auto firedIs = [&engine](int count) {
+            return engine.Execute("if (fired !== " + std::to_string(count) + ") throw Error('fired: ' + fired);");
+        };
+        auto earliest  = beforeFirst;
+        auto latest    = afterFirst;
+        int fired      = 1;
+        bool sawSecond = false;
+        bool wrong     = false;
+        while (!sawSecond && !wrong && std::chrono::steady_clock::now() < giveUp) {
+            const auto before = std::chrono::steady_clock::now();
+            engine.Tick();
+            const auto after = std::chrono::steady_clock::now();
+            if (after < earliest + period) {
+                wrong = !firedIs(fired);
+            }
+            else if (before >= latest + period) {
+                wrong     = !firedIs(fired + 1);
+                sawSecond = true;
+            }
+            else if (firedIs(fired + 1)) {
+                ++fired;
+                earliest = before;
+                latest   = after;
+            }
+            else {
+                wrong = !firedIs(fired);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        engine.Tick();
-        EQUALS(engine.Execute("if (fired !== 2) throw Error('after the period: ' + fired);"), true);
+        EQUALS(wrong, false);
+        EQUALS(sawSecond, true);
         engine.Shutdown();
     });
     IT("runs the rest of a pass after a client timer throws, and re-arms a throwing interval", {
@@ -347,6 +376,7 @@ MODULE(client_scripting, {
         engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
         EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
         {
+        const auto afterFirst = std::chrono::steady_clock::now();
             Framework::Scripting::ResourceManagerConfig config;
             config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
             config.isClient      = true;
