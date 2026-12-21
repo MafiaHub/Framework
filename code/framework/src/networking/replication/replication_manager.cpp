@@ -90,6 +90,8 @@ namespace Framework::Networking::Replication {
             }
             if (_isServer) {
                 RegisterServerSystems();
+                // Update() calls the send itself, after the pipeline.
+                _flecs->component<MafiaNet::ecs::SendPhase>().disable();
             }
         }
 
@@ -136,14 +138,38 @@ namespace Framework::Networking::Replication {
             return;
         }
         const auto begin = std::chrono::steady_clock::now();
-        {
+        if (!_isServer) {
             Detail::WorldHold hold(_world.get(), true);
             _flecs->progress();
-            if (_isServer && !_categoriesApplied) {
-                ApplyCategoryLimits();
+        }
+        else {
+            // What the pass put off waits until `after` has run: it is the game's, and runs as the rest of
+            // the tick does.
+            const bool around = _beforeSend && _afterSend;
+            World::HoldBackDeferred(around);
+            {
+                Detail::WorldHold hold(_world.get(), true);
+                _flecs->progress();
+                if (!_categoriesApplied) {
+                    ApplyCategoryLimits();
+                }
+                if (around) {
+                    _beforeSend();
+                }
+                MafiaNet::ecs::Send(*_flecs);
+            }
+            if (around) {
+                _afterSend();
+                World::HoldBackDeferred(false);
+                World::Settle();
             }
         }
         _lastPassMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    }
+
+    void ReplicationManager::SetAroundSend(fu2::function<void()> before, fu2::function<void()> after) {
+        _beforeSend = std::move(before);
+        _afterSend  = std::move(after);
     }
 
     void ReplicationManager::ConfigureServer(const std::function<void(MafiaNet::ecs::ServerConfig &)> &edit) {

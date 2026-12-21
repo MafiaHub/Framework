@@ -390,6 +390,10 @@ namespace Framework::Networking::Replication {
         static void WhenNoneHeld(fu2::unique_function<void()> fn);
         // Runs what the calling thread put off (nothing, if it still holds a world).
         static void Settle();
+        // While held back, the calling thread runs nothing it put off, not even when it lets go of its last
+        // handle: for a thread that lets the world go before it is ready for what waited, which runs at the
+        // first Settle() or released handle after it stops holding back.
+        static void HoldBackDeferred(bool hold);
 
         // Fired on the server with the new entity's id, after its type's Init, while the creator still
         // holds it; and with the id when an entity is destroyed.

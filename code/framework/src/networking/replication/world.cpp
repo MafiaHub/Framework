@@ -33,6 +33,7 @@ namespace Framework::Networking::Replication {
         // What this thread put off until it holds nothing (World::WhenNoneHeld), oldest first.
         thread_local std::deque<fu2::unique_function<void()>> t_deferred;
         thread_local bool t_draining = false;
+        thread_local bool t_heldBack = false;
 
         Held *FindHeld(const World *world) {
             for (Held &held : t_held) {
@@ -154,7 +155,7 @@ namespace Framework::Networking::Replication {
     }
 
     void World::WhenNoneHeld(fu2::unique_function<void()> fn) {
-        if (t_held.empty() && !t_draining) {
+        if (t_held.empty() && !t_draining && !t_heldBack) {
             fn();
             return;
         }
@@ -162,7 +163,7 @@ namespace Framework::Networking::Replication {
     }
 
     void World::Settle() {
-        if (!t_held.empty() || t_draining) {
+        if (!t_held.empty() || t_draining || t_heldBack) {
             return;
         }
         t_draining = true;
@@ -184,6 +185,10 @@ namespace Framework::Networking::Replication {
             }
         }
         t_draining = false;
+    }
+
+    void World::HoldBackDeferred(bool hold) {
+        t_heldBack = hold;
     }
 
     flecs::entity World::Find(EntityId id) const {
