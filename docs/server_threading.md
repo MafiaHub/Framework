@@ -192,8 +192,8 @@ waiting for it owes the scripts a **turn**: no tick-side thread takes the
 world again before the script thread has had it, however soon it asks. A
 tick that overran its interval asks at once.
 
-The turn lasts up to an eighth of the tick interval (2.08 ms at 60 Hz;
-never less than 2 ms or more than 8 ms). Until it is over, the script thread
+The turn lasts up to 2 ms, the one length that was measured (at 60 Hz; 1 ms
+left a queue of events that only grew). Until it is over, the script thread
 is not asked for a safe point and does not leave the world at the points
 where it otherwise would. It starts with the tasks that queued up during the
 tick, then the round, then the runtimes that have work. It ends sooner when
@@ -235,29 +235,39 @@ at their first checkpoint once the tick is back.
 
 The tick does not keep scripts out for its whole length. The replication
 pass ends with MafiaNet's send: visibility, delegation elections, encoding
-and the datagrams, which is most of a pass on a busy server. For that
+and the datagrams. For that
 stretch the tick lends the world to the scripts, and takes it back (at their
 next safe point, owing nothing) before the pass's callbacks, voice and
-`PostUpdate` run. Measured with a send of 20, 30 and 60 ms in every tick,
-which used to leave a 10 ms timer one run per tick (51, 33 and 18 a second):
-89 a second in all three, with no change to the tick's period.
+`PostUpdate` run. Measured on macOS with a send of 20, 30 and 60 ms in every
+tick, which used to leave a 10 ms timer one run per tick (51, 33 and 18 a
+second): 89 a second in all three for a timer that touches no entity, with
+no change to the tick's period.
 
 What that rests on, and what a mod has to keep true:
 
 - The send holds the replicated world for writing (`Replication::World`),
   as the whole pass does. A script that reaches an entity during it waits
   for the send to end, like a packet handler does; a script that does not
-  (timers, promises, its own data, I/O) runs.
-- What the send calls of a mod's is its codecs (`ecs::Codec::write`), and
-  with replication workers they already ran off the tick thread. **A codec
-  reads the value it is given and nothing else.** One that reads state a
-  script writes now races with that script.
+  (timers, promises, its own data, I/O) runs. Measured with a send of 30 ms
+  in every tick and a 10 ms timer: one that touches no entity went 12 ms
+  at most between two runs instead of 30; one that reads and writes an
+  entity each time still went 30 ms, a whole tick (it starts during the
+  send and finishes after it, 68 runs a second instead of 35). The lend
+  shortens no wait of a script that reaches the world.
+- What the send calls of a mod's is its codecs (`ecs::Codec::write`), which
+  with replication workers already ran off the tick thread, and its flecs
+  observers and hooks on what the send writes (`NetworkId` set, `OwnedBy`
+  added and removed, entities deleted), which packet handlers already set
+  off beside scripts. **A codec reads the value it is given and nothing
+  else**, and such an observer reaches only the world. One that reads state
+  a script writes now races with that script.
 - What the pass put off with `World::WhenNoneHeld` (`SetOnEntityDestroyed`,
   `SetOnOwnerChanged`, the disconnect callback) runs after the tick has the
   world back, as before.
 - The Framework calls `ecs::Send` itself after the pipeline and disables
   the `SendPhase` phase on a server: a server system of a mod's declared in
-  that phase does not run. Use `flecs::OnStore`.
+  that phase does not run, and the server logs an error that names it when
+  replication starts. Use `flecs::OnStore`.
 
 The server says when it is in that state. Ticks that each overran their
 interval for a second in a row log, at most every ten seconds:
@@ -269,7 +279,8 @@ Server ticks have overrun their 16.7 ms budget for 1.0 s (50 in a row), so the s
 `TickBreakdown::scriptsWaitedMs` (from `GetLastTickBreakdown()`, and the
 Tracy plot `server.scriptsWaitedMs`) is the longest the script thread waited
 for the world since the tick before, a wait still going on included. About
-one tick is normal. Many ticks means the scripts are not getting the world.
+one tick less its send is normal. It is the wait for the tick's world only:
+a script kept waiting for an entity by the send does not show in it. Many ticks means the scripts are not getting the world.
 
 ### Raising events off the script thread
 
@@ -326,7 +337,8 @@ PostToScripts([this, guid = data.guid] {
 
 - `PostToScripts(task)` queues `task` for the script thread and wakes it:
   a script thread that is waiting for its runtimes to have work starts the
-  task at once (0.05 ms measured). One that is running scripts looks at its
+  task at once (0.05 ms measured on macOS, on a server with nothing else to
+  do). One that is running scripts looks at its
   queue every 2 ms between them. Neither is a deadline: a task waits behind
   the tasks queued before it, behind a script that is in the middle of a
   long callback, and behind a tick that has the world.
