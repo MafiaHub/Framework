@@ -26,9 +26,9 @@ namespace Framework::Integrations::Server {
         double gameMs = 0.0;
         // Everything else the tick ran.
         double otherMs = 0.0;
-        // Not part of the tick: the longest the script thread waited for the world since the tick before, which
-        // is about this tick's length less its send while scripts keep up. Much more than that and they are not
-        // getting it.
+        // Not part of the tick: the longest stretch the script thread wanted the world and did not have it since
+        // the tick before, whether it waited for the tick's world or, with that lent to it for the send, for an
+        // entity. About this tick's length while scripts keep up. Much more than that and they are not getting it.
         double scriptsWaitedMs = 0.0;
 
         // "scripts 280 ms, replication 83 ms, ...": the phases that took a

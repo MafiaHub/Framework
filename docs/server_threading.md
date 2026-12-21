@@ -235,25 +235,32 @@ at their first checkpoint once the tick is back.
 
 The tick does not keep scripts out for its whole length. The replication
 pass ends with MafiaNet's send: visibility, delegation elections, encoding
-and the datagrams. For that
-stretch the tick lends the world to the scripts, and takes it back (at their
-next safe point, owing nothing) before the pass's callbacks, voice and
-`PostUpdate` run. Measured on macOS with a send of 20, 30 and 60 ms in every
-tick, which used to leave a 10 ms timer one run per tick (51, 33 and 18 a
-second): 89 a second in all three for a timer that touches no entity, with
-no change to the tick's period.
+and the datagrams. For that stretch the tick lends the world to the scripts,
+and takes it back (at their next safe point, owing nothing) before the
+pass's callbacks, voice and `PostUpdate` run.
+
+What that gives is more script run per tick while the send is long. It does
+not shorten the wait of a script call that reaches an entity: the send holds
+the replicated world, and the call waits for the send to end. Measured on
+macOS with a 10 ms timer, against the same server without the lend, which
+leaves the timer one run per tick:
+
+| send in every tick | timer touches no entity | timer reads and writes an entity |
+|---|---|---|
+| 20 ms | from 52 to 95 runs a second; longest gap from 20 to 19 ms | from 52 to 96 runs a second; longest gap 20 ms, unchanged |
+| 30 ms | from 35 to 96 runs a second; longest gap from 30 to 12 ms | from 35 to 68 runs a second; longest gap 30 ms, unchanged |
+
+The second column runs more because one callback starts during the send,
+stops at its first entity until the send ends, and finishes then; the gap
+between two of its runs is still a whole tick. The tick's period is the
+same with and without the lend.
 
 What that rests on, and what a mod has to keep true:
 
 - The send holds the replicated world for writing (`Replication::World`),
   as the whole pass does. A script that reaches an entity during it waits
   for the send to end, like a packet handler does; a script that does not
-  (timers, promises, its own data, I/O) runs. Measured with a send of 30 ms
-  in every tick and a 10 ms timer: one that touches no entity went 12 ms
-  at most between two runs instead of 30; one that reads and writes an
-  entity each time still went 30 ms, a whole tick (it starts during the
-  send and finishes after it, 68 runs a second instead of 35). The lend
-  shortens no wait of a script that reaches the world.
+  (timers, promises, its own data, I/O) runs.
 - What the send calls of a mod's is its codecs (`ecs::Codec::write`), which
   with replication workers already ran off the tick thread, and its flecs
   observers and hooks on what the send writes (`NetworkId` set, `OwnedBy`
@@ -277,10 +284,16 @@ Server ticks have overrun their 16.7 ms budget for 1.0 s (50 in a row), so the s
 ```
 
 `TickBreakdown::scriptsWaitedMs` (from `GetLastTickBreakdown()`, and the
-Tracy plot `server.scriptsWaitedMs`) is the longest the script thread waited
-for the world since the tick before, a wait still going on included. About
-one tick less its send is normal. It is the wait for the tick's world only:
-a script kept waiting for an entity by the send does not show in it. Many ticks means the scripts are not getting the world.
+Tracy plot `server.scriptsWaitedMs`) is the longest stretch the script
+thread wanted the world and did not have it since the tick before: waiting
+for the tick to let its world go (a wait still going on included, from its
+start), or, with the tick's world lent to it, waiting for an entity that the
+send or a packet handler held. The warning gives the longest of the ticks
+it covers. About one tick is normal: scripts that only compute wait for the
+part of the tick before the send, a script that reaches an entity for the
+send as well. Many ticks means the scripts are not getting the world. It is
+a longest stretch and not a sum, because a sum can never exceed the tick
+and so could not show that.
 
 ### Raising events off the script thread
 

@@ -16,6 +16,7 @@
 #include <function2/function2.hpp>
 
 #include <cstddef>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -393,6 +394,11 @@ namespace Framework::Networking::Replication {
         // handle: for a thread that lets the world go before it is ready for what waited, which runs at the
         // first Settle() or released handle after it stops holding back.
         static void HoldBackDeferred(bool hold);
+
+        // For the calling thread: `waited` is called, with how long, each time the thread had to wait for a
+        // world before it held it (a handle asked for while another thread kept the world). With the world
+        // held, so it reaches for no handle. Empty to stop.
+        static void SetOnWaited(fu2::unique_function<void(std::chrono::steady_clock::duration)> waited);
 
         // Whether a thread is at the gate now, on its way to the world: while the caller holds the world,
         // a thread that waits for it and gets it before the caller can have it again. For tests.

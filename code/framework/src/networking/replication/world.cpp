@@ -34,6 +34,7 @@ namespace Framework::Networking::Replication {
         thread_local std::deque<fu2::unique_function<void()>> t_deferred;
         thread_local bool t_draining = false;
         thread_local bool t_heldBack = false;
+        thread_local fu2::unique_function<void(std::chrono::steady_clock::duration)> t_waited;
 
         Held *FindHeld(const World *world) {
             for (Held &held : t_held) {
@@ -109,16 +110,34 @@ namespace Framework::Networking::Replication {
             ++held->depth;
             return;
         }
-        {
-            std::lock_guard gate(_gate);
-            if (exclusive) {
-                _mutex.lock();
+        // The clock is read only by a thread that has to wait.
+        std::chrono::steady_clock::time_point asked {};
+        const auto waits = [&asked] {
+            if (asked == std::chrono::steady_clock::time_point {}) {
+                asked = std::chrono::steady_clock::now();
             }
-            else {
+        };
+        {
+            std::unique_lock gate(_gate, std::try_to_lock);
+            if (!gate.owns_lock()) {
+                waits();
+                gate.lock();
+            }
+            if (exclusive) {
+                if (!_mutex.try_lock()) {
+                    waits();
+                    _mutex.lock();
+                }
+            }
+            else if (!_mutex.try_lock_shared()) {
+                waits();
                 _mutex.lock_shared();
             }
         }
         t_held.push_back(Held {this, 1, exclusive});
+        if (asked != std::chrono::steady_clock::time_point {} && t_waited) {
+            t_waited(std::chrono::steady_clock::now() - asked);
+        }
     }
 
     void World::Unlock() {
@@ -200,6 +219,10 @@ namespace Framework::Networking::Replication {
 
     void World::HoldBackDeferred(bool hold) {
         t_heldBack = hold;
+    }
+
+    void World::SetOnWaited(fu2::unique_function<void(std::chrono::steady_clock::duration)> waited) {
+        t_waited = std::move(waited);
     }
 
     flecs::entity World::Find(EntityId id) const {

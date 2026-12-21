@@ -96,6 +96,10 @@ namespace ServerPacketThreadTest {
         // the thread had the tick's world when what it put off was run.
         std::atomic<int> ranDuringSend {-1};
         std::atomic<int> heldWhenSettled {-1};
+        // An entity the script task asks for, which the send keeps from it for this long once it has asked.
+        std::atomic<uint64_t> askFor {0};
+        std::atomic<int> keptMs {0};
+        std::atomic<bool> scriptAsked {false};
     };
     inline SendProbe &Probe() {
         static SendProbe probe;
@@ -120,10 +124,22 @@ namespace ServerPacketThreadTest {
                     Framework::Networking::Replication::World::WhenNoneHeld([&probe] {
                         probe.heldWhenSettled = Framework::Integrations::Server::ScriptThread::HoldsWorld() ? 1 : 0;
                     });
-                    server->PostToScripts([&probe] {
+                    server->PostToScripts([&probe, server] {
+                        if (const uint64_t id = probe.askFor.load()) {
+                            probe.scriptAsked = true;
+                            const auto kept   = server->GetNetworkingEngine()->GetNetworkServer()->GetReplicationManager()->GetWorld().Read<SlowProp>(id);
+                        }
                         probe.scriptRan = true;
                     });
                     const auto deadline = Clock::now() + std::chrono::milliseconds(500);
+                    if (probe.askFor.load() != 0) {
+                        while (!probe.scriptAsked && Clock::now() < deadline) {
+                            std::this_thread::yield();
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(probe.keptMs.load()));
+                        probe.ranDuringSend = probe.scriptAsked ? 1 : 0;
+                        return;
+                    }
                     while (!probe.scriptRan && Clock::now() < deadline) {
                         std::this_thread::yield();
                     }
@@ -2040,5 +2056,40 @@ MODULE(server_packet_thread, {
         probe.server = nullptr;
         EQUALS(probe.ranDuringSend.load(), 1);
         EQUALS(probe.heldWhenSettled.load(), 1);
+    });
+
+    IT("counts what a script waited for an entity while the pass sent in the scripts' wait for the world", {
+        ServerPacketThreadTest::Server server;
+        EQUALS(server.Start("fw_packet_thread_send_wait"), true);
+        ServerPacketThreadTest::Client client;
+        EQUALS(ServerPacketThreadTest::Join(server, client), true);
+        const uint64_t slow = server.Replication()->GetWorld().Create<ServerPacketThreadTest::SlowProp>().Id();
+        ServerPacketThreadTest::PumpFor(server, {&client}, std::chrono::milliseconds(200));
+
+        // The scripts have the tick's world during the send, and the task that runs there asks for an entity:
+        // it waits for the send to end, 60 ms from when it asked.
+        ServerPacketThreadTest::SendProbe &probe = ServerPacketThreadTest::Probe();
+        probe.scriptRan                          = false;
+        probe.scriptAsked                        = false;
+        probe.ranDuringSend                      = -1;
+        probe.keptMs                             = 60;
+        probe.askFor                             = slow;
+        probe.server                             = &server;
+        server.Replication()->GetWorld().Write<ServerPacketThreadTest::SlowProp>(slow).Modify<ServerPacketThreadTest::Encoded>([](ServerPacketThreadTest::Encoded &value) {
+            ++value.value;
+        });
+        ServerPacketThreadTest::Pump(
+            server, {&client},
+            [&] {
+                return probe.ranDuringSend.load() != -1;
+            },
+            std::chrono::seconds(5));
+        // The tick that sent: its breakdown is the last one.
+        const double waitedMs = server.GetLastTickBreakdown().scriptsWaitedMs;
+        probe.server          = nullptr;
+        probe.askFor          = 0;
+        EQUALS(probe.ranDuringSend.load(), 1);
+        EQUALS(probe.scriptRan.load(), true);
+        GREATEREQ(waitedMs, 55.0);
     });
 });

@@ -196,6 +196,11 @@ namespace Framework::Utils {
         return longest;
     }
 
+    void WorldLock::NoteScriptWait(std::chrono::steady_clock::duration waited) {
+        std::lock_guard lock(_mutex);
+        _longestScriptWait = std::max(_longestScriptWait, waited);
+    }
+
     void WorldLock::SetOwedTurn(std::chrono::steady_clock::duration turn) {
         std::lock_guard lock(_mutex);
         _owedTurn = turn;
