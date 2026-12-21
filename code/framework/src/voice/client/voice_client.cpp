@@ -584,8 +584,10 @@ namespace Framework::Voice {
             _pendingHeard = std::max(_pendingHeard, level);
 
             // The level gate is fed while blocked too, so it does not reopen on a stale hold the
-            // moment the block lifts. A cut since the frame began closes it.
-            const bool gate = view.activity ? _vad.Update(level, view.nowMs) : _ptt.IsOpen(view.nowMs);
+            // moment the block lifts. A cut since the frame began closes it. Push-to-talk must have
+            // been open when the frame began as well: one pressed during the read would send a
+            // frame that skipped the denoiser and holds audio from before the press.
+            const bool gate = view.activity ? _vad.Update(level, view.nowMs) : (view.pushToTalkOpen && _ptt.IsOpen(view.nowMs));
             open            = view.allowed && gate && _cutEpoch == view.cutEpoch;
             if (open) {
                 _pendingLoudest = std::max(_pendingLoudest, level);
@@ -607,12 +609,12 @@ namespace Framework::Voice {
         // choose to send. Voice activation does, because the frame that crossed the threshold
         // is already part of the word.
         if (!_gateWasOpen && view.activity) {
-            SendPreRoll(sequence);
+            SendPreRoll(sequence, view.cutEpoch);
         }
         _gateWasOpen = true;
 
         // Empty in a silence Opus recognised (DTX): the gate is open, and nothing needs saying.
-        SendPacket(sequence, _uplink.Encode(_captureFrame.data()));
+        SendAudio(sequence, _uplink.Encode(_captureFrame.data()), view.cutEpoch);
         return true;
     }
 
@@ -681,12 +683,14 @@ namespace Framework::Voice {
         _preRollCount = std::min(_preRollCount + 1, kVoiceActivationPreRollFrames);
     }
 
-    void VoiceClient::SendPreRoll(uint16_t sequence) {
+    void VoiceClient::SendPreRoll(uint16_t sequence, uint32_t cutEpoch) {
         // Oldest first: once the ring is full, the next write position is the oldest entry.
         const uint32_t first = (_preRollNext + kVoiceActivationPreRollFrames - _preRollCount) % kVoiceActivationPreRollFrames;
         for (uint32_t i = 0; i < _preRollCount; i++) {
             const uint16_t captured = static_cast<uint16_t>(sequence - (_preRollCount - i));
-            SendPacket(captured, _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data()));
+            if (!SendAudio(captured, _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data()), cutEpoch)) {
+                break;
+            }
         }
         _preRollCount = 0;
         _preRollNext  = 0;
@@ -696,6 +700,17 @@ namespace Framework::Voice {
         if (!packet.empty()) {
             _transport.Send(sequence, packet);
         }
+    }
+
+    bool VoiceClient::SendAudio(uint16_t sequence, std::span<const uint8_t> packet, uint32_t cutEpoch) {
+        // Encoded with nothing held, queued under the lock a cut takes: once a cut returns, no
+        // audio from before it goes out. Send only copies the packet onto RakPeer's queue.
+        const std::lock_guard gates(_gateMutex);
+        if (_cutEpoch != cutEpoch) {
+            return false;
+        }
+        SendPacket(sequence, packet);
+        return true;
     }
 
     void VoiceClient::PumpSpeakers() {
@@ -994,6 +1009,8 @@ namespace Framework::Voice {
         _source->SetFrameSignal(nullptr);
         _source = next;
         _sourceSignals.store(_source->SetFrameSignal(&_frameSignal), std::memory_order_release);
+        // The capture thread may be waiting out the old source's timeout; it takes the new one's.
+        _frameSignal.Notify();
 
         // Outside a session there is no microphone to open yet; OpenSession starts it.
         if (_sessionOpen && !_source->Start()) {

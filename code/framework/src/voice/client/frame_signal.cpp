@@ -114,17 +114,26 @@ namespace Framework::Voice {
             return false;
         }
 
-        // sem_timedwait takes a CLOCK_REALTIME deadline. A wall clock stepped meanwhile only
-        // moves a timeout, which is a backstop here, not a schedule.
+        // On the monotonic clock where the C library can wait on one (glibc 2.30): a wall clock
+        // stepped back would otherwise hold a non-signalling source's poll until it caught up.
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
+        constexpr clockid_t kClock = CLOCK_MONOTONIC;
+#else
+        constexpr clockid_t kClock = CLOCK_REALTIME;
+#endif
         timespec deadline {};
-        clock_gettime(CLOCK_REALTIME, &deadline);
+        clock_gettime(kClock, &deadline);
         const long long nanoseconds = static_cast<long long>(deadline.tv_nsec) + static_cast<long long>(timeout.count()) * 1000000LL;
         deadline.tv_sec += static_cast<time_t>(nanoseconds / 1000000000LL);
         deadline.tv_nsec = static_cast<long>(nanoseconds % 1000000000LL);
 
         int result = 0;
         do {
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
+            result = sem_clockwait(static_cast<sem_t *>(_handle), kClock, &deadline);
+#else
             result = sem_timedwait(static_cast<sem_t *>(_handle), &deadline);
+#endif
         } while (result != 0 && errno == EINTR);
 
         _pending.exchange(false, std::memory_order_acq_rel);
