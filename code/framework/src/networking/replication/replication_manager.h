@@ -114,7 +114,15 @@ namespace Framework::Networking::Replication {
             return *_flecs;
         }
         // Server: the ConnectedClient entity of a peer, or an empty entity. For a caller holding the world.
+        // Empty too from ConnectionClosed until replication has dropped that connection: MafiaNet still
+        // gives its entity for the GUID then, and what is asked from there on is asked for the next one.
         flecs::entity FindClient(MafiaNet::PeerGuid guid);
+        // Server: the end of the peer's connection has been handled, by whoever polls the peer
+        // (NetworkServer, once the mod was told). From here on the GUID stands for its next connection, which
+        // may join before the pass that drops this one: the avatar stops being the GUID's viewer, and is
+        // destroyed with the connection in that pass; nothing admits, shows to or gives ownership to the
+        // connection that ended.
+        void ConnectionClosed(MafiaNet::PeerGuid guid);
         // Whether replication to this peer runs (its protocol was accepted).
         bool HasConnection(MafiaNet::PeerGuid guid);
         // Server, with ecs::ServerConfig::requireAdmission: nothing replicates to a connection until it
@@ -192,7 +200,8 @@ namespace Framework::Networking::Replication {
         void NotifyStateChanged(const StateChange &change);
 
         // --- Lifecycle callbacks ---
-        // Server: a connection closed, before its avatar is destroyed. Runs inside Update.
+        // Server: a connection closed, before its avatar is destroyed (it is no longer the GUID's viewer:
+        // see ConnectionClosed). Runs inside Update.
         void SetOnClientDisconnect(fu2::function<void(MafiaNet::PeerGuid) const> callback) {
             _onClientDisconnect = std::move(callback);
         }
@@ -235,6 +244,12 @@ namespace Framework::Networking::Replication {
 
         mutable std::mutex _viewersMutex;
         std::unordered_map<MafiaNet::PeerGuid, EntityId> _viewers;
+        // The avatars of connections that ended (ConnectionClosed), until the pass that drops each connection
+        // destroys its own. Under _viewersMutex.
+        std::vector<std::pair<MafiaNet::PeerGuid, EntityId>> _retiredAvatars;
+        // The ConnectedClient entity of a connection that ended and replication has yet to drop, by GUID. Under
+        // the world hold.
+        std::unordered_map<MafiaNet::PeerGuid, flecs::entity_t> _closedClients;
 
         // Admitted before replication saw the connection; fw::Replication::Admissions admits them. Under the world hold.
         std::unordered_set<MafiaNet::PeerGuid> _awaitingAdmission;

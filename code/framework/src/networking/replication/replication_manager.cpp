@@ -127,6 +127,11 @@ namespace Framework::Networking::Replication {
         Detail::WorldHold hold(_world.get(), true);
         _started = false;
         _awaitingAdmission.clear();
+        _closedClients.clear();
+        {
+            std::lock_guard lock(_viewersMutex);
+            _retiredAvatars.clear();
+        }
         if (_isServer) {
             _flecs->remove<MafiaNet::ecs::Server>();
         }
@@ -220,7 +225,39 @@ namespace Framework::Networking::Replication {
             return flecs::entity();
         }
         const flecs::entity_t client = MafiaNet::ecs::FindClient(*_flecs, guid);
-        return client != 0 ? flecs::entity(*_flecs, client) : flecs::entity();
+        if (client == 0) {
+            return flecs::entity();
+        }
+        const auto closed = _closedClients.find(guid);
+        if (closed != _closedClients.end() && closed->second == client) {
+            return flecs::entity();
+        }
+        return flecs::entity(*_flecs, client);
+    }
+
+    void ReplicationManager::ConnectionClosed(MafiaNet::PeerGuid guid) {
+        if (!_isServer || !_started || guid == MafiaNet::UNASSIGNED_PEER_GUID) {
+            return;
+        }
+        Detail::WorldHold hold(_world.get(), true);
+        // An entity id is never given twice, so this names the connection that ended and no later one.
+        if (const flecs::entity_t client = MafiaNet::ecs::FindClient(*_flecs, guid)) {
+            _closedClients[guid] = client;
+        }
+        EntityId avatar = 0;
+        {
+            std::lock_guard lock(_viewersMutex);
+            const auto it = _viewers.find(guid);
+            if (it == _viewers.end()) {
+                return;
+            }
+            avatar = it->second;
+            _viewers.erase(it);
+            _retiredAvatars.emplace_back(guid, avatar);
+        }
+        if (const flecs::entity entity = _world->Find(avatar)) {
+            entity.remove<Avatar>();
+        }
     }
 
     bool ReplicationManager::HasConnection(MafiaNet::PeerGuid guid) {
@@ -276,6 +313,16 @@ namespace Framework::Networking::Replication {
         // (OwnedBy, client) at once, or ecs::OwnerGuid for a connection that has not reached the world
         // yet (a connect is handled on the packet thread, replication sees it at the next pass). The
         // Ownership observer mirrors the pair and reports the change.
+        const auto closed = _closedClients.find(guid);
+        if (closed != _closedClients.end() && closed->second == MafiaNet::ecs::FindClient(*_flecs, guid)) {
+            // The GUID's entity is still that of the connection that ended: ownership waits for the next one,
+            // as it does for a connection that has not reached the world.
+            if (_peer->GetConnectionState(MafiaNet::ToGuid(guid)) != MafiaNet::IS_CONNECTED) {
+                return false;
+            }
+            entity.set(MafiaNet::ecs::OwnerGuid {guid});
+            return true;
+        }
         return MafiaNet::ecs::SetOwner(*_flecs, entity, guid);
     }
 
@@ -657,7 +704,11 @@ namespace Framework::Networking::Replication {
         // A connection closed: tell the game, then take its avatar down.
         // Once the world is let go of: the game's handler may change anything, and destroying the
         // avatar must not happen while flecs holds the tables locked for this observer.
-        world.observer<const MafiaNet::ecs::ConnectedClient>("fw::Replication::ClientClosed").event(flecs::OnRemove).each([this](flecs::entity, const MafiaNet::ecs::ConnectedClient &connected) {
+        world.observer<const MafiaNet::ecs::ConnectedClient>("fw::Replication::ClientClosed").event(flecs::OnRemove).each([this](flecs::entity client, const MafiaNet::ecs::ConnectedClient &connected) {
+            const auto closed = _closedClients.find(connected.guid);
+            if (closed != _closedClients.end() && closed->second == client.id()) {
+                _closedClients.erase(closed);
+            }
             if (!_started) {
                 return;
             }
@@ -668,18 +719,24 @@ namespace Framework::Networking::Replication {
                 if (_onClientDisconnect) {
                     _onClientDisconnect(guid);
                 }
+                // The avatars of the GUID's connections that ended, not its viewer: by now that may be the
+                // avatar of a connection that joined since.
                 Detail::WorldHold hold(_world.get(), true);
-                EntityId avatar = 0;
+                std::vector<EntityId> avatars;
                 {
                     std::lock_guard lock(_viewersMutex);
-                    const auto it = _viewers.find(guid);
-                    if (it != _viewers.end()) {
-                        avatar = it->second;
-                        _viewers.erase(it);
-                    }
+                    std::erase_if(_retiredAvatars, [&](const std::pair<MafiaNet::PeerGuid, EntityId> &retired) {
+                        if (retired.first != guid) {
+                            return false;
+                        }
+                        avatars.push_back(retired.second);
+                        return true;
+                    });
                 }
-                if (const flecs::entity entity = _world->Find(avatar)) {
-                    entity.destruct();
+                for (const EntityId avatar : avatars) {
+                    if (const flecs::entity entity = _world->Find(avatar)) {
+                        entity.destruct();
+                    }
                 }
             });
         });
