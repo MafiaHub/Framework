@@ -491,7 +491,8 @@ MODULE(node_runtime, {
         // No tick between the call and the reading: only the scope closing can have run the queue.
         std::string withShim;
         std::string withGuard;
-        bool opened = false;
+        bool opened        = false;
+        bool openedWithout = true;
         {
             v8::Isolate *isolate = runtime->GetIsolate();
             v8::Locker locker(isolate);
@@ -509,16 +510,18 @@ MODULE(node_runtime, {
                 NodeRuntimeTest::CallGlobal(*runtime, "queue");
             }
             withGuard = NodeRuntimeTest::CallGlobal(*runtime, "take");
+            // An isolate with no runtime behind it has no scope to open. Asked of this one while it lives, with
+            // its runtime taken from it as the runtime's end does: asking reads the isolate, and one that was
+            // freed is not there to read.
+            Framework::Scripting::UnregisterCallbackScope(isolate);
+            openedWithout = Framework::Scripting::OpenCallbackScope(isolate) != nullptr;
         }
         EQUALS(opened, true);
         STREQUALS(withShim.c_str(), "tick,then");
         STREQUALS(withGuard.c_str(), withShim.c_str());
+        EQUALS(openedWithout, false);
 
-        v8::Isolate *isolate = runtime->GetIsolate();
         runtime.reset();
-        // An isolate with no runtime behind it has no scope to open.
-        EQUALS(Framework::Scripting::OpenCallbackScope(isolate) == nullptr, true);
-
         engine.Shutdown();
     });
 
