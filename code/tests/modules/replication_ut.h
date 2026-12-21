@@ -10,6 +10,7 @@
 
 #include "../replication_test_world.h"
 #include "connection_admission_ut.h"
+#include "logging/logger.h"
 #include "networking/replication/client_entities.h"
 #include "networking/replication/components.h"
 #include "networking/replication/entity_registry.h"
@@ -21,7 +22,12 @@
 #include <mafianet/delegation.h>
 #include <mafianet/ecs.h>
 
+#include <spdlog/sinks/ringbuffer_sink.h>
+
 #include <cmath>
+#include <memory>
+#include <stdexcept>
+#include <string>
 #include <optional>
 #include <vector>
 
@@ -118,6 +124,85 @@ MODULE(replication, {
         EQUALS(followed.Admits(a), true);
         EQUALS(followed == followed, true);
         EQUALS(followed == open, false);
+    });
+
+    IT("names a server system put in MafiaNet's send phase, which a server does not run", {
+        const auto logger = Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING, false);
+        const auto logs   = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(8);
+        logs->set_pattern("%v");
+        struct RestoreLogger {
+            std::shared_ptr<spdlog::logger> logger;
+            spdlog::level::level_enum level;
+            ~RestoreLogger() {
+                logger->sinks().pop_back();
+                logger->set_level(level);
+            }
+        } restoreLogger {logger, logger->level()};
+        logger->sinks().push_back(logs);
+        logger->set_level(spdlog::level::trace);
+        const auto named = [&](const char *what) {
+            for (const std::string &line : logs->last_formatted()) {
+                if (line.find(what) != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // MafiaNet's own system of the phase is the one Update() stands in for: nothing to say.
+        {
+            TestWorld::Server server;
+            EQUALS(named("SendPhase"), false);
+        }
+        int ran = 0;
+        TestWorld::Server server(false);
+        server.manager->RegisterProtocol([&ran](flecs::world &world) {
+            world.system("Test::AfterTheSend").kind<MafiaNet::ecs::SendPhase>().run([&ran](flecs::iter &) {
+                ++ran;
+            });
+            world.system("Test::BeforeTheSend").kind(flecs::OnStore).run([&ran](flecs::iter &) {
+                ran += 100;
+            });
+        });
+        server.manager->Start();
+        EQUALS(named("Test::AfterTheSend"), true);
+        EQUALS(named("Test::BeforeTheSend"), false);
+        server.manager->Update();
+        EQUALS(ran, 100);
+    });
+
+    IT("runs what a pass put off again after a pass that threw", {
+        TestWorld::Server server;
+        bool fail = true;
+        int taken = 0;
+        server.manager->SetAroundSend(
+            [&] {
+                if (fail) {
+                    throw std::runtime_error("before the send");
+                }
+            },
+            [&] {
+                ++taken;
+            });
+        bool threw = false;
+        try {
+            server.manager->Update();
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        EQUALS(threw, true);
+        // Nothing was given up, so nothing is taken back; and this thread is not left holding back what it puts off.
+        EQUALS(taken, 0);
+        bool ran = false;
+        Framework::Networking::Replication::World::WhenNoneHeld([&ran] {
+            ran = true;
+        });
+        EQUALS(ran, true);
+        EQUALS(server.world.HeldByThisThread(), false);
+
+        fail = false;
+        server.manager->Update();
+        EQUALS(taken, 1);
     });
 
     IT("interpolates a transform along the short arc, and keeps going past the ends", {
