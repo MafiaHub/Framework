@@ -23,8 +23,8 @@ namespace Framework::Voice {
     // Start/Stop are called with the relay session rather than at init. ReadFrame runs on
     // VoiceClient's capture thread, IsRunning on either thread, every other method on the main
     // thread. VoiceClient never calls two of them at once, except ListDevices, which may run
-    // beside ReadFrame: listing devices can take long enough to overflow a capture ring, so it
-    // must not touch capture state.
+    // beside the capture thread's ReadFrame and IsRunning: listing devices can take long enough
+    // to overflow a capture ring, so it must not touch the state those two use.
     //
     // VoiceClient holds the source by pointer and its capture thread may be inside ReadFrame at
     // any moment: a host destroys a source it installed only after SetSource(nullptr) (or

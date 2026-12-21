@@ -54,6 +54,7 @@ namespace VoiceCaptureTest {
             const Call call(*this);
             const int64_t frame = _read.load();
             if (!_running || frame >= _fed.load()) {
+                _drained = frame;
                 return false;
             }
 
@@ -103,6 +104,11 @@ namespace VoiceCaptureTest {
 
         int64_t Read() const {
             return _read.load();
+        }
+        // How many frames VoiceClient is done with: it asks for the next one, and finds none, only
+        // once it has gated and queued the last. Read() says no more than that it has the samples.
+        int64_t Drained() const {
+            return _drained.load();
         }
         int64_t Calls() const {
             return _calls.load();
@@ -158,6 +164,7 @@ namespace VoiceCaptureTest {
         std::atomic<bool> _running {false};
         std::atomic<int64_t> _fed {0};
         std::atomic<int64_t> _read {0};
+        std::atomic<int64_t> _drained {0};
         std::array<std::atomic<int64_t>, kTimes> _fedAtUs {};
         std::array<std::atomic<int64_t>, kTimes> _waitUs {};
         std::atomic<Framework::Voice::FrameSignal *> _signal {nullptr};
@@ -398,7 +405,7 @@ MODULE(voice_capture, {
         talker.SetTransmitBlocked(true);
         source.holdReads = false;
         EQUALS(VoiceCaptureTest::WaitFor([&] {
-            return source.Read() == 1;
+            return source.Drained() == 1;
         }),
             true);
 
@@ -440,13 +447,53 @@ MODULE(voice_capture, {
         talker.SetPushToTalk(true);
         source.holdReads = false;
         EQUALS(VoiceCaptureTest::WaitFor([&] {
-            return source.Read() == 1;
+            return source.Drained() == 1;
         }),
             true);
 
         talker.Update();
         const bool transmitted = talker.IsTransmitting();
         talker.SetSource(nullptr);
+        EQUALS(transmitted, false);
+    });
+
+    IT("does not send a frame whose read outlasted the push-to-talk release", {
+        // Held when the frame began, released during a read that then takes longer than the
+        // release delay: the key has been up for good by the time there is anything to send.
+        VoiceCaptureTest::FedSource source(true);
+        VoiceClientTest::World world;
+        EQUALS(world.Start(1, true), true);
+        world.StopGames();
+
+        Framework::Voice::VoiceClient &talker = world.players[1]->voice;
+        talker.SetSource(&source);
+        EQUALS(world.PumpUntil([&] {
+            talker.Update();
+            return talker.HasMicrophone();
+        }),
+            true);
+
+        talker.SetPushToTalkReleaseDelay(50);
+        talker.SetPushToTalk(true);
+        source.holdReads = true;
+        source.Feed();
+        EQUALS(VoiceCaptureTest::WaitFor([&] {
+            return source.InRead();
+        }),
+            true);
+        talker.SetPushToTalk(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        const bool stillReading = source.InRead();
+        source.holdReads = false;
+        EQUALS(VoiceCaptureTest::WaitFor([&] {
+            return source.Drained() == 1;
+        }),
+            true);
+
+        talker.Update();
+        const bool transmitted = talker.IsTransmitting();
+        talker.SetSource(nullptr);
+        EQUALS(stillReading, true);
         EQUALS(transmitted, false);
     });
 });

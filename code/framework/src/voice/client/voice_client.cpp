@@ -361,7 +361,7 @@ namespace Framework::Voice {
     }
 
     // Without a CapturePause: enumerating devices can take long enough to overflow the capture
-    // ring, and IVoiceSource lets ListDevices run beside ReadFrame.
+    // ring, and IVoiceSource lets ListDevices run beside ReadFrame and IsRunning.
     std::vector<std::string> VoiceClient::ListCaptureDevices() const {
         return _source != nullptr ? _source->ListDevices() : std::vector<std::string> {};
     }
@@ -580,18 +580,16 @@ namespace Framework::Voice {
         bool open = false;
         {
             const std::lock_guard gates(_gateMutex);
-            _pendingFrames++;
-            _pendingHeard = std::max(_pendingHeard, level);
 
             // The level gate is fed while blocked too, so it does not reopen on a stale hold the
             // moment the block lifts. A cut since the frame began closes it. Push-to-talk must have
             // been open when the frame began as well: one pressed during the read would send a
-            // frame that skipped the denoiser and holds audio from before the press.
-            const bool gate = view.activity ? _vad.Update(level, view.nowMs) : (view.pushToTalkOpen && _ptt.IsOpen(view.nowMs));
+            // frame that skipped the denoiser and holds audio from before the press. And it must
+            // be open now, by the clock: a slow read does not outlast the release delay.
+            const bool gate = view.activity ? _vad.Update(level, view.nowMs) : (view.pushToTalkOpen && _ptt.IsOpen(Utils::Time::GetTime()));
             open            = view.allowed && gate && _cutEpoch == view.cutEpoch;
-            if (open) {
-                _pendingLoudest = std::max(_pendingLoudest, level);
-                _pendingSent    = true;
+            if (!open) {
+                CountFrameLocked(level, false);
             }
         }
 
@@ -614,7 +612,9 @@ namespace Framework::Voice {
         _gateWasOpen = true;
 
         // Empty in a silence Opus recognised (DTX): the gate is open, and nothing needs saying.
-        SendAudio(sequence, _uplink.Encode(_captureFrame.data()), view.cutEpoch);
+        const std::span<const uint8_t> packet = _uplink.Encode(_captureFrame.data());
+        const std::lock_guard gates(_gateMutex);
+        CountFrameLocked(level, SendAudioLocked(sequence, packet, view.cutEpoch));
         return true;
     }
 
@@ -687,8 +687,10 @@ namespace Framework::Voice {
         // Oldest first: once the ring is full, the next write position is the oldest entry.
         const uint32_t first = (_preRollNext + kVoiceActivationPreRollFrames - _preRollCount) % kVoiceActivationPreRollFrames;
         for (uint32_t i = 0; i < _preRollCount; i++) {
-            const uint16_t captured = static_cast<uint16_t>(sequence - (_preRollCount - i));
-            if (!SendAudio(captured, _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data()), cutEpoch)) {
+            const uint16_t captured               = static_cast<uint16_t>(sequence - (_preRollCount - i));
+            const std::span<const uint8_t> packet = _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data());
+            const std::lock_guard gates(_gateMutex);
+            if (!SendAudioLocked(captured, packet, cutEpoch)) {
                 break;
             }
         }
@@ -702,10 +704,18 @@ namespace Framework::Voice {
         }
     }
 
-    bool VoiceClient::SendAudio(uint16_t sequence, std::span<const uint8_t> packet, uint32_t cutEpoch) {
+    void VoiceClient::CountFrameLocked(float level, bool sent) {
+        _pendingFrames++;
+        _pendingHeard = std::max(_pendingHeard, level);
+        if (sent) {
+            _pendingLoudest = std::max(_pendingLoudest, level);
+            _pendingSent    = true;
+        }
+    }
+
+    bool VoiceClient::SendAudioLocked(uint16_t sequence, std::span<const uint8_t> packet, uint32_t cutEpoch) {
         // Encoded with nothing held, queued under the lock a cut takes: once a cut returns, no
         // audio from before it goes out. Send only copies the packet onto RakPeer's queue.
-        const std::lock_guard gates(_gateMutex);
         if (_cutEpoch != cutEpoch) {
             return false;
         }

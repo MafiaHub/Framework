@@ -455,8 +455,11 @@ namespace Framework::Voice {
         // The frames kept from just before `sequence`, under the numbers they were captured with.
         void SendPreRoll(uint16_t sequence, uint32_t cutEpoch);
         void SendPacket(uint16_t sequence, std::span<const uint8_t> packet);
+        // One captured frame for PumpCapture, once it is known whether it went out: counted any
+        // earlier, a tick during the encode would see a talker's frame that was not sent.
+        void CountFrameLocked(float level, bool sent);
         // Audio the gate let through, unless a cut came after `cutEpoch`. False when one did.
-        bool SendAudio(uint16_t sequence, std::span<const uint8_t> packet, uint32_t cutEpoch);
+        bool SendAudioLocked(uint16_t sequence, std::span<const uint8_t> packet, uint32_t cutEpoch);
         void PumpSpeakers();
         void PublishWorld();
 
@@ -507,7 +510,7 @@ namespace Framework::Voice {
         // never across a read, the denoiser or the encoder. What the capture thread owns outright is below, under "capture thread"; the main
         // thread touches it only inside a CapturePause, which the capture thread honours between
         // frames. Lock order: the one call made with _gateMutex held is VoiceTransport::Send
-        // (SendAudio), which takes only RakPeer's own leaf locks.
+        // (SendAudioLocked), which takes only RakPeer's own leaf locks.
         mutable std::mutex _gateMutex;
         mutable std::condition_variable _pauseChanged;
         mutable uint32_t _pauses = 0;
