@@ -504,6 +504,25 @@ MODULE(run_until, {
         EQUALS(RunUntilTest::Clock::now() - started >= std::chrono::milliseconds(100), true);
     });
 
+    IT("still runs what is ready when it was interrupted before it began, and does not wait", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("busy", "let spins = 0; const spin = () => { __record('spins', ++spins); setImmediate(spin); }; spin();");
+        RunUntilTest::Rig rig;
+        EQUALS(rig.Start({"busy"}), true);
+        rig.engine.Tick();
+
+        // A task posted during every call, as a busy packet thread posts them: the runtimes still get a pass each
+        // time, where no tick runs them.
+        const int before   = TestManagerHelper::RecordedValue("spins");
+        const auto started = RunUntilTest::Clock::now();
+        for (int call = 0; call < 50; ++call) {
+            rig.engine.Interrupt();
+            rig.engine.RunUntil(RunUntilTest::Clock::now() + std::chrono::seconds(2), std::chrono::milliseconds(2));
+        }
+        EQUALS(RunUntilTest::Clock::now() - started < std::chrono::seconds(2), true);
+        GREATEREQ(TestManagerHelper::RecordedValue("spins") - before, 50);
+    });
+
     IT("comes back after its slice while runtimes have work, and waits out the deadline when they have none", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("busy", R"(

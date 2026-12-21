@@ -536,14 +536,18 @@ namespace Framework::Scripting {
         const auto workEnd = slice < stopAt - entered ? entered + slice : stopAt;
         // Interrupted, or out of its slice: the caller is not kept for the rest of the deadline.
         bool cutShort = false;
+        // An interrupt means "do not wait", not "do not run": the pass it is found on still runs what is ready
+        // within the slice, and is the last. A caller that is interrupted before every call (a task posted while
+        // it ran the last one) would otherwise run its runtimes only in its rounds.
+        bool lastPass = false;
         // Which runtimes have work now: a completion on their loop, or a timer, immediate or callback due. Kept across
         // rounds.
         std::vector<ResourceRuntime *> due;
 #ifdef _WIN32
         while (_initialized && _runtime && _pendingErrors.empty() && !_gateLost) {
             if (_interrupted.exchange(false, std::memory_order_acq_rel)) {
+                lastPass = true;
                 cutShort = true;
-                break;
             }
             const auto now = Clock::now();
             if (now >= stopAt) {
@@ -555,6 +559,9 @@ namespace Framework::Scripting {
             // Each loop's watcher signals the schedule when a completion reaches the loop's port, so the wait is for
             // that or the next timer. What woke it is found on the next round.
             if (due.empty()) {
+                if (lastPass) {
+                    break;
+                }
                 WaitForWork(next);
                 continue;
             }
@@ -563,6 +570,9 @@ namespace Framework::Scripting {
                 break;
             }
             RunReady(due, generation, workEnd);
+            if (lastPass) {
+                break;
+            }
         }
 #else
         // Every loop's backend fd, readable while the loop has I/O to run.
@@ -570,8 +580,8 @@ namespace Framework::Scripting {
         std::vector<pollfd> fds;
         while (_initialized && _runtime && _pendingErrors.empty() && !_gateLost && Clock::now() < stopAt) {
             if (_interrupted.exchange(false, std::memory_order_acq_rel)) {
+                lastPass = true;
                 cutShort = true;
-                break;
             }
             const uint64_t generation = _runtimesGeneration;
             const auto now            = Clock::now();
@@ -611,8 +621,8 @@ namespace Framework::Scripting {
             }
 
             // Wait only while nothing is ready; I/O is still picked up between rounds of a runtime that stays busy.
-            const bool idle = due.empty();
-            if (!idle && now >= workEnd) {
+            const bool idle = due.empty() && !lastPass;
+            if (!due.empty() && now >= workEnd) {
                 cutShort = true;
                 break;
             }
@@ -663,6 +673,9 @@ namespace Framework::Scripting {
                 }
             }
             RunReady(due, generation, workEnd);
+            if (lastPass) {
+                break;
+            }
         }
 #endif
         if (_pendingErrors.empty() && !_gateLost && !cutShort) {
