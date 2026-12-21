@@ -20,16 +20,14 @@ namespace Framework::Integrations::Server {
         constexpr auto kTaskLatency = std::chrono::milliseconds(2);
 
         // How long the script thread keeps the world, at most, when a tick comes back for it right after one the
-        // scripts waited through (Utils::WorldLock::SetOwedTurn): an eighth of the tick interval, 2.08 ms at 60 Hz.
-        // It is what scripts are left of the server's time when no tick keeps its interval, and the most such a
-        // tick waits for scripts that have that much to do, so it is a share of the interval and not a time of
-        // its own. A turn starts with the tasks that queued up during the tick and then a round, which runs every
-        // runtime with work; one the turn's end cuts short carries on in the next.
-        // No less than 2 ms: with 1 ms, 200 events a second and ticks of 60 ms left a queue that only grew. No
-        // more than 8 ms, so a slow-ticking server does not pay tens of milliseconds a tick for it.
-        constexpr int kOwedTurnFraction = 8;
-        constexpr auto kOwedTurnMin     = std::chrono::milliseconds(2);
-        constexpr auto kOwedTurnMax     = std::chrono::milliseconds(8);
+        // scripts waited through (Utils::WorldLock::SetOwedTurn). It is what scripts are left of the server's time
+        // when no tick keeps its interval, and the most such a tick waits for scripts that have that much to do.
+        // A turn starts with the tasks that queued up during the tick and then a round, which runs every runtime
+        // with work; one the turn's end cuts short carries on in the next.
+        // The one length that was measured, at 60 Hz: with 1 ms, 200 events a second and ticks of 60 ms left a
+        // queue that only grew, and with 2 ms it emptied. Not a share of the tick interval: nothing measured
+        // what a server that ticks slower needs.
+        constexpr auto kOwedTurn = std::chrono::milliseconds(2);
 
         // Whether this thread took the world as the tick side, and how deep it is inside runtimes it entered from
         // outside the script thread.
@@ -39,7 +37,7 @@ namespace Framework::Integrations::Server {
     } // namespace
 
     ScriptThread::ScriptThread(double tickIntervalSeconds): _tickInterval(std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(tickIntervalSeconds > 0.0 ? tickIntervalSeconds : 1.0 / 60.0))) {
-        _world.SetOwedTurn(std::clamp<std::chrono::steady_clock::duration>(_tickInterval / kOwedTurnFraction, kOwedTurnMin, kOwedTurnMax));
+        _world.SetOwedTurn(kOwedTurn);
         _world.SetContendedHook([] {
             Framework::Scripting::RequestSafePoint();
         });
