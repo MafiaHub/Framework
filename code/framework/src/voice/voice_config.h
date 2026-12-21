@@ -40,10 +40,21 @@ namespace Framework::Voice {
     constexpr uint32_t kMaxRelayedTalkers = 0;
 
     // How long the relay holds a listener's frames to send them together (RakVoice::
-    // SetRelayBatching): one frame's time, so everything said to a listener in that frame goes in
-    // one datagram instead of one per talker. In a crowd that is most of a listener's packets a
-    // second, for at most this much more latency. Every client since the batch format reads it.
-    constexpr uint32_t kRelayBatchMs = (kFrameSamples * 1000) / kSampleRate;
+    // SetRelayBatching), instead of one datagram per talker per frame. Every frame pays up to this
+    // much more on the way to each listener, plus up to one network-thread cycle (10ms at most)
+    // before the flush runs, and the listener's jitter buffer settles on the worst of it.
+    //
+    // Half a frame, not a whole one. A frame is about 116 bytes on the wire (kBitrate's 100 of
+    // Opus, the relay header and a length), so a batch (RAKVOICE_RELAY_BATCH_MAX_BYTES, 1100)
+    // holds 9. With 20 talkers in range a listener gets 150 datagrams a second at 20ms, 200 at
+    // 10ms, against 1000 unbatched; with 40, 250 against 300; with 4, 50 against 100. In a crowd
+    // the batch fills before the window ends either way, so halving the window costs a few
+    // datagrams a second and takes 10ms off the worst case of every relayed frame.
+    //
+    // Clients read batches since 45.2, and the build token only checks the Framework's major:
+    // turning this on is a wire change that ships in a MAJOR release, or 45.0 and 45.1 clients
+    // connect and hear nothing.
+    constexpr uint32_t kRelayBatchMs = 10;
 
     // Recipient sets are recomputed on this interval rather than per frame; at 50 frames
     // per second per talker, per-frame recomputation would be 50x the work for a set that
