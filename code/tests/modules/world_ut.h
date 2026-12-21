@@ -848,8 +848,11 @@ MODULE(world, {
                 while (!asking) {
                     std::this_thread::yield();
                 }
-                // Time for that thread to get from raising the flag to waiting for the world.
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                // Until that thread waits for the world, which this one holds.
+                const auto queued = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!world.AwaitedByAnotherThread() && std::chrono::steady_clock::now() < queued) {
+                    std::this_thread::yield();
+                }
                 held.Reset();
                 held  = world.Write<WorldTest::Walker>(a);
                 count = handled.load();

@@ -13,7 +13,6 @@ set(FRAMEWORK_SRC
     src/utils/fork_join_pool.cpp
     src/utils/task_scheduler.cpp
     src/utils/thread_budget.cpp
-    src/utils/fair_shared_mutex.cpp
     src/utils/world_lock.cpp
     src/utils/stack_thread.cpp
     src/utils/command_listener.cpp

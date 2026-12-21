@@ -11,8 +11,6 @@
 #include "components.h"
 #include "entity_registry.h"
 
-#include <utils/fair_shared_mutex.h>
-
 #include <flecs.h>
 
 #include <function2/function2.hpp>
@@ -21,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -395,6 +394,10 @@ namespace Framework::Networking::Replication {
         // first Settle() or released handle after it stops holding back.
         static void HoldBackDeferred(bool hold);
 
+        // Whether a thread is at the gate now, on its way to the world: while the caller holds the world,
+        // a thread that waits for it and gets it before the caller can have it again. For tests.
+        bool AwaitedByAnotherThread();
+
         // Fired on the server with the new entity's id, after its type's Init, while the creator still
         // holds it; and with the id when an entity is destroyed.
         void SetOnEntityCreated(fu2::function<void(EntityId) const> callback) {
@@ -489,9 +492,14 @@ namespace Framework::Networking::Replication {
 
         flecs::world &_flecs;
         bool _isServer;
-        // Served in the order asked: the tick holds this for its whole pass and is back for it within
-        // microseconds, and must not get past a packet handler that has been waiting.
-        Utils::FairSharedMutex _mutex;
+        // Every thread passes the gate to take the mutex, and keeps the gate while it waits for it. The tick
+        // holds the mutex for its whole pass and is back for it within microseconds: std::shared_mutex alone
+        // gives it straight back (libc++ past every waiter, glibc past waiting writers), and a packet handler
+        // then waits for seconds. With the gate, the thread that waits for the mutex is the next to have it,
+        // and whoever let go queues at the gate. Between several threads at the gate the order is
+        // std::mutex's, which promises none: one of two waiters can be served a tick later than the other.
+        std::mutex _gate;
+        std::shared_mutex _mutex;
         std::unordered_map<const void *, std::unique_ptr<void, void (*)(void *)>> _states;
         flecs::entity _typesRoot;
         // Live replicated entities: all of them, those of one type ($type), and avatars.

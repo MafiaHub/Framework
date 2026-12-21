@@ -577,16 +577,19 @@ auto driver  = world.Read<Human>(vehicle.Get<Seats>()->driver);
 other thread that asks for a handle waits, and so does the tick's pass.
 Read what you need into plain values, let go, and do the slow part after.
 
-**Handles are given in the order they were asked for.** The lock
-(`Utils::FairSharedMutex`) serves in turn: a thread waits only for the
-threads that asked before it, and readers that asked one after the other
-share it. The tick holds the world for writing for its whole pass and asks
-again within microseconds; a packet handler that waited through the pass
-gets in before the tick's next handle, whatever the platform. With the
-standard library's lock it did not: measured with a 20 ms pass taken back to
-back, a waiting writer got the lock 0 to 4 times a second on Linux, and a
-waiting reader and writer 0 to 9 times a second on macOS; in turn, each
-gets it once per pass. It follows that a thread holding a handle must not
+**A thread that waits for the world gets it before the thread that let it
+go.** Every thread passes a gate (a `std::mutex`) to take the world's
+`std::shared_mutex`, and keeps the gate while it waits. The tick holds the
+world for writing for its whole pass and asks again within microseconds; a
+packet handler that waited through the pass has the gate, so the tick
+queues behind it, whatever the platform. With the standard library's lock
+alone it did not: measured with a 20 ms pass taken back to back, a waiting
+writer got the lock 0 to 4 times a second on Linux, and a waiting reader
+and writer 0 to 9 times a second on macOS. With the gate, each of the two
+got it 31 to 50 times a second for the pass's 50 (Linux, on 2 and on 12
+processors; macOS), and waited two passes at worst: between several threads
+at the gate the order is `std::mutex`'s, which promises none, so one waiter
+can be served a pass after another. It follows that a thread holding a handle must not
 wait for another thread that takes one (a loop on the tick workers started
 inside a handle's scope, whose iterations take handles): a writer that
 queued in between is waiting for the first thread, and the workers queue
