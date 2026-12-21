@@ -635,8 +635,10 @@ namespace Framework::Scripting {
                 }
             }
             else {
-                // A long timeout is honoured late (macOS adds about a tenth of it, 0.9 ms on 10 ms), a short one is
-                // not: for a timer, all but the end of a long wait first, and the end on the next round.
+                // A long timeout is honoured late, in proportion to its length: poll() for 10 ms returned 0.9 ms late
+                // on macOS and 1.7 ms late on Linux in a virtual machine (not measured on Linux hardware), and
+                // 0.2 and 0.8 ms late with the wait split here. For a timer, then, all but the end of a long wait
+                // first, and the end on the next round: one more wake-up for each such wait.
                 if (idle && waitsOnTimer && waitMs > kCoarseWaitMs) {
                     waitMs -= kPreciseWaitMs;
                 }
