@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -413,6 +414,8 @@ namespace Framework::Scripting {
         // The runtime Interrupt() wakes: the engine's own, from when it can run until it is taken down.
         std::mutex _wakeMutex;
         NodeRuntime *_wakeTarget = nullptr;
+        // Signalled by Interrupt(), for a wait that is on no loop (SleepUntil).
+        std::condition_variable _wakeSignal;
 
         RunGate *_runGate = nullptr;
         // The gate turned the engine away during a wait or between runtimes: it no longer has the world.

@@ -525,6 +525,7 @@ namespace Framework::Scripting {
         if (_wakeTarget != nullptr) {
             _wakeTarget->Wake();
         }
+        _wakeSignal.notify_all();
     }
 
     void NodeEngine::RunUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice) {
@@ -740,8 +741,14 @@ namespace Framework::Scripting {
                 break;
             }
         }
-#endif
         std::this_thread::sleep_until(until);
+#else
+        // Interrupt() ends this wait as it ends the one over the loops; the flag is left for the caller.
+        std::unique_lock lock(_wakeMutex);
+        _wakeSignal.wait_until(lock, until, [this] {
+            return _interrupted.load(std::memory_order_acquire);
+        });
+#endif
     }
 
 #ifdef _WIN32
