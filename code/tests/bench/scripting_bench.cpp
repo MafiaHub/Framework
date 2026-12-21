@@ -29,11 +29,11 @@
 // run setInterval(fn, 10) and await a promise and an immediate in it. It prints what the scripts got done
 // beside such ticks, and what the ticks waited for them. Past 16.7 ms every tick overruns its interval.
 //
-// `FrameworkScriptingBench send <send work in ms> [seconds] [resources]` is the same server with one client on
+// `FrameworkScriptingBench send <send work in ms> [seconds] [resources] [entity]` is the same server with one client on
 // loopback and an entity whose encoding takes that long: the work is in the send that ends the replication
 // pass instead of in the game's part of the tick.
 //
-// `FrameworkScriptingBench post [seconds]` is that server with ticks that do nothing: how long a task posted to
+// `FrameworkScriptingBench post [seconds] [busy]` is that server with ticks that do nothing: how long a task posted to
 // the script thread from another thread waits before it runs, and what processor time the whole process uses
 // while nothing is posted at all.
 
@@ -499,6 +499,17 @@ namespace {
                                                .ToLocalChecked();
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchTimer"), timer).Check();
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchAwaited"), done).Check();
+            // The id of the entity the tick changes, 0 until a client is in; and the builtin a script reaches it with.
+            v8::Local<v8::Function> entity = v8::Function::New(
+                                                 context,
+                                                 [](const v8::FunctionCallbackInfo<v8::Value> &info) {
+                                                     auto *server = static_cast<OverrunServer *>(info.Data().As<v8::External>()->Value());
+                                                     info.GetReturnValue().Set(static_cast<double>(server->laden.load()));
+                                                 },
+                                                 self)
+                                                 .ToLocalChecked();
+            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchEntityId"), entity).Check();
+            Framework::Scripting::Builtins::Entity::Register(isolate, context->Global());
         }
     };
 
@@ -555,12 +566,14 @@ namespace {
         }
     };
 
-    bool StartOverrunServer(OverrunServer &server, const std::filesystem::path &root, int resources) {
+    bool StartOverrunServer(OverrunServer &server, const std::filesystem::path &root, int resources, int intervalMs = 10, bool touchEntity = false) {
         Framework::Networking::Replication::EntityRegistry::Get().Register<ScriptingBench::LadenProp>();
         std::filesystem::remove_all(root);
         for (int i = 0; i < resources; ++i) {
             const std::string name = "overrun-" + std::to_string(i);
-            const std::string script = "setInterval(async () => { benchTimer(" + std::to_string(i) + "); await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); benchAwaited(); }, 10);";
+            // With touchEntity, each timer reads and writes the tick's entity as a game mode would.
+            const std::string touch  = touchEntity ? "const id = benchEntityId(); if (id) { const entity = new Entity(id); entity.position = entity.position; } " : "";
+            const std::string script = "setInterval(async () => { " + touch + "benchTimer(" + std::to_string(i) + "); await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); benchAwaited(); }, " + std::to_string(intervalMs) + ");";
             WriteResource(root / "resources", name, "\"exports\":[]", script.c_str());
         }
 
@@ -597,10 +610,10 @@ namespace {
         return true;
     }
 
-    int RunOverrun(double tickWorkMs, double seconds, int resources, bool inSend = false) {
+    int RunOverrun(double tickWorkMs, double seconds, int resources, bool inSend = false, bool touchEntity = false) {
         const std::filesystem::path root = std::filesystem::path(FW_SCRIPTING_BENCH_RESOURCES).parent_path() / "scripting_bench_overrun";
         OverrunServer server;
-        if (!StartOverrunServer(server, root, resources)) {
+        if (!StartOverrunServer(server, root, resources, 10, touchEntity)) {
             return 1;
         }
         // The resources start and settle beside ticks that keep their interval; then the measured ones.
@@ -692,7 +705,7 @@ namespace {
         }
         waitMean                = server.waitedMs.empty() ? 0 : waitMean / static_cast<double>(server.waitedMs.size());
         const double tickPeriod = server.ticks.size() > 1 ? std::chrono::duration<double, std::milli>(server.ticks.back() - server.ticks.front()).count() / static_cast<double>(server.ticks.size() - 1) : 0;
-        std::printf("%s %.1f ms, %d resource(s), %.0f s\n", inSend ? "send work" : "tick work", tickWorkMs, resources, measured);
+        std::printf("%s %.1f ms, %d resource(s)%s, %.0f s\n", inSend ? "send work" : "tick work", tickWorkMs, resources, touchEntity ? " whose timers read and write an entity" : "", measured);
         Print("  timers run, all resources", total, "/s");
         Print("  timers run, worst-served resource", fewest, "/s");
         Print("  awaits completed", static_cast<double>(server.awaited) / measured, "/s");
@@ -704,10 +717,12 @@ namespace {
         return 0;
     }
 
-    int RunPost(double seconds) {
+    // With `busy`, a resource has a 1 ms timer and tasks are posted without a pause: what a stream of posts
+    // leaves the resource's loop.
+    int RunPost(double seconds, bool busy = false) {
         const std::filesystem::path root = std::filesystem::path(FW_SCRIPTING_BENCH_RESOURCES).parent_path() / "scripting_bench_post";
         OverrunServer server;
-        if (!StartOverrunServer(server, root, 0)) {
+        if (!StartOverrunServer(server, root, busy ? 1 : 0, 1)) {
             return 1;
         }
         std::atomic<bool> stop {false};
@@ -730,14 +745,27 @@ namespace {
         std::mt19937 random(12345);
         const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
         size_t posted       = 0;
+        if (busy) {
+            std::lock_guard lock(server.mutex);
+            server.timers[0].clear();
+        }
+        const auto postStart = Clock::now();
         while (Clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::microseconds(3000 + random() % 4000));
+            std::this_thread::sleep_for(std::chrono::microseconds(busy ? 100 : 3000 + random() % 4000));
             ++posted;
-            server.PostToScripts([&mutex, &waitedMs, at = Clock::now()] {
+            server.PostToScripts([&mutex, &waitedMs, busy, at = Clock::now()] {
                 const double waited = std::chrono::duration<double, std::milli>(Clock::now() - at).count();
+                // Long enough that the next task is posted while this one runs, most of the time.
+                while (busy && Clock::now() - at < std::chrono::duration<double, std::milli>(waited + 0.12)) {}
                 std::lock_guard lock(mutex);
                 waitedMs.push_back(waited);
             });
+        }
+        const double postedFor = std::chrono::duration<double>(Clock::now() - postStart).count();
+        size_t timersRun       = 0;
+        if (busy) {
+            std::lock_guard lock(server.mutex);
+            timersRun = server.timers[0].size();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         stop = true;
@@ -761,6 +789,10 @@ namespace {
         Print("  posted task waited, 99th percentile", waitedMs[waitedMs.size() * 99 / 100], "ms");
         Print("  posted task waited, longest", waitedMs.back(), "ms");
         Print("  processor time of an idle server", idleCpu, "ms/s");
+        if (busy) {
+            Print("  tasks posted", static_cast<double>(posted) / postedFor, "/s");
+            Print("  1 ms timer run while they were", static_cast<double>(timersRun) / postedFor, "/s");
+        }
         return 0;
     }
 } // namespace
@@ -769,10 +801,10 @@ int main(int argc, char **argv) {
     Framework::Logging::GetInstance()->PauseLogging(true);
 
     if (argc > 1 && std::string(argv[1]) == "post") {
-        return RunPost(argc > 2 ? std::atof(argv[2]) : 10.0);
+        return RunPost(argc > 2 ? std::atof(argv[2]) : 10.0, argc > 3 && std::string(argv[3]) == "busy");
     }
     if (argc > 1 && (std::string(argv[1]) == "overrun" || std::string(argv[1]) == "send")) {
-        return RunOverrun(argc > 2 ? std::atof(argv[2]) : 20.0, argc > 3 ? std::atof(argv[3]) : 10.0, argc > 4 ? std::max(1, std::atoi(argv[4])) : 1, std::string(argv[1]) == "send");
+        return RunOverrun(argc > 2 ? std::atof(argv[2]) : 20.0, argc > 3 ? std::atof(argv[3]) : 10.0, argc > 4 ? std::max(1, std::atoi(argv[4])) : 1, std::string(argv[1]) == "send", argc > 5 && std::string(argv[5]) == "entity");
     }
 
     // In the build tree, wherever the bench is started from and however it was found.
