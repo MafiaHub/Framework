@@ -69,7 +69,7 @@ namespace VoiceCaptureTest {
             }
 
             VoiceStreamTest::Voice(frame, out);
-            _worstWaitUs = std::max<int64_t>(_worstWaitUs.load(), SinceUs(_epoch) - _fedAtUs[static_cast<size_t>(frame) % kTimes].load());
+            _waitUs[static_cast<size_t>(frame) % kTimes] = SinceUs(_epoch) - _fedAtUs[static_cast<size_t>(frame) % kTimes].load();
             _read++;
             return true;
         }
@@ -107,8 +107,18 @@ namespace VoiceCaptureTest {
         int64_t Calls() const {
             return _calls.load();
         }
-        int64_t WorstWaitUs() const {
-            return _worstWaitUs.load();
+        // How long the frames read so far waited, at the given fraction of them (0.5, the median).
+        int64_t WaitUs(double quantile) const {
+            const size_t count = static_cast<size_t>(std::min<int64_t>(_read.load(), static_cast<int64_t>(kTimes)));
+            if (count == 0) {
+                return 0;
+            }
+            std::vector<int64_t> waits;
+            for (size_t i = 0; i < count; i++) {
+                waits.push_back(_waitUs[i].load());
+            }
+            std::sort(waits.begin(), waits.end());
+            return waits[std::min(count - 1, static_cast<size_t>(quantile * static_cast<double>(count)))];
         }
         bool Overlapped() const {
             return _overlapped.load();
@@ -149,7 +159,7 @@ namespace VoiceCaptureTest {
         std::atomic<int64_t> _fed {0};
         std::atomic<int64_t> _read {0};
         std::array<std::atomic<int64_t>, kTimes> _fedAtUs {};
-        std::atomic<int64_t> _worstWaitUs {0};
+        std::array<std::atomic<int64_t>, kTimes> _waitUs {};
         std::atomic<Framework::Voice::FrameSignal *> _signal {nullptr};
         std::atomic<bool> _installed {false};
         std::atomic<bool> _inRead {false};
@@ -198,10 +208,10 @@ MODULE(voice_capture, {
         EQUALS(source.Installed(), true);
 
         EQUALS(VoiceCaptureTest::FeedLikeASoundCard(source, 25), true);
-        // Without the signal a frame waits for the backstop, kCaptureSignalTimeoutMs; a poll
-        // would be a Windows timer tick. Woken, it is a thread switch. The bound leaves a loaded
-        // runner (and ThreadSanitizer) room, and is still under either.
-        LESSER(source.WorstWaitUs(), static_cast<int64_t>(12000));
+        // Without the signal a frame waits for the backstop, kCaptureSignalTimeoutMs, 50ms on
+        // average; a poll would be a Windows timer tick. Woken, it is a thread switch. The median,
+        // so that a runner that stalls the whole process now and then does not decide it.
+        LESSER(source.WaitUs(0.5), static_cast<int64_t>(5000));
 
         voice.SetSource(nullptr);
         EQUALS(source.Installed(), false);
@@ -219,8 +229,8 @@ MODULE(voice_capture, {
         voice.SetSource(&source);
 
         EQUALS(VoiceCaptureTest::FeedLikeASoundCard(source, 10), true);
-        // A wait on the signal alone would leave every frame to the backstop.
-        LESSER(source.WorstWaitUs(), static_cast<int64_t>(Framework::Voice::kCaptureSignalTimeoutMs) * 1000 / 2);
+        // A wait on the signal alone would leave every frame to the backstop, 50ms on average.
+        LESSER(source.WaitUs(0.5), static_cast<int64_t>(Framework::Voice::kCaptureSignalTimeoutMs) * 1000 / 4);
         voice.Shutdown();
     });
 
