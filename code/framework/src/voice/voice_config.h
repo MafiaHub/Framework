@@ -105,6 +105,15 @@ namespace Framework::Voice {
     // not come back with seconds of stale speech.
     constexpr uint32_t kFrameLifetimeMs = 1000;
 
+    // How often VoiceClient's capture thread looks at a microphone source that does not signal
+    // its frames (IVoiceSource::SetFrameSignal). A quarter of a frame, as asked; Windows rounds
+    // the wait up to its timer, 15.6ms by default.
+    constexpr uint32_t kCapturePollMs = 5;
+
+    // The longest the capture thread waits on a source that does signal. A backstop, for a
+    // source that stopped on its own (a device unplugged) and will not signal again.
+    constexpr uint32_t kCaptureSignalTimeoutMs = 100;
+
     // How long after their last frame a speaker keeps their place among a listener's relayed
     // talkers against speakers who are silent. Longer than kTalkingTimeoutMs on purpose: a
     // sentence has breaths longer than that, and a speaker who lost their slot in each one had

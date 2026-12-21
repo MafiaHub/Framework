@@ -9,6 +9,7 @@
 #pragma once
 
 #include "audio_device.h"
+#include "frame_signal.h"
 #include "i_voice_sink.h"
 #include "i_voice_source.h"
 #include "mixer.h"
@@ -25,6 +26,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <span>
@@ -104,7 +106,8 @@ namespace Framework::Voice {
     // Client half of voice: the relay session, the microphone's gates, and who is heard where.
     // Main thread only. What crosses threads is behind it: relayed frames are taken on RakPeer's
     // network thread (VoiceTransport) into one stream per speaker (VoiceStreams), and played from
-    // there by the device thread, or by Update for an engine sink.
+    // there by the device thread, or by Update for an engine sink. The microphone is read,
+    // denoised, encoded and sent on a capture thread of this client's own, woken by the source.
     class VoiceClient final {
       public:
         VoiceClient();
@@ -181,7 +184,7 @@ namespace Framework::Voice {
         // Voice activation's trigger level, as full-scale RMS in [0, 1] -- the scale
         // GetInputLevel reports, so a settings UI can draw one against the other.
         void SetVoiceActivationThreshold(float threshold) {
-            const std::lock_guard capture(_captureMutex);
+            const std::lock_guard gates(_gateMutex);
             _vad.SetThreshold(threshold);
         }
 
@@ -191,7 +194,7 @@ namespace Framework::Voice {
 
         // How long voice activation stays open after the level drops, in milliseconds.
         void SetVoiceActivationHold(uint32_t ms) {
-            const std::lock_guard capture(_captureMutex);
+            const std::lock_guard gates(_gateMutex);
             _vad.SetHold(ms);
         }
 
@@ -200,7 +203,7 @@ namespace Framework::Voice {
         }
 
         // RNNoise over the microphone, ahead of the level, the gate and the encoder. Off by
-        // default: it colours some voices, and it costs about 0.3ms of the calling thread per
+        // default: it colours some voices, and it costs about 0.3ms of the capture thread per
         // 20ms frame -- paid on every frame under voice activation, which has to hear
         // everything to gate it, and only while the key is down under push-to-talk.
         void SetNoiseSuppression(bool enabled);
@@ -225,7 +228,7 @@ namespace Framework::Voice {
 
         // Milliseconds, clamped to kMaxPushToTalkReleaseMs. 0 stops on release.
         void SetPushToTalkReleaseDelay(uint32_t ms) {
-            const std::lock_guard capture(_captureMutex);
+            const std::lock_guard gates(_gateMutex);
             _ptt.SetReleaseDelay(ms);
         }
 
@@ -246,8 +249,7 @@ namespace Framework::Voice {
         // False outside a session, and inside one when the installed source found no
         // microphone -- the client is listen-only.
         bool HasMicrophone() const {
-            const std::lock_guard capture(_captureMutex);
-            return _sourceRunning;
+            return _sourceRunning.load(std::memory_order_acquire);
         }
 
         bool IsTransmitting() const {
@@ -341,7 +343,9 @@ namespace Framework::Voice {
         // --- input ---
 
         // Takes the microphone from a game engine instead of the built-in capture device;
-        // nullptr restores the built-in one. The two never hold the microphone at once.
+        // nullptr restores the built-in one. The two never hold the microphone at once. Waits
+        // for the capture thread to finish the frame it is on: once this returns, the outgoing
+        // source is called no more and may be destroyed.
         void SetSource(IVoiceSource *source);
 
         IVoiceSource *GetSource() const {
@@ -405,16 +409,48 @@ namespace Framework::Voice {
         void StartDevices();
         void StopDevices();
 
+        // Holds the capture thread between two frames for as long as it lives, so the main thread
+        // can change what that thread owns: the source, the encoder, the denoiser, the session.
+        // Waits for at most the frame in hand. Nests.
+        class CapturePause final {
+          public:
+            explicit CapturePause(const VoiceClient &client);
+            ~CapturePause();
+            CapturePause(const CapturePause &)            = delete;
+            CapturePause &operator=(const CapturePause &) = delete;
+
+          private:
+            const VoiceClient &_client;
+        };
+
+        // What the capture thread takes from the main thread's settings for one frame.
+        struct CaptureView {
+            int64_t nowMs         = 0;
+            uint32_t cutEpoch     = 0;
+            bool activity         = false;
+            bool allowed          = false;
+            bool pushToTalkOpen   = false;
+            bool noiseSuppression = false;
+            bool resetDenoiser    = false;
+        };
+
         void PumpCapture();
-        // The capture thread's loop and its drain of the microphone: gate, denoise, encode, send.
+        // The capture thread: waits for the source's signal, then drains it frame by frame.
         void RunCapture();
-        void DrainCapture(int64_t nowMs);
-        // Main thread, with _captureMutex held: after the source started, stopped or changed.
+        void DrainCapture();
+        // One frame: read, denoise, gate, encode, send. With nothing locked. False when the
+        // source had no frame.
+        bool CaptureFrame(const CaptureView &view);
+        // Main thread, under a CapturePause: after the source started, stopped or changed.
         void RefreshSourceRunning();
         void ClearPendingCapture();
-        // Whichever gate the mode uses, closed at once.
+        // With _gateMutex held: whether the settings let anything out, whatever the gate says.
+        bool TransmitAllowedLocked() const;
+        // Whichever gate the mode uses, closed at once, and the capture thread told to forget
+        // what it kept of the open one. The Locked ones with _gateMutex held.
         void CutGates();
-        void CutPushToTalk();
+        void CutGatesLocked();
+        void CutPushToTalkLocked();
         void KeepPreRoll(const int16_t *frame);
         // The frames kept from just before `sequence`, under the numbers they were captured with.
         void SendPreRoll(uint16_t sequence);
@@ -427,6 +463,9 @@ namespace Framework::Voice {
         void ReleaseHeard();
 
         Networking::NetworkClient *_client = nullptr;
+        // Main thread. The ones the capture thread gates on (_sessionOpen, _inputSuppressed,
+        // _pttBlocked, _transmitBlocked, with _transmitMode and _noiseSuppression below) are
+        // written under _gateMutex or a CapturePause.
         bool _attached        = false;
         bool _sessionOpen     = false;
         bool _enabled         = true;
@@ -445,45 +484,69 @@ namespace Framework::Voice {
         float _envelopeStep        = 0.0f;
         int _pushToTalkKey         = kDefaultPushToTalkKey;
         TransmitMode _transmitMode = TransmitMode::PushToTalk;
+        // Under _gateMutex: the key sets one, the capture thread's frames the other.
         PushToTalkGate _ptt {};
         VoiceActivityGate _vad {};
+        bool _noiseSuppression = false;
+        MafiaNet::RakNetGUID _self {};
+        MafiaNet::RakNetGUID _server {};
+
+        // Declared before what holds a reference to them. VoiceTransport::Send is called from the
+        // capture thread.
+        VoiceStreams _streams;
+        VoiceTransport _transport {_streams};
+
+        // The microphone is read, denoised, encoded and sent on a thread of its own, woken as the
+        // sound card delivers (FrameSignal), so a long game frame neither bunches the player's
+        // voice nor overflows the capture ring, and the game thread never waits for an encoder.
+        //
+        // _gateMutex is short: the main thread takes it for a setter or Update's look at the
+        // meters, the capture thread once before and once after each frame, never across the
+        // work. What the capture thread owns outright is below, under "capture thread"; the main
+        // thread touches it only inside a CapturePause, which the capture thread honours between
+        // frames. Lock order: nothing is taken while _gateMutex is held.
+        mutable std::mutex _gateMutex;
+        mutable std::condition_variable _pauseChanged;
+        mutable uint32_t _pauses = 0;
+        // Whether the capture thread is inside a frame, which a CapturePause waits out.
+        bool _captureBusy = false;
+        // Bumped by every cut: the capture thread drops its pre-roll and restarts the denoiser.
+        uint32_t _cutEpoch           = 0;
+        bool _denoiserResetRequested = false;
+        // What the capture thread drained since the main thread last looked (PumpCapture).
+        uint32_t _pendingFrames = 0;
+        float _pendingLoudest   = 0.0f;
+        float _pendingHeard     = 0.0f;
+        bool _pendingSent       = false;
+
+        // Whether _source runs: refreshed by the capture thread as it drains (so a device
+        // unplugged is seen), and by the main thread after it starts or stops one.
+        std::atomic<bool> _sourceRunning {false};
+        // Whether _source signals its frames, which decides how long the capture thread waits.
+        std::atomic<bool> _sourceSignals {false};
+        // Before every source that holds a pointer to it.
+        FrameSignal _frameSignal;
+        std::thread _captureThread;
+        std::atomic<bool> _captureRun {false};
+
+        // --- capture thread ---
+        VoiceUplink _uplink;
+        NoiseSuppressor _denoiser;
+        // Whether the denoiser saw the previous captured frame; a frame after a gap restarts it.
+        bool _denoiserFed = false;
+        // The number of the next captured frame: one per frame the microphone produced, sent or
+        // not, for as long as this client lives.
+        uint16_t _sequence = 0;
         // Whether the last captured frame went out, so the first one to open voice activation
         // knows to send the pre-roll ahead of itself.
         bool _gateWasOpen = false;
         std::array<std::array<int16_t, kFrameSamples>, kVoiceActivationPreRollFrames> _preRoll {};
         uint32_t _preRollCount = 0;
         uint32_t _preRollNext  = 0;
-        bool _noiseSuppression = false;
-        NoiseSuppressor _denoiser;
-        // Whether the denoiser saw the previous captured frame; a frame after a gap restarts it.
-        bool _denoiserFed = false;
-        MafiaNet::RakNetGUID _self {};
-        MafiaNet::RakNetGUID _server {};
+        uint32_t _seenCutEpoch = 0;
+        std::array<int16_t, kFrameSamples> _captureFrame {};
+        // --- end of the capture thread's ---
 
-        // Declared before what holds a reference to them.
-        VoiceStreams _streams;
-        VoiceTransport _transport {_streams};
-        VoiceUplink _uplink;
-        // The number of the next captured frame: one per frame the microphone produced, sent or
-        // not, for as long as this client lives.
-        uint16_t _sequence = 0;
-
-        // The microphone is drained, encoded and sent on a thread of its own, as a sound card delivers
-        // it, so a long game frame neither bunches the player's voice nor overflows the capture ring.
-        // _captureMutex covers what that thread shares with the main one: the source, the gates, the
-        // denoiser, the encoder and the session; the main thread holds it only for a setter or the
-        // short session and envelope step of Update. Recursive: a setter that holds it cuts the gates.
-        mutable std::recursive_mutex _captureMutex;
-        // Whether _source runs, as the main thread last saw it (IVoiceSource is asked on the main thread only):
-        // what the capture thread drains by.
-        bool _sourceRunning = false;
-        std::thread _captureThread;
-        std::atomic<bool> _captureRun {false};
-        // What the capture thread drained since the main thread last looked (PumpCapture).
-        uint32_t _pendingFrames  = 0;
-        float _pendingLoudest    = 0.0f;
-        float _pendingHeard      = 0.0f;
-        bool _pendingSent        = false;
         // Up to when the streams have been played from Update, when no device thread plays them.
         int64_t _pulledAtMs = 0;
 
@@ -515,7 +578,6 @@ namespace Framework::Voice {
         int64_t _tierShownAtMs = 0;
 
         // Reused every tick so the per-frame path never allocates.
-        std::array<int16_t, kFrameSamples> _frame {};
         std::vector<SpeakerPlacement> _published;
         // A frame taken from the streams for an engine sink, handed over once the streams are
         // unlocked: a sink is free to ask this client about the speaker from inside Submit.

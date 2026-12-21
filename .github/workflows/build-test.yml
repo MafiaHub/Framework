@@ -194,7 +194,7 @@ jobs:
       # Modules that start V8 (server_*, resource*, node_*, engine and the rest of scripting) are
       # left out: libnode is not instrumented. A term selects every module whose name contains it,
       # so each one here is also a module's whole name, which the run step checks.
-      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions
+      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions,voice_capture
       NO_COLOR: 1
     steps:
       - name: Checkout repository

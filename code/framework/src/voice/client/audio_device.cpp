@@ -23,6 +23,8 @@ namespace Framework::Voice {
             config.periodSizeInFrames        = kFrameSamples;
             config.performanceProfile        = ma_performance_profile_low_latency;
             config.noPreSilencedOutputBuffer = MA_TRUE;
+            // Puts the device thread in MMCSS's "Games" task, so a busy game does not starve it.
+            config.wasapi.usage = ma_wasapi_usage_games;
         }
 
         bool FindCaptureDevice(ma_context *context, const std::string &name, ma_device_id &out) {
@@ -50,9 +52,14 @@ namespace Framework::Voice {
             return;
         }
 
-        // A failed Push means the main thread has not drained for a third of a second.
+        // A failed Push means the capture thread has not drained for a third of a second.
         // Dropping beats stalling the device thread.
         self->_ring.Push(static_cast<const int16_t *>(input), frameCount);
+
+        // After the push, so the capture thread finds what it was woken for.
+        if (FrameSignal *signal = self->_signal.load(std::memory_order_acquire)) {
+            signal->Notify();
+        }
     }
 
     bool CaptureDevice::Start() {
