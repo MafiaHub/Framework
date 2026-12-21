@@ -681,6 +681,8 @@ namespace Framework::Scripting {
 #endif
         if (_pendingErrors.empty() && !_gateLost && !cutShort) {
             SleepUntil(deadline);
+            // The interrupt that ended this sleep, or came too late to, has ended the call.
+            _interrupted.store(false, std::memory_order_release);
         }
     }
 
