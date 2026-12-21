@@ -616,6 +616,11 @@ MODULE(world_lock, {
                 ++done[index];
             }
         };
+        // With the scripts in the world: until their thread has asked for it they want nothing, and the six
+        // hundred rounds, a millisecond of them, can be over before a thread that was just started has run.
+        const bool scriptsIn = until([&] {
+            return scriptTurns.load() == 1;
+        });
         const auto started = std::chrono::steady_clock::now();
         std::thread tick(side, 0);
         std::thread packets(side, 1);
@@ -630,10 +635,13 @@ MODULE(world_lock, {
         packets.join();
         script.join();
         fprintf(stderr, "world_lock: two tick sides, %d rounds each, in %.0f ms with %d script turns\n", kRounds, tookMs, turns);
+        EQUALS(scriptsIn, true);
         EQUALS(finished, true);
         EQUALS(overlapped.load(), false);
-        // The script was waiting at every release, so each was followed by a turn of its own: the two sides never
-        // passed the world between themselves over its head.
+        // The scripts had the world when the sides started, and leave it only by waiting for it again in the same
+        // step: they were waiting at every release, so each was followed by a turn of their own, and the two
+        // sides never passed the world between themselves over their head. The turn after the last release may
+        // not be counted yet; the one they started in makes up for it.
         GREATEREQ(turns, 2 * kRounds);
     });
 
