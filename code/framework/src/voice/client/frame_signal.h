@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 
 namespace Framework::Voice {
     // Wakes VoiceClient's capture thread when a microphone frame may be ready, so it is encoded
@@ -19,7 +20,7 @@ namespace Framework::Voice {
     //
     // The audio callback's side never allocates, locks or waits: it is one atomic exchange, and
     // only when the capture thread is not already due to wake, one kernel signal (SetEvent,
-    // sem_post or dispatch_semaphore_signal), none of which block.
+    // dispatch_semaphore_signal or a futex wake), none of which block.
     class FrameSignal final {
       public:
         FrameSignal();
@@ -40,8 +41,10 @@ namespace Framework::Voice {
       private:
         // Whether a wake is already owed, so that a callback that runs every few milliseconds
         // makes one kernel call per drain, not one per block.
-        std::atomic<bool> _pending {false};
-        // The platform's event or semaphore.
+        std::atomic<uint32_t> _pending {0};
+#if defined(_WIN32) || defined(__APPLE__)
+        // The platform's event or semaphore. Elsewhere the futex is _pending.
         void *_handle = nullptr;
+#endif
     };
 } // namespace Framework::Voice

@@ -21,10 +21,10 @@
 #elif defined(__APPLE__)
 #include <dispatch/dispatch.h>
 #else
-#include <cerrno>
 #include <ctime>
-#include <new>
-#include <semaphore.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 namespace Framework::Voice {
@@ -41,7 +41,7 @@ namespace Framework::Voice {
     }
 
     void FrameSignal::Notify() noexcept {
-        if (_handle != nullptr && !_pending.exchange(true, std::memory_order_acq_rel)) {
+        if (_handle != nullptr && _pending.exchange(1, std::memory_order_acq_rel) == 0) {
             SetEvent(_handle);
         }
     }
@@ -52,7 +52,7 @@ namespace Framework::Voice {
             return false;
         }
         const bool notified = WaitForSingleObject(_handle, static_cast<DWORD>(timeout.count())) == WAIT_OBJECT_0;
-        _pending.exchange(false, std::memory_order_acq_rel);
+        _pending.exchange(0, std::memory_order_acq_rel);
         return notified;
     }
 #elif defined(__APPLE__)
@@ -67,7 +67,7 @@ namespace Framework::Voice {
     }
 
     void FrameSignal::Notify() noexcept {
-        if (_handle != nullptr && !_pending.exchange(true, std::memory_order_acq_rel)) {
+        if (_handle != nullptr && _pending.exchange(1, std::memory_order_acq_rel) == 0) {
             dispatch_semaphore_signal(static_cast<dispatch_semaphore_t>(_handle));
         }
     }
@@ -79,65 +79,40 @@ namespace Framework::Voice {
         }
         const dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(timeout.count()) * NSEC_PER_MSEC);
         const bool notified            = dispatch_semaphore_wait(static_cast<dispatch_semaphore_t>(_handle), deadline) == 0;
-        _pending.exchange(false, std::memory_order_acq_rel);
+        _pending.exchange(0, std::memory_order_acq_rel);
         return notified;
     }
 #else
-    FrameSignal::FrameSignal() {
-        auto *semaphore = new (std::nothrow) sem_t;
-        if (semaphore != nullptr && sem_init(semaphore, 0, 0) != 0) {
-            delete semaphore;
-            semaphore = nullptr;
-        }
-        _handle = semaphore;
-    }
+    // The kernel compares and sleeps on _pending itself, so it has to be the bare 32-bit word.
+    static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) && std::atomic<uint32_t>::is_always_lock_free);
 
-    FrameSignal::~FrameSignal() {
-        if (_handle != nullptr) {
-            sem_destroy(static_cast<sem_t *>(_handle));
-            delete static_cast<sem_t *>(_handle);
-        }
-    }
+    FrameSignal::FrameSignal()  = default;
+    FrameSignal::~FrameSignal() = default;
 
     void FrameSignal::Notify() noexcept {
-        // Only on the false-to-true edge: a semaphore is a counter, and this is used as an
-        // event. A post that lands after a timed-out Wait leaves a spare count, which costs a
-        // spurious wake and nothing more.
-        if (_handle != nullptr && !_pending.exchange(true, std::memory_order_acq_rel)) {
-            sem_post(static_cast<sem_t *>(_handle));
+        if (_pending.exchange(1, std::memory_order_acq_rel) == 0) {
+            syscall(SYS_futex, &_pending, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
         }
     }
 
     bool FrameSignal::Wait(std::chrono::milliseconds timeout) noexcept {
-        if (_handle == nullptr) {
-            std::this_thread::sleep_for(timeout);
-            return false;
+        // A futex rather than a semaphore: FUTEX_WAIT takes a relative timeout on the monotonic
+        // clock with any C library, where sem_timedwait takes a wall clock deadline and a clock
+        // stepped back would hold a non-signalling source's poll until it caught up.
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (_pending.exchange(0, std::memory_order_acq_rel) == 0) {
+            const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now()).count();
+            if (left <= 0) {
+                return false;
+            }
+            timespec relative {};
+            relative.tv_sec  = static_cast<time_t>(left / 1000000000);
+            relative.tv_nsec = static_cast<long>(left % 1000000000);
+            // Returns at once when a Notify got in since the exchange. Every way it returns, a
+            // signal and a spurious wake included, is settled by the exchange above.
+            syscall(SYS_futex, &_pending, FUTEX_WAIT_PRIVATE, 0, &relative, nullptr, 0);
         }
-
-        // On the monotonic clock where the C library can wait on one (glibc 2.30): a wall clock
-        // stepped back would otherwise hold a non-signalling source's poll until it caught up.
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
-        constexpr clockid_t kClock = CLOCK_MONOTONIC;
-#else
-        constexpr clockid_t kClock = CLOCK_REALTIME;
-#endif
-        timespec deadline {};
-        clock_gettime(kClock, &deadline);
-        const long long nanoseconds = static_cast<long long>(deadline.tv_nsec) + static_cast<long long>(timeout.count()) * 1000000LL;
-        deadline.tv_sec += static_cast<time_t>(nanoseconds / 1000000000LL);
-        deadline.tv_nsec = static_cast<long>(nanoseconds % 1000000000LL);
-
-        int result = 0;
-        do {
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
-            result = sem_clockwait(static_cast<sem_t *>(_handle), kClock, &deadline);
-#else
-            result = sem_timedwait(static_cast<sem_t *>(_handle), &deadline);
-#endif
-        } while (result != 0 && errno == EINTR);
-
-        _pending.exchange(false, std::memory_order_acq_rel);
-        return result == 0;
+        return true;
     }
 #endif
 } // namespace Framework::Voice
