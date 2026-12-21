@@ -81,6 +81,7 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/voice_classroom_ut.h"
 #include "modules/voice_client_ut.h"
 #include "modules/webserver_main_thread_ut.h"
+#include "modules/fair_shared_mutex_ut.h"
 #include "modules/world_lock_ut.h"
 #include "modules/world_text_ut.h"
 #include "modules/world_ut.h"
@@ -147,6 +148,7 @@ int main() {
     UNIT_MODULE(thread_budget);
     UNIT_MODULE(token_bucket);
     UNIT_MODULE(webserver_main_thread);
+    UNIT_MODULE(fair_shared_mutex);
     UNIT_MODULE(world_lock);
     UNIT_MODULE(world);
     UNIT_MODULE(client_package);

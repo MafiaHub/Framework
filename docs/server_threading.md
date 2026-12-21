@@ -548,6 +548,21 @@ auto driver  = world.Read<Human>(vehicle.Get<Seats>()->driver);
 other thread that asks for a handle waits, and so does the tick's pass.
 Read what you need into plain values, let go, and do the slow part after.
 
+**Handles are given in the order they were asked for.** The lock
+(`Utils::FairSharedMutex`) serves in turn: a thread waits only for the
+threads that asked before it, and readers that asked one after the other
+share it. The tick holds the world for writing for its whole pass and asks
+again within microseconds; a packet handler that waited through the pass
+gets in before the tick's next handle, whatever the platform. With the
+standard library's lock it did not: measured with a 20 ms pass taken back to
+back, a waiting writer got the lock 0 to 4 times a second on Linux, and a
+waiting reader and writer 0 to 9 times a second on macOS; in turn, each
+gets it once per pass. It follows that a thread holding a handle must not
+wait for another thread that takes one (a loop on the tick workers started
+inside a handle's scope, whose iterations take handles): a writer that
+queued in between is waiting for the first thread, and the workers queue
+behind the writer.
+
 **These abort when called with a handle held**, because they wait for
 another thread that may need the world:
 

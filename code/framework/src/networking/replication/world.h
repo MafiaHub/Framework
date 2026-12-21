@@ -11,6 +11,8 @@
 #include "components.h"
 #include "entity_registry.h"
 
+#include <utils/fair_shared_mutex.h>
+
 #include <flecs.h>
 
 #include <function2/function2.hpp>
@@ -19,7 +21,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -484,7 +485,9 @@ namespace Framework::Networking::Replication {
 
         flecs::world &_flecs;
         bool _isServer;
-        std::shared_mutex _mutex;
+        // Served in the order asked: the tick holds this for its whole pass and is back for it within
+        // microseconds, and must not get past a packet handler that has been waiting.
+        Utils::FairSharedMutex _mutex;
         std::unordered_map<const void *, std::unique_ptr<void, void (*)(void *)>> _states;
         flecs::entity _typesRoot;
         // Live replicated entities: all of them, those of one type ($type), and avatars.
