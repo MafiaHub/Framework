@@ -231,6 +231,34 @@ cannot pass the world between them over the scripts' head. The exception is
 is let go for that one task in the middle of a tick, and the scripts leave
 at their first checkpoint once the tick is back.
 
+### The send at the end of the replication pass
+
+The tick does not keep scripts out for its whole length. The replication
+pass ends with MafiaNet's send: visibility, delegation elections, encoding
+and the datagrams, which is most of a pass on a busy server. For that
+stretch the tick lends the world to the scripts, and takes it back (at their
+next safe point, owing nothing) before the pass's callbacks, voice and
+`PostUpdate` run. Measured with a send of 20, 30 and 60 ms in every tick,
+which used to leave a 10 ms timer one run per tick (51, 33 and 18 a second):
+89 a second in all three, with no change to the tick's period.
+
+What that rests on, and what a mod has to keep true:
+
+- The send holds the replicated world for writing (`Replication::World`),
+  as the whole pass does. A script that reaches an entity during it waits
+  for the send to end, like a packet handler does; a script that does not
+  (timers, promises, its own data, I/O) runs.
+- What the send calls of a mod's is its codecs (`ecs::Codec::write`), and
+  with replication workers they already ran off the tick thread. **A codec
+  reads the value it is given and nothing else.** One that reads state a
+  script writes now races with that script.
+- What the pass put off with `World::WhenNoneHeld` (`SetOnEntityDestroyed`,
+  `SetOnOwnerChanged`, the disconnect callback) runs after the tick has the
+  world back, as before.
+- The Framework calls `ecs::Send` itself after the pipeline and disables
+  the `SendPhase` phase on a server: a server system of a mod's declared in
+  that phase does not run. Use `flecs::OnStore`.
+
 The server says when it is in that state. Ticks that each overran their
 interval for a second in a row log, at most every ten seconds:
 
@@ -501,7 +529,8 @@ auto [player, registry] = world.Write<Human, DestructionRegistry>(sender.Avatar(
 The world owns the object and keeps it for its own life. A type that was
 not registered gives an empty handle. State that only the tick thread and
 the scripts touch does not have to be registered: the handoff between those
-two still protects it. State that lives naturally on the world, rather than
+two still protects it, everywhere but in a codec (scripts run during the
+pass's send, see "The send at the end of the replication pass"). State that lives naturally on the world, rather than
 beside it, can also be a flecs singleton reached through `WithFlecs`.
 
 ### `Framework::Networking::Sender`

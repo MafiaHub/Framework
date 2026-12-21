@@ -452,6 +452,25 @@ namespace Framework::Integrations::Server {
                 // Nothing replicates to a connection until its player joined (ClientJoin admits it).
                 config.requireAdmission = true;
             });
+            // The send at the end of a pass runs nothing of the mod's that scripts are kept out for, and
+            // reaches the world only with it held (Replication::World), as every thread does. Scripts have
+            // the tick's world for its length; what the pass put off runs once the tick has it back.
+            replication->SetAroundSend(
+                [this] {
+                    if (_scriptThread && _worldHeld) {
+                        _scriptThread->LendWorld();
+                        _worldHeld = false;
+                        _worldLent = true;
+                    }
+                },
+                [this] {
+                    if (std::exchange(_worldLent, false)) {
+                        const auto asked = std::chrono::steady_clock::now();
+                        _scriptThread->LockWorld();
+                        _worldHeld = true;
+                        _worldRetakeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - asked).count();
+                    }
+                });
             replication->Start();
         }
 
@@ -2030,6 +2049,9 @@ namespace Framework::Integrations::Server {
                 tick.replicationPassMs = replication->LastPassMs();
             }
             tick.networkMs = std::max(0.0, networkingMs - tick.replicationPassMs);
+            // The pass lends the world to the scripts while it sends: taking it back is a wait for scripts.
+            tick.replicationPassMs = std::max(0.0, tick.replicationPassMs - _worldRetakeMs);
+            tick.scriptsMs += std::exchange(_worldRetakeMs, 0.0);
 
             if (replication) {
                 FW_PROFILE_SCOPE_N("Server::Voice");

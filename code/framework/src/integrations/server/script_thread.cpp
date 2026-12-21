@@ -160,6 +160,11 @@ namespace Framework::Integrations::Server {
         _world.UnlockFromTick();
     }
 
+    void ScriptThread::LendWorld() {
+        tHoldsWorld = false;
+        _world.UnlockFromTickForTask();
+    }
+
     bool ScriptThread::HoldsWorld() {
         return tHoldsWorld;
     }

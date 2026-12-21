@@ -420,6 +420,9 @@ namespace Framework::Integrations::Server {
         // the thread that runs Init() and Shutdown().
         std::unique_ptr<ScriptThread> _scriptThread;
         bool _worldHeld = false;
+        // Lent to the scripts for the send at the end of the replication pass, and what taking it back cost.
+        bool _worldLent       = false;
+        double _worldRetakeMs = 0.0;
         // The thread packets are handled on: RPC handlers, inbound entity state, connections opening
         // and closing. It does not take the world; see Networking::PacketThread.
         Framework::Networking::PacketThread _packetThread;

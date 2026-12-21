@@ -82,7 +82,8 @@ target_compile_definitions(FrameworkValueTransferBench PRIVATE NODE_WANT_INTERNA
 
 # Not a test: what the scripting layer's hot paths cost, from starting a runtime to wrapping an entity
 # (see the file). Build it in RelWithDebInfo or Release.
-add_executable(FrameworkScriptingBench bench/scripting_bench.cpp)
+# The client transport is compiled in, as for FrameworkReplicationBench: the `send` mode has a client.
+add_executable(FrameworkScriptingBench bench/scripting_bench.cpp ../framework/src/networking/network_client.cpp)
 target_include_directories(FrameworkScriptingBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkScriptingBench Framework FrameworkServer libnode)
 target_compile_definitions(FrameworkScriptingBench PRIVATE NODE_WANT_INTERNALS=1 FW_SCRIPTING_BENCH_RESOURCES="${CMAKE_CURRENT_BINARY_DIR}/scripting_bench_resources")
