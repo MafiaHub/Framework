@@ -384,8 +384,10 @@ MODULE(voice_positions, {
             }
         };
         // 300 ticks counted from the first change, the sign the packet thread is running: one that
-        // started late would otherwise find stop already set and never race the tick at all.
-        for (int racedTicks = 0; racedTicks < 300; racedTicks += changes > 0 ? 1 : 0) {
+        // started late would otherwise find stop already set and never race the tick at all. With no
+        // change within 10 s the loop gives up, so the assertion below reports it instead of hanging.
+        const auto firstChangeBy = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (int racedTicks = 0; racedTicks < 300 && (changes > 0 || std::chrono::steady_clock::now() < firstChangeBy); racedTicks += changes > 0 ? 1 : 0) {
             voice.SyncAvatars(*serverManager);
             relay(voice, alice, alice);
             voice.Update();
