@@ -90,15 +90,6 @@ namespace Framework::Networking::Replication {
             }
             if (_isServer) {
                 RegisterServerSystems();
-                // Update() calls the send itself, after the pipeline, so nothing of the phase runs: MafiaNet's
-                // system is the only one it should have had.
-                const flecs::entity sendPhase = _flecs->component<MafiaNet::ecs::SendPhase>();
-                _flecs->query_builder().with(flecs::System).with(flecs::DependsOn, sendPhase).build().each([&](flecs::entity system) {
-                    if (system.parent() != sendPhase.parent()) {
-                        Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->error("ReplicationManager: the system '{}' is in MafiaNet's SendPhase, which a server does not run: it will never be called. Put it in a phase before the send (flecs::OnStore or earlier)", system.path().c_str());
-                    }
-                });
-                sendPhase.disable();
             }
         }
 
@@ -150,52 +141,14 @@ namespace Framework::Networking::Replication {
             return;
         }
         const auto begin = std::chrono::steady_clock::now();
-        if (!_isServer) {
+        {
             Detail::WorldHold hold(_world.get(), true);
             _flecs->progress();
-        }
-        else {
-            // What the pass put off waits until `after` has run: it is the game's, and runs as the rest of
-            // the tick does.
-            const bool around = _beforeSend && _afterSend;
-            {
-                // Undone after the world is let go, and when a codec or `after` throws too: what `before`
-                // gave up is taken back, and this thread runs what it puts off again.
-                struct Lend {
-                    fu2::function<void()> *after = nullptr;
-                    bool heldBack                = false;
-                    ~Lend() {
-                        if (after != nullptr) {
-                            (*after)();
-                        }
-                        if (heldBack) {
-                            World::HoldBackDeferred(false);
-                        }
-                    }
-                } lend;
-                lend.heldBack = around;
-                World::HoldBackDeferred(around);
-                Detail::WorldHold hold(_world.get(), true);
-                _flecs->progress();
-                if (!_categoriesApplied) {
-                    ApplyCategoryLimits();
-                }
-                if (around) {
-                    _beforeSend();
-                    lend.after = &_afterSend;
-                }
-                MafiaNet::ecs::Send(*_flecs);
-            }
-            if (around) {
-                World::Settle();
+            if (_isServer && !_categoriesApplied) {
+                ApplyCategoryLimits();
             }
         }
         _lastPassMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-    }
-
-    void ReplicationManager::SetAroundSend(fu2::function<void()> before, fu2::function<void()> after) {
-        _beforeSend = std::move(before);
-        _afterSend  = std::move(after);
     }
 
     void ReplicationManager::ConfigureServer(const std::function<void(MafiaNet::ecs::ServerConfig &)> &edit) {

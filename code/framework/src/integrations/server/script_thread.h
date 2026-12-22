@@ -65,11 +65,6 @@ namespace Framework::Integrations::Server {
         // --- The tick side: any thread but the script thread, one at a time ---
         void LockWorld();
         void UnlockWorld();
-        // In the middle of a tick, for a stretch of it that needs no script kept out: scripts run until
-        // LockWorld() asks for the world back, and are owed nothing for it.
-        void LendWorld();
-        // Whether the calling thread took the world with LockWorld.
-        static bool HoldsWorld();
         // The longest the script thread waited for the world since this was last asked, a wait still going on
         // included. Any thread.
         std::chrono::steady_clock::duration TakeLongestWaitForWorld();

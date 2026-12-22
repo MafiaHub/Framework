@@ -187,94 +187,35 @@ function call; the script keeps its place and carries on afterwards). So:
 ### When ticks leave no time between them
 
 The tick goes first, but not twice in a row past scripts that waited. A
-tick-side thread that lets the world go while the script thread is blocked
-waiting for it owes the scripts a **turn**: no tick-side thread takes the
-world again before the script thread has had it, however soon it asks. A
-tick that overran its interval asks at once.
+tick-side thread (the tick, or a packet handler entering a runtime) that
+lets the world go while the script thread is blocked waiting for it owes the
+scripts a **turn**: no tick-side thread takes the world again before the
+script thread has had it, however soon it asks. A tick that overran its
+interval asks at once.
 
-The turn lasts up to 2 ms, the one length that was measured (at 60 Hz; 1 ms
-left a queue of events that only grew). Until it is over, the script thread
-is not asked for a safe point and does not leave the world at the points
-where it otherwise would. It starts with the tasks that queued up during the
-tick, then the round, then the runtimes that have work. It ends sooner when
-the scripts have nothing left to run. A script that took the world with no
-tick around was owed nothing, and still leaves at its first safe point.
+- **The contract.** When every tick overruns, scripts get one turn per
+  tick: the tasks that queued up during the tick, then the round, then the
+  runtimes that have work. Timers fire once a tick, and an event the tick
+  raised reaches its handlers after that tick. It never goes to zero, which
+  it did before on Linux.
+- **The bound.** A turn lasts 2 ms at most (the one length measured, at
+  60 Hz: 1 ms left a queue of 200 events a second growing), and ends sooner
+  when the scripts have nothing left to run. Until it ends the script
+  thread is not asked for a safe point. One turn at most per time the world
+  is let go. A script that took the world with no tick waiting was owed
+  nothing and leaves at its first safe point, as before.
+- **The cost.** Nothing while ticks keep their interval or no script is
+  waiting. Otherwise the tick waits for what the scripts use of the turn, on
+  top of the distance to their next safe point that it always waited; with
+  tick work just under the interval that pushes the tick past it, and the
+  server settles a little under its rate. `scripts` in the tick breakdown
+  is that wait. A script inside native code that cannot stop holds the tick
+  up exactly as before.
 
-What scripts are guaranteed, then, when every tick overruns: one turn of
-that length per tick. Timers fire once a tick, an event the tick raised
-reaches its handlers after that tick, and `EmitReservedSync` from a packet
-handler is answered a tick later. Script time is about turn / (tick + turn)
-of the server's: 9% with ticks of 20 ms, 3% with ticks of 60 ms. It never
-goes to zero, which it did before on Linux.
-
-What it costs the tick:
-
-- Nothing while ticks keep their interval and come for the world later than
-  a turn after they let it go, or while no script is waiting.
-- Otherwise the tick waits for what the scripts use of one turn, on top of
-  the distance to their next safe point that it always waited: 0.6 to 1.6 ms
-  per tick measured with 200 events a second, 2.4 to 2.7 ms with a script
-  that never stops computing. One turn at most per time the world is let go:
-  only letting it go creates the debt, and the turn pays it. A script inside
-  native code that cannot stop holds the tick up exactly as before.
-- With scripts that always have work and tick work just under the interval
-  (from about 14.6 ms at 60 Hz), the turn pushes the tick past its interval
-  and the next one starts at once. The server then settles a little under
-  its rate: 57.6 Hz measured with 15 ms of tick work, 54.6 Hz with 16 ms.
-  The overrun warning below fires in that state although the tick's own work
-  is within budget; `scripts` in its breakdown is the turn.
-
-Every thread on the tick side owes the turn when it lets the world go, a
-packet handler entering a resource's runtime included, so two such threads
-cannot pass the world between them over the scripts' head. The exception is
-`RunOnScriptThread` and `EmitReservedSync` from the tick thread: the world
-is let go for that one task in the middle of a tick, and the scripts leave
-at their first checkpoint once the tick is back.
-
-### The send at the end of the replication pass
-
-The tick does not keep scripts out for its whole length. The replication
-pass ends with MafiaNet's send: visibility, delegation elections, encoding
-and the datagrams. For that stretch the tick lends the world to the scripts,
-and takes it back (at their next safe point, owing nothing) before the
-pass's callbacks, voice and `PostUpdate` run.
-
-What that gives is more script run per tick while the send is long. It does
-not shorten the wait of a script call that reaches an entity: the send holds
-the replicated world, and the call waits for the send to end. Measured on
-macOS with a 10 ms timer, against the same server without the lend, which
-leaves the timer one run per tick:
-
-| send in every tick | timer touches no entity | timer reads and writes an entity |
-|---|---|---|
-| 20 ms | from 52 to 95 runs a second; longest gap from 20 to 19 ms | from 52 to 96 runs a second; longest gap 20 ms, unchanged |
-| 30 ms | from 35 to 96 runs a second; longest gap from 30 to 12 ms | from 35 to 68 runs a second; longest gap 30 ms, unchanged |
-
-The second column runs more because one callback starts during the send,
-stops at its first entity until the send ends, and finishes then; the gap
-between two of its runs is still a whole tick. The tick's period is the
-same with and without the lend.
-
-What that rests on, and what a mod has to keep true:
-
-- The send holds the replicated world for writing (`Replication::World`),
-  as the whole pass does. A script that reaches an entity during it waits
-  for the send to end, like a packet handler does; a script that does not
-  (timers, promises, its own data, I/O) runs.
-- What the send calls of a mod's is its codecs (`ecs::Codec::write`), which
-  with replication workers already ran off the tick thread, and its flecs
-  observers and hooks on what the send writes (`NetworkId` set, `OwnedBy`
-  added and removed, entities deleted), which packet handlers already set
-  off beside scripts. **A codec reads the value it is given and nothing
-  else**, and such an observer reaches only the world. One that reads state
-  a script writes now races with that script.
-- What the pass put off with `World::WhenNoneHeld` (`SetOnEntityDestroyed`,
-  `SetOnOwnerChanged`, the disconnect callback) runs after the tick has the
-  world back, as before.
-- The Framework calls `ecs::Send` itself after the pipeline and disables
-  the `SendPhase` phase on a server: a server system of a mod's declared in
-  that phase does not run, and the server logs an error that names it when
-  replication starts. Use `flecs::OnStore`.
+The exception is `RunOnScriptThread` and `EmitReservedSync` from the tick
+thread: the world is let go for that one task in the middle of a tick, owing
+nothing, and the scripts leave at their first checkpoint once the tick is
+back.
 
 The server says when it is in that state. Ticks that each overran their
 interval for a second in a row log, at most every ten seconds:
@@ -284,16 +225,10 @@ Server ticks have overrun their 16.7 ms budget for 1.0 s (50 in a row), so the s
 ```
 
 `TickBreakdown::scriptsWaitedMs` (from `GetLastTickBreakdown()`, and the
-Tracy plot `server.scriptsWaitedMs`) is the longest stretch the script
-thread wanted the world and did not have it since the tick before: waiting
-for the tick to let its world go (a wait still going on included, from its
-start), or, with the tick's world lent to it, waiting for an entity that the
-send or a packet handler held. The warning gives the longest of the ticks
-it covers. About one tick is normal: scripts that only compute wait for the
-part of the tick before the send, a script that reaches an entity for the
-send as well. Many ticks means the scripts are not getting the world. It is
-a longest stretch and not a sum, because a sum can never exceed the tick
-and so could not show that.
+Tracy plot `server.scriptsWaitedMs`) is the longest the script thread waited
+for the tick to let the world go since the tick before, a wait still going
+on included; the warning gives the longest of the ticks it covers. About
+one tick is normal. Many ticks means the scripts are not getting the world.
 
 ### Raising events off the script thread
 
@@ -554,8 +489,7 @@ auto [player, registry] = world.Write<Human, DestructionRegistry>(sender.Avatar(
 The world owns the object and keeps it for its own life. A type that was
 not registered gives an empty handle. State that only the tick thread and
 the scripts touch does not have to be registered: the handoff between those
-two still protects it, everywhere but in a codec (scripts run during the
-pass's send, see "The send at the end of the replication pass"). State that lives naturally on the world, rather than
+two still protects it. State that lives naturally on the world, rather than
 beside it, can also be a flecs singleton reached through `WithFlecs`.
 
 ### `Framework::Networking::Sender`
@@ -604,21 +538,18 @@ Read what you need into plain values, let go, and do the slow part after.
 
 **A thread that waits for the world gets it before the thread that let it
 go.** Every thread passes a gate (a `std::mutex`) to take the world's
-`std::shared_mutex`, and keeps the gate while it waits. The tick holds the
-world for writing for its whole pass and asks again within microseconds; a
-packet handler that waited through the pass has the gate, so the tick
-queues behind it, whatever the platform. With the standard library's lock
-alone it did not: measured with a 20 ms pass taken back to back, a waiting
-writer got the lock 0 to 4 times a second on Linux, and a waiting reader
-and writer 0 to 9 times a second on macOS. With the gate, each of the two
-got it 31 to 50 times a second for the pass's 50 (Linux, on 2 and on 12
-processors; macOS), and waited two passes at worst: between several threads
-at the gate the order is `std::mutex`'s, which promises none, so one waiter
-can be served a pass after another. It follows that a thread holding a handle must not
-wait for another thread that takes one (a loop on the tick workers started
-inside a handle's scope, whose iterations take handles): a writer that
-queued in between is waiting for the first thread, and the workers queue
-behind the writer.
+`std::shared_mutex`, and keeps the gate while it waits, so the tick, which
+holds the world for its whole pass and asks again within microseconds,
+queues behind a packet handler that waited through the pass. The standard
+library's lock alone hands it straight back to the tick: with a 20 ms pass
+taken back to back, a waiting writer got it 0 to 4 times a second on Linux
+and 0 to 9 on macOS, and 31 to 50 with the gate. Between several threads at
+the gate the order is `std::mutex`'s, which promises none: a waiter can be
+served one pass after another. It follows that a thread holding a handle
+must not wait for another thread that takes one (a loop on the tick workers
+started inside a handle's scope, whose iterations take handles): a writer
+that queued in between is waiting for the first thread, and the workers
+queue behind the writer.
 
 **These abort when called with a handle held**, because they wait for
 another thread that may need the world:

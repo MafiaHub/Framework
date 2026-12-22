@@ -88,73 +88,6 @@ namespace ServerPacketThreadTest {
         }
     };
 
-    // What the test asks of the next encoding of an Encoded, which happens in the send at the end of a pass.
-    struct SendProbe {
-        std::atomic<Framework::Integrations::Server::Instance *> server {nullptr};
-        std::atomic<bool> scriptRan {false};
-        // What the encoding found: whether a script task posted there ran before it gave up waiting, and whether
-        // the thread had the tick's world when what it put off was run.
-        std::atomic<int> ranDuringSend {-1};
-        std::atomic<int> heldWhenSettled {-1};
-        // An entity the script task asks for, which the send keeps from it for this long once it has asked.
-        std::atomic<uint64_t> askFor {0};
-        std::atomic<int> keptMs {0};
-        std::atomic<bool> scriptAsked {false};
-    };
-    inline SendProbe &Probe() {
-        static SendProbe probe;
-        return probe;
-    }
-
-    struct Encoded {
-        uint32_t value = 0;
-    };
-    // Something whose encoding waits for a script.
-    struct SlowProp final {
-        static constexpr const char *kTypeName = "Test::PacketThread::SlowProp";
-        static void RegisterComponents(flecs::world &world) {
-            world.component<Encoded>().set(MafiaNet::ecs::Replicate {}).set(MafiaNet::ecs::Codec::Of<Encoded>(
-                [](const Encoded &slow, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
-                    out.Write(slow.value);
-                    SendProbe &probe = Probe();
-                    Framework::Integrations::Server::Instance *server = probe.server.exchange(nullptr);
-                    if (server == nullptr) {
-                        return;
-                    }
-                    Framework::Networking::Replication::World::WhenNoneHeld([&probe] {
-                        probe.heldWhenSettled = Framework::Integrations::Server::ScriptThread::HoldsWorld() ? 1 : 0;
-                    });
-                    server->PostToScripts([&probe, server] {
-                        if (const uint64_t id = probe.askFor.load()) {
-                            probe.scriptAsked = true;
-                            const auto kept   = server->GetNetworkingEngine()->GetNetworkServer()->GetReplicationManager()->GetWorld().Read<SlowProp>(id);
-                        }
-                        probe.scriptRan = true;
-                    });
-                    const auto deadline = Clock::now() + std::chrono::milliseconds(500);
-                    if (probe.askFor.load() != 0) {
-                        while (!probe.scriptAsked && Clock::now() < deadline) {
-                            std::this_thread::yield();
-                        }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(probe.keptMs.load()));
-                        probe.ranDuringSend = probe.scriptAsked ? 1 : 0;
-                        return;
-                    }
-                    while (!probe.scriptRan && Clock::now() < deadline) {
-                        std::this_thread::yield();
-                    }
-                    probe.ranDuringSend = probe.scriptRan ? 1 : 0;
-                },
-                [](Encoded &slow, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
-                    return in.Read(slow.value);
-                },
-                "test-slow"));
-        }
-        static void Init(flecs::entity entity) {
-            entity.set<Encoded>({});
-        }
-    };
-
     struct Value {
         uint32_t value = 0;
         void Serialize(MafiaNet::BitStream *bs, bool write) {
@@ -461,7 +394,6 @@ namespace ServerPacketThreadTest {
         bool Start(const char *name, const std::string &serverScript = "", int32_t replicationThreads = 0) {
             Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
             Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>();
-            Framework::Networking::Replication::EntityRegistry::Get().Register<SlowProp>();
 
             root = std::filesystem::temp_directory_path() / name;
             std::filesystem::remove_all(root);
@@ -2027,69 +1959,5 @@ MODULE(server_packet_thread, {
         EQUALS(server.slowStarted.load(), 1);
         EQUALS(server.slowDone.load(), 1);
         EQUALS(server.notes.size(), static_cast<size_t>(0));
-    });
-
-    IT("lends scripts the world while the pass sends, and runs what the pass put off once it has it back", {
-        ServerPacketThreadTest::Server server;
-        EQUALS(server.Start("fw_packet_thread_send"), true);
-        ServerPacketThreadTest::Client client;
-        EQUALS(ServerPacketThreadTest::Join(server, client), true);
-        const uint64_t slow = server.Replication()->GetWorld().Create<ServerPacketThreadTest::SlowProp>().Id();
-        ServerPacketThreadTest::PumpFor(server, {&client}, std::chrono::milliseconds(200));
-
-        // The encoding of the next change posts a task to the scripts and waits for it: it runs only if scripts
-        // have the world while the tick thread is in the send.
-        ServerPacketThreadTest::SendProbe &probe = ServerPacketThreadTest::Probe();
-        probe.scriptRan                          = false;
-        probe.ranDuringSend                      = -1;
-        probe.heldWhenSettled                    = -1;
-        probe.server                             = &server;
-        server.Replication()->GetWorld().Write<ServerPacketThreadTest::SlowProp>(slow).Modify<ServerPacketThreadTest::Encoded>([](ServerPacketThreadTest::Encoded &value) {
-            ++value.value;
-        });
-        ServerPacketThreadTest::Pump(
-            server, {&client},
-            [&] {
-                return probe.ranDuringSend.load() != -1;
-            },
-            std::chrono::seconds(5));
-        probe.server = nullptr;
-        EQUALS(probe.ranDuringSend.load(), 1);
-        EQUALS(probe.heldWhenSettled.load(), 1);
-    });
-
-    IT("counts what a script waited for an entity while the pass sent in the scripts' wait for the world", {
-        ServerPacketThreadTest::Server server;
-        EQUALS(server.Start("fw_packet_thread_send_wait"), true);
-        ServerPacketThreadTest::Client client;
-        EQUALS(ServerPacketThreadTest::Join(server, client), true);
-        const uint64_t slow = server.Replication()->GetWorld().Create<ServerPacketThreadTest::SlowProp>().Id();
-        ServerPacketThreadTest::PumpFor(server, {&client}, std::chrono::milliseconds(200));
-
-        // The scripts have the tick's world during the send, and the task that runs there asks for an entity:
-        // it waits for the send to end, 60 ms from when it asked.
-        ServerPacketThreadTest::SendProbe &probe = ServerPacketThreadTest::Probe();
-        probe.scriptRan                          = false;
-        probe.scriptAsked                        = false;
-        probe.ranDuringSend                      = -1;
-        probe.keptMs                             = 60;
-        probe.askFor                             = slow;
-        probe.server                             = &server;
-        server.Replication()->GetWorld().Write<ServerPacketThreadTest::SlowProp>(slow).Modify<ServerPacketThreadTest::Encoded>([](ServerPacketThreadTest::Encoded &value) {
-            ++value.value;
-        });
-        ServerPacketThreadTest::Pump(
-            server, {&client},
-            [&] {
-                return probe.ranDuringSend.load() != -1;
-            },
-            std::chrono::seconds(5));
-        // The tick that sent: its breakdown is the last one.
-        const double waitedMs = server.GetLastTickBreakdown().scriptsWaitedMs;
-        probe.server          = nullptr;
-        probe.askFor          = 0;
-        EQUALS(probe.ranDuringSend.load(), 1);
-        EQUALS(probe.scriptRan.load(), true);
-        GREATEREQ(waitedMs, 55.0);
     });
 });

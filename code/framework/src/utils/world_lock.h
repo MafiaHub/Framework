@@ -86,11 +86,8 @@ namespace Framework::Utils {
         // Whether the script side is blocked waiting for the world.
         bool ScriptWaiting() const;
         // The longest the script side waited for the world since this was last asked, a wait still going on
-        // included, and the waits it reported itself (NoteScriptWait).
+        // included.
         std::chrono::steady_clock::duration TakeLongestScriptWait();
-        // The script side had this lock and still waited that long for something the tick side kept from it: a
-        // wait like the others, which only it can tell of.
-        void NoteScriptWait(std::chrono::steady_clock::duration waited);
         // How long a turn the script side was owed lasts at most. None by default: it is then only let in before
         // the next tick, and leaves at its first checkpoint.
         void SetOwedTurn(std::chrono::steady_clock::duration turn);

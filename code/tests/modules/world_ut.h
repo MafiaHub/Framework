@@ -873,36 +873,4 @@ MODULE(world, {
             }
         }
     });
-
-    IT("tells a thread that asked how long it waited for the world, and nothing when it did not wait", {
-        WorldTest::Fixture fixture;
-        Framework::Networking::Replication::World &world = fixture.world;
-        const uint64_t a                                 = fixture.Make<WorldTest::Walker>();
-        std::atomic<int> told {0};
-        std::atomic<int64_t> waitedMs {-1};
-        auto held = world.Write<WorldTest::Walker>(a);
-        std::thread other([&] {
-            Framework::Networking::Replication::World::SetOnWaited([&](std::chrono::steady_clock::duration waited) {
-                waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(waited).count();
-                ++told;
-            });
-            {
-                auto walker = world.Read<WorldTest::Walker>(a);
-            }
-            // The world is free by now: not a wait.
-            {
-                auto walker = world.Write<WorldTest::Walker>(a);
-            }
-            Framework::Networking::Replication::World::SetOnWaited({});
-        });
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!world.AwaitedByAnotherThread() && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::yield();
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        held.Reset();
-        other.join();
-        EQUALS(told.load(), 1);
-        GREATEREQ(waitedMs.load(), 30);
-    });
 });

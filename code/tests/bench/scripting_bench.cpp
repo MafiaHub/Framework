@@ -29,11 +29,7 @@
 // run setInterval(fn, 10) and await a promise and an immediate in it. It prints what the scripts got done
 // beside such ticks, and what the ticks waited for them. Past 16.7 ms every tick overruns its interval.
 //
-// `FrameworkScriptingBench send <send work in ms> [seconds] [resources] [entity]` is the same server with one client on
-// loopback and an entity whose encoding takes that long: the work is in the send that ends the replication
-// pass instead of in the game's part of the tick.
-//
-// `FrameworkScriptingBench post [seconds] [busy]` is that server with ticks that do nothing: how long a task posted to
+// `FrameworkScriptingBench post [seconds]` is that server with ticks that do nothing: how long a task posted to
 // the script thread from another thread waits before it runs, and what processor time the whole process uses
 // while nothing is posted at all.
 
@@ -44,14 +40,6 @@
 #include "integrations/server/scripting/builtins/pending_connection.h"
 #include "integrations/server/scripting/builtins/voice.h"
 #include "logging/logger.h"
-#include "networking/account_key.h"
-#include "networking/network_client.h"
-#include "networking/replication/entity_registry.h"
-#include "networking/rpc/client_identity.h"
-#include "networking/rpc/client_join.h"
-#include "networking/rpc/client_spawn_ready.h"
-#include "networking/rpc/server_resources.h"
-#include "networking/rpc/server_spawn_ready.h"
 #include "scripting/builtins/builtins.h"
 #include "scripting/builtins/chat.h"
 #include "scripting/builtins/console.h"
@@ -92,35 +80,6 @@
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
-
-// Named: a protocol type needs a name that is the same on both peers.
-namespace ScriptingBench {
-    // How long one encoding of a Laden takes, in microseconds.
-    std::atomic<int64_t> gEncodeWorkUs {0};
-
-    struct Laden {
-        uint32_t value = 0;
-    };
-    // An entity whose encoding is the send's work, and the client's avatar, so that it is in view.
-    struct LadenProp final {
-        static constexpr const char *kTypeName = "Bench::LadenProp";
-        static void RegisterComponents(flecs::world &world) {
-            world.component<Laden>().set(MafiaNet::ecs::Replicate {}).set(MafiaNet::ecs::Codec::Of<Laden>(
-                [](const Laden &laden, MafiaNet::BitStream &out, const MafiaNet::ecs::WriteContext &) {
-                    out.Write(laden.value);
-                    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(gEncodeWorkUs.load());
-                    while (std::chrono::steady_clock::now() < until) {}
-                },
-                [](Laden &laden, MafiaNet::BitStream &in, MafiaNet::ecs::ReadContext &) {
-                    return in.Read(laden.value);
-                },
-                "bench-laden"));
-        }
-        static void Init(flecs::entity entity) {
-            entity.set<Laden>({});
-        }
-    };
-} // namespace ScriptingBench
 
 namespace {
     using Clock = std::chrono::steady_clock;
@@ -427,10 +386,6 @@ namespace {
     // The server of the `overrun` mode: its tick is a busy wait, and its scripts report to it.
     struct OverrunServer final: Framework::Integrations::Server::Instance {
         std::chrono::microseconds tickWork {0};
-        // The entity changed every tick, once a client is in.
-        std::atomic<uint64_t> laden {0};
-        std::atomic<bool> clientReady {false};
-        int32_t port = 0;
         // When each resource's timer ran, and how many of them got past their awaits. Written by the script
         // thread, read once it is gone.
         std::mutex mutex;
@@ -448,24 +403,6 @@ namespace {
             waitedMs.push_back(GetLastTickBreakdown().scriptsMs);
             scriptsWaitedMs = std::max(scriptsWaitedMs, GetLastTickBreakdown().scriptsWaitedMs);
             while (Clock::now() - start < tickWork) {}
-            if (const uint64_t id = laden.load()) {
-                if (auto prop = GetNetworkingEngine()->GetNetworkServer()->GetReplicationManager()->GetWorld().Write<ScriptingBench::LadenProp>(id)) {
-                    prop.Modify<ScriptingBench::Laden>([](ScriptingBench::Laden &value) {
-                        ++value.value;
-                    });
-                }
-            }
-        }
-
-        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &data, Framework::Networking::Replication::World &world) override {
-            auto *replication = GetNetworkingEngine()->GetNetworkServer()->GetReplicationManager();
-            const auto prop   = world.Create<ScriptingBench::LadenProp>();
-            replication->SetViewer(data.guid, prop.Id());
-            laden = prop.Id();
-        }
-
-        void OnPlayerReady(MafiaNet::PeerGuid, Framework::Networking::Replication::World &) override {
-            clientReady = true;
         }
 
         void ModuleRegister(Framework::Scripting::Engine *engine) override {
@@ -499,17 +436,6 @@ namespace {
                                                .ToLocalChecked();
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchTimer"), timer).Check();
             context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchAwaited"), done).Check();
-            // The id of the entity the tick changes, 0 until a client is in; and the builtin a script reaches it with.
-            v8::Local<v8::Function> entity = v8::Function::New(
-                                                 context,
-                                                 [](const v8::FunctionCallbackInfo<v8::Value> &info) {
-                                                     auto *server = static_cast<OverrunServer *>(info.Data().As<v8::External>()->Value());
-                                                     info.GetReturnValue().Set(static_cast<double>(server->laden.load()));
-                                                 },
-                                                 self)
-                                                 .ToLocalChecked();
-            context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "benchEntityId"), entity).Check();
-            Framework::Scripting::Builtins::Entity::Register(isolate, context->Global());
         }
     };
 
@@ -525,55 +451,11 @@ namespace {
     }
 
     // Writes the resources and starts the server on them. False, with the reason printed, when it did not start.
-    // A framework client as far as the network goes: joins, and says its world is in.
-    struct LoopbackClient final {
-        Framework::Networking::NetworkClient net {"127.0.0.1"};
-        MafiaNet::RakNetGUID server = MafiaNet::UNASSIGNED_RAKNET_GUID;
-        bool joined                 = false;
-        bool readySignalled         = false;
-
-        bool Connect(int32_t port) {
-            net.SetBuildToken(Framework::Networking::NetworkPeer::kBuildVerificationDisabledToken);
-            net.SetOnPlayerConnectedCallback([this](MafiaNet::Packet *packet) {
-                server = packet->guid;
-            });
-            net.RegisterRPC<Framework::Networking::RPC::ServerSpawnReady>([](const Framework::Networking::RPC::ServerSpawnReady &, MafiaNet::Packet *) {});
-            net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *packet) {
-                Framework::Networking::RPC::ClientJoin join;
-                net.SendRPC(join, packet->guid);
-                joined = true;
-            });
-            Framework::Networking::RPC::ClientIdentity identity;
-            identity.buildToken = net.GetBuildToken();
-            identity.name       = "bench";
-            Framework::Utils::Crypto::SigningSeed seed {};
-            seed.fill(7);
-            const auto key = Framework::Networking::AccountKey::FromSeed(seed);
-            const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            if (!key || !key->Sign(identity, static_cast<uint64_t>(now))) {
-                return false;
-            }
-            return static_cast<bool>(net.Connect("127.0.0.1", port, "", identity.Encode()));
-        }
-
-        void Update() {
-            net.Update();
-            if (joined && !readySignalled && net.IsInitialReplicationDownloadComplete()) {
-                readySignalled = true;
-                Framework::Networking::RPC::ClientSpawnReady spawnReady;
-                net.SendRPC(spawnReady, server);
-            }
-        }
-    };
-
-    bool StartOverrunServer(OverrunServer &server, const std::filesystem::path &root, int resources, int intervalMs = 10, bool touchEntity = false) {
-        Framework::Networking::Replication::EntityRegistry::Get().Register<ScriptingBench::LadenProp>();
+    bool StartOverrunServer(OverrunServer &server, const std::filesystem::path &root, int resources) {
         std::filesystem::remove_all(root);
         for (int i = 0; i < resources; ++i) {
             const std::string name = "overrun-" + std::to_string(i);
-            // With touchEntity, each timer reads and writes the tick's entity as a game mode would.
-            const std::string touch  = touchEntity ? "const id = benchEntityId(); if (id) { const entity = new Entity(id); entity.position = entity.position; } " : "";
-            const std::string script = "setInterval(async () => { " + touch + "benchTimer(" + std::to_string(i) + "); await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); benchAwaited(); }, " + std::to_string(intervalMs) + ");";
+            const std::string script = "setInterval(async () => { benchTimer(" + std::to_string(i) + "); await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); benchAwaited(); }, 10);";
             WriteResource(root / "resources", name, "\"exports\":[]", script.c_str());
         }
 
@@ -590,7 +472,6 @@ namespace {
         opts.maxPlayers         = 8;
         opts.bindPublicServer   = false;
         opts.enableSignals      = false;
-        opts.verifyBuildToken   = false;
         opts.modConfigFile      = (root / "server.json").string();
         opts.resourcesPath      = (root / "resources").string();
         opts.replicationThreads = 0;
@@ -599,7 +480,6 @@ namespace {
         opts.argc               = 1;
         opts.argv               = argv;
 
-        server.port = opts.bindPort;
         server.timers.resize(static_cast<size_t>(resources));
         if (auto result = server.Init(opts); !result) {
             std::fprintf(stderr, "server init failed: %s\n", result.GetError().message.c_str());
@@ -610,10 +490,10 @@ namespace {
         return true;
     }
 
-    int RunOverrun(double tickWorkMs, double seconds, int resources, bool inSend = false, bool touchEntity = false) {
+    int RunOverrun(double tickWorkMs, double seconds, int resources) {
         const std::filesystem::path root = std::filesystem::path(FW_SCRIPTING_BENCH_RESOURCES).parent_path() / "scripting_bench_overrun";
         OverrunServer server;
-        if (!StartOverrunServer(server, root, resources, 10, touchEntity)) {
+        if (!StartOverrunServer(server, root, resources)) {
             return 1;
         }
         // The resources start and settle beside ticks that keep their interval; then the measured ones.
@@ -624,37 +504,7 @@ namespace {
             }
         };
         tickFor(0.5);
-        // The client runs on a thread of its own, as on another machine.
-        LoopbackClient client;
-        std::atomic<bool> clientStop {false};
-        std::thread clientThread;
-        if (inSend) {
-            if (!client.Connect(server.port)) {
-                std::fprintf(stderr, "client could not connect\n");
-                return 1;
-            }
-            clientThread = std::thread([&] {
-                while (!clientStop) {
-                    client.Update();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-            });
-            const auto deadline = Clock::now() + std::chrono::seconds(10);
-            while (!server.clientReady && Clock::now() < deadline) {
-                server.Update();
-            }
-            if (!server.clientReady) {
-                std::fprintf(stderr, "client did not join (connected %d, joined %d, world in %d)\n", client.server != MafiaNet::UNASSIGNED_RAKNET_GUID, client.joined, client.readySignalled);
-                clientStop = true;
-                clientThread.join();
-                server.Shutdown();
-                return 1;
-            }
-            ScriptingBench::gEncodeWorkUs = static_cast<int64_t>(tickWorkMs * 1000.0);
-        }
-        else {
-            server.tickWork = std::chrono::microseconds(static_cast<int64_t>(tickWorkMs * 1000.0));
-        }
+        server.tickWork = std::chrono::microseconds(static_cast<int64_t>(tickWorkMs * 1000.0));
         tickFor(0.25);
         {
             std::lock_guard lock(server.mutex);
@@ -669,12 +519,6 @@ namespace {
         const auto start       = Clock::now();
         tickFor(seconds);
         const auto end = Clock::now();
-        ScriptingBench::gEncodeWorkUs  = 0;
-        if (clientThread.joinable()) {
-            clientStop = true;
-            clientThread.join();
-            (void)client.net.Disconnect();
-        }
         server.Shutdown();
         std::filesystem::remove_all(root);
 
@@ -705,7 +549,7 @@ namespace {
         }
         waitMean                = server.waitedMs.empty() ? 0 : waitMean / static_cast<double>(server.waitedMs.size());
         const double tickPeriod = server.ticks.size() > 1 ? std::chrono::duration<double, std::milli>(server.ticks.back() - server.ticks.front()).count() / static_cast<double>(server.ticks.size() - 1) : 0;
-        std::printf("%s %.1f ms, %d resource(s)%s, %.0f s\n", inSend ? "send work" : "tick work", tickWorkMs, resources, touchEntity ? " whose timers read and write an entity" : "", measured);
+        std::printf("tick work %.1f ms, %d resource(s), %.0f s\n", tickWorkMs, resources, measured);
         Print("  timers run, all resources", total, "/s");
         Print("  timers run, worst-served resource", fewest, "/s");
         Print("  awaits completed", static_cast<double>(server.awaited) / measured, "/s");
@@ -717,12 +561,10 @@ namespace {
         return 0;
     }
 
-    // With `busy`, a resource has a 1 ms timer and tasks are posted without a pause: what a stream of posts
-    // leaves the resource's loop.
-    int RunPost(double seconds, bool busy = false) {
+    int RunPost(double seconds) {
         const std::filesystem::path root = std::filesystem::path(FW_SCRIPTING_BENCH_RESOURCES).parent_path() / "scripting_bench_post";
         OverrunServer server;
-        if (!StartOverrunServer(server, root, busy ? 1 : 0, 1)) {
+        if (!StartOverrunServer(server, root, 0)) {
             return 1;
         }
         std::atomic<bool> stop {false};
@@ -745,27 +587,14 @@ namespace {
         std::mt19937 random(12345);
         const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
         size_t posted       = 0;
-        if (busy) {
-            std::lock_guard lock(server.mutex);
-            server.timers[0].clear();
-        }
-        const auto postStart = Clock::now();
         while (Clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::microseconds(busy ? 100 : 3000 + random() % 4000));
+            std::this_thread::sleep_for(std::chrono::microseconds(3000 + random() % 4000));
             ++posted;
-            server.PostToScripts([&mutex, &waitedMs, busy, at = Clock::now()] {
+            server.PostToScripts([&mutex, &waitedMs, at = Clock::now()] {
                 const double waited = std::chrono::duration<double, std::milli>(Clock::now() - at).count();
-                // Long enough that the next task is posted while this one runs, most of the time.
-                while (busy && Clock::now() - at < std::chrono::duration<double, std::milli>(waited + 0.12)) {}
                 std::lock_guard lock(mutex);
                 waitedMs.push_back(waited);
             });
-        }
-        const double postedFor = std::chrono::duration<double>(Clock::now() - postStart).count();
-        size_t timersRun       = 0;
-        if (busy) {
-            std::lock_guard lock(server.mutex);
-            timersRun = server.timers[0].size();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         stop = true;
@@ -789,10 +618,6 @@ namespace {
         Print("  posted task waited, 99th percentile", waitedMs[waitedMs.size() * 99 / 100], "ms");
         Print("  posted task waited, longest", waitedMs.back(), "ms");
         Print("  processor time of an idle server", idleCpu, "ms/s");
-        if (busy) {
-            Print("  tasks posted", static_cast<double>(posted) / postedFor, "/s");
-            Print("  1 ms timer run while they were", static_cast<double>(timersRun) / postedFor, "/s");
-        }
         return 0;
     }
 } // namespace
@@ -801,10 +626,10 @@ int main(int argc, char **argv) {
     Framework::Logging::GetInstance()->PauseLogging(true);
 
     if (argc > 1 && std::string(argv[1]) == "post") {
-        return RunPost(argc > 2 ? std::atof(argv[2]) : 10.0, argc > 3 && std::string(argv[3]) == "busy");
+        return RunPost(argc > 2 ? std::atof(argv[2]) : 10.0);
     }
-    if (argc > 1 && (std::string(argv[1]) == "overrun" || std::string(argv[1]) == "send")) {
-        return RunOverrun(argc > 2 ? std::atof(argv[2]) : 20.0, argc > 3 ? std::atof(argv[3]) : 10.0, argc > 4 ? std::max(1, std::atoi(argv[4])) : 1, std::string(argv[1]) == "send", argc > 5 && std::string(argv[5]) == "entity");
+    if (argc > 1 && std::string(argv[1]) == "overrun") {
+        return RunOverrun(argc > 2 ? std::atof(argv[2]) : 20.0, argc > 3 ? std::atof(argv[3]) : 10.0, argc > 4 ? std::max(1, std::atoi(argv[4])) : 1);
     }
 
     // In the build tree, wherever the bench is started from and however it was found.

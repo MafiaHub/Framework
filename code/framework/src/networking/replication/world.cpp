@@ -33,8 +33,6 @@ namespace Framework::Networking::Replication {
         // What this thread put off until it holds nothing (World::WhenNoneHeld), oldest first.
         thread_local std::deque<fu2::unique_function<void()>> t_deferred;
         thread_local bool t_draining = false;
-        thread_local bool t_heldBack = false;
-        thread_local fu2::unique_function<void(std::chrono::steady_clock::duration)> t_waited;
 
         Held *FindHeld(const World *world) {
             for (Held &held : t_held) {
@@ -110,34 +108,16 @@ namespace Framework::Networking::Replication {
             ++held->depth;
             return;
         }
-        // The clock is read only by a thread that has to wait.
-        std::chrono::steady_clock::time_point asked {};
-        const auto waits = [&asked] {
-            if (asked == std::chrono::steady_clock::time_point {}) {
-                asked = std::chrono::steady_clock::now();
-            }
-        };
         {
-            std::unique_lock gate(_gate, std::try_to_lock);
-            if (!gate.owns_lock()) {
-                waits();
-                gate.lock();
-            }
+            std::lock_guard gate(_gate);
             if (exclusive) {
-                if (!_mutex.try_lock()) {
-                    waits();
-                    _mutex.lock();
-                }
+                _mutex.lock();
             }
-            else if (!_mutex.try_lock_shared()) {
-                waits();
+            else {
                 _mutex.lock_shared();
             }
         }
         t_held.push_back(Held {this, 1, exclusive});
-        if (asked != std::chrono::steady_clock::time_point {} && t_waited) {
-            t_waited(std::chrono::steady_clock::now() - asked);
-        }
     }
 
     void World::Unlock() {
@@ -185,7 +165,7 @@ namespace Framework::Networking::Replication {
     }
 
     void World::WhenNoneHeld(fu2::unique_function<void()> fn) {
-        if (t_held.empty() && !t_draining && !t_heldBack) {
+        if (t_held.empty() && !t_draining) {
             fn();
             return;
         }
@@ -193,7 +173,7 @@ namespace Framework::Networking::Replication {
     }
 
     void World::Settle() {
-        if (!t_held.empty() || t_draining || t_heldBack) {
+        if (!t_held.empty() || t_draining) {
             return;
         }
         t_draining = true;
@@ -215,14 +195,6 @@ namespace Framework::Networking::Replication {
             }
         }
         t_draining = false;
-    }
-
-    void World::HoldBackDeferred(bool hold) {
-        t_heldBack = hold;
-    }
-
-    void World::SetOnWaited(fu2::unique_function<void(std::chrono::steady_clock::duration)> waited) {
-        t_waited = std::move(waited);
     }
 
     flecs::entity World::Find(EntityId id) const {

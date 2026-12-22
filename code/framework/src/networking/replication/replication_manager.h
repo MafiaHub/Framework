@@ -78,16 +78,7 @@ namespace Framework::Networking::Replication {
 
         // One pass of the world, on the tick thread: ReceivePhase, the game's phases and SimulatePhase,
         // SendPhase. Holds the world for writing throughout.
-        //
-        // On a server the pass ends with MafiaNet's send (ecs::Send, called here rather than by a system
-        // in SendPhase, which is disabled: a server's own system of that phase does not run). Nothing of
-        // the game's systems runs in it, and all it reaches is held with the world.
         void Update();
-        // Server: `before` is called when the game's phases are over and only the send is left, with the
-        // world still held; `after` once the send is over and the world let go, before anything the pass
-        // put off (World::WhenNoneHeld) runs. For what the tick thread may give up for the length of the
-        // send. Set before the first Update, and from the thread that calls it.
-        void SetAroundSend(fu2::function<void()> before, fu2::function<void()> after);
         double LastPassMs() const {
             return _lastPassMs;
         }
@@ -265,9 +256,6 @@ namespace Framework::Networking::Replication {
 
         fu2::function<void(MafiaNet::PeerGuid) const> _onClientDisconnect;
         fu2::function<void(EntityId, MafiaNet::PeerGuid, MafiaNet::PeerGuid) const> _onOwnerChanged;
-
-        fu2::function<void()> _beforeSend;
-        fu2::function<void()> _afterSend;
 
         double _lastPassMs = 0.0;
     };

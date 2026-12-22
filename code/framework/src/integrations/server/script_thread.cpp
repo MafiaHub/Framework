@@ -8,8 +8,6 @@
 
 #include "script_thread.h"
 
-#include <networking/replication/world.h>
-
 #include <algorithm>
 #include <condition_variable>
 #include <memory>
@@ -160,15 +158,6 @@ namespace Framework::Integrations::Server {
         _world.UnlockFromTick();
     }
 
-    void ScriptThread::LendWorld() {
-        tHoldsWorld = false;
-        _world.UnlockFromTickForTask();
-    }
-
-    bool ScriptThread::HoldsWorld() {
-        return tHoldsWorld;
-    }
-
     std::chrono::steady_clock::duration ScriptThread::TakeLongestWaitForWorld() {
         return _world.TakeLongestScriptWait();
     }
@@ -225,11 +214,6 @@ namespace Framework::Integrations::Server {
     }
 
     void ScriptThread::Loop() {
-        // A script that reaches an entity while the tick's pass sends has the tick's world and waits for the
-        // replicated one: time it wanted the world and did not have it, like the rest.
-        Framework::Networking::Replication::World::SetOnWaited([this](std::chrono::steady_clock::duration waited) {
-            _world.NoteScriptWait(waited);
-        });
         auto nextRound = std::chrono::steady_clock::now();
         while (!_stop && Acquire()) {
             _tasks.Drain();
@@ -254,6 +238,5 @@ namespace Framework::Integrations::Server {
             }
         }
         Release();
-        Framework::Networking::Replication::World::SetOnWaited({});
     }
 } // namespace Framework::Integrations::Server
