@@ -27,7 +27,7 @@ namespace Framework::Voice {
     // desk: a fan under the threshold stays under it, and one over it no longer trips the
     // gate on its own.
     //
-    // Main thread only.
+    // One thread at a time: VoiceClient's capture thread owns it.
     class NoiseSuppressor final {
       public:
         NoiseSuppressor() = default;

@@ -37,6 +37,13 @@ namespace Framework::Voice {
         void Close();
 
         // Our frame `sequence`, to the server. False when it could not be queued.
+        //
+        // Called from VoiceClient's capture thread while the main thread pumps the peer, and safe
+        // to: it only reads atomics here, and RakPeer::SendDatagram resolves the target from an
+        // atomically swapped snapshot of the connection list, numbers the message under its own
+        // mutex, and hands it to the network thread through a locked queue (MafiaNet 1.1.3,
+        // RakPeer::QueueDatagram and SendBuffered). The peer pointer is set by AttachPlugin before
+        // VoiceClient starts the capture thread and cleared by DetachPlugin after it is joined.
         bool Send(uint16_t sequence, std::span<const uint8_t> payload);
 
         MafiaNet::PluginReceiveResult OnReceiveNetworkThread(MafiaNet::Packet *packet) override;
