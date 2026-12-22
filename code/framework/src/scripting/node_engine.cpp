@@ -35,6 +35,10 @@ namespace {
     // Script started this close to the next tick could run into it.
     constexpr auto kRunMargin = std::chrono::milliseconds(1);
 
+    // RunUntil's wait over the loops: longer than the first, it stops the second short of its time.
+    constexpr int64_t kCoarseWaitMs  = 4;
+    constexpr int64_t kPreciseWaitMs = 2;
+
     // The off-thread runtime of a thread that bound none.
     constexpr std::string_view kDefaultOffThreadRuntime = "tick";
     constexpr size_t kOffThreadRuntimesReserved         = 8;
@@ -162,6 +166,10 @@ namespace Framework::Scripting {
         _setupSource->KeepSpare(kRuntimeFlags);
         ++gInitializedEngines;
 
+        {
+            std::lock_guard lock(_wakeMutex);
+            _wakeTarget = _runtime.get();
+        }
         _initialized = true;
         return ScriptingError::SCRIPTING_NONE;
     }
@@ -228,6 +236,10 @@ namespace Framework::Scripting {
             ResourceMonitor::SetCurrent(nullptr);
         }
 
+        {
+            std::lock_guard lock(_wakeMutex);
+            _wakeTarget = nullptr;
+        }
         // Stops the environment with no V8 scope held, then disposes the isolate (embedtest.cc order).
         _runtime.reset();
 
@@ -506,15 +518,38 @@ namespace Framework::Scripting {
         }
     }
 
-    void NodeEngine::RunUntil(std::chrono::steady_clock::time_point deadline) {
+    void NodeEngine::Interrupt() {
+        _interrupted.store(true, std::memory_order_release);
+        // The engine's own loop gets something to run, which is what the wait over the loops is for.
+        std::lock_guard lock(_wakeMutex);
+        if (_wakeTarget != nullptr) {
+            _wakeTarget->Wake();
+        }
+        _wakeSignal.notify_all();
+    }
+
+    void NodeEngine::RunUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice) {
         using Clock       = std::chrono::steady_clock;
         _gateLost         = false;
         const auto stopAt = deadline - kRunMargin;
+        // Until when runtimes are started; a wait with nothing to run goes on to stopAt.
+        const auto entered = Clock::now();
+        const auto workEnd = slice < stopAt - entered ? entered + slice : stopAt;
+        // Interrupted, or out of its slice: the caller is not kept for the rest of the deadline.
+        bool cutShort = false;
+        // An interrupt means "do not wait", not "do not run": the pass it is found on still runs what is ready
+        // within the slice, and is the last. A caller that is interrupted before every call (a task posted while
+        // it ran the last one) would otherwise run its runtimes only in its rounds.
+        bool lastPass = false;
         // Which runtimes have work now: a completion on their loop, or a timer, immediate or callback due. Kept across
         // rounds.
         std::vector<ResourceRuntime *> due;
 #ifdef _WIN32
         while (_initialized && _runtime && _pendingErrors.empty() && !_gateLost) {
+            if (_interrupted.exchange(false, std::memory_order_acq_rel)) {
+                lastPass = true;
+                cutShort = true;
+            }
             const auto now = Clock::now();
             if (now >= stopAt) {
                 break;
@@ -525,20 +560,36 @@ namespace Framework::Scripting {
             // Each loop's watcher signals the schedule when a completion reaches the loop's port, so the wait is for
             // that or the next timer. What woke it is found on the next round.
             if (due.empty()) {
+                if (lastPass) {
+                    break;
+                }
                 WaitForWork(next);
                 continue;
             }
-            RunReady(due, generation, stopAt);
+            if (now >= workEnd) {
+                cutShort = true;
+                break;
+            }
+            RunReady(due, generation, workEnd);
+            if (lastPass) {
+                break;
+            }
         }
 #else
         // Every loop's backend fd, readable while the loop has I/O to run.
         std::vector<ResourceRuntime *> watched;
         std::vector<pollfd> fds;
         while (_initialized && _runtime && _pendingErrors.empty() && !_gateLost && Clock::now() < stopAt) {
+            if (_interrupted.exchange(false, std::memory_order_acq_rel)) {
+                lastPass = true;
+                cutShort = true;
+            }
             const uint64_t generation = _runtimesGeneration;
             const auto now            = Clock::now();
             // How long until the next runtime has something due, if nothing has now.
             int64_t waitMs = std::max<int64_t>(0, std::chrono::ceil<std::chrono::milliseconds>(stopAt - now).count());
+            // Whether the wait ends at a script's timer rather than at the deadline.
+            bool waitsOnTimer = false;
             due.clear();
             watched.clear();
             fds.clear();
@@ -554,7 +605,11 @@ namespace Framework::Scripting {
                     return;
                 }
                 if (dueAt != Clock::time_point::max()) {
-                    waitMs = std::min<int64_t>(waitMs, std::chrono::ceil<std::chrono::milliseconds>(dueAt - now).count());
+                    const int64_t untilDue = std::chrono::ceil<std::chrono::milliseconds>(dueAt - now).count();
+                    if (untilDue < waitMs) {
+                        waitMs       = untilDue;
+                        waitsOnTimer = true;
+                    }
                 }
                 watched.push_back(entry);
                 fds.push_back({runtime.GetBackendFd(), POLLIN, 0});
@@ -567,7 +622,11 @@ namespace Framework::Scripting {
             }
 
             // Wait only while nothing is ready; I/O is still picked up between rounds of a runtime that stays busy.
-            const bool idle = due.empty();
+            const bool idle = due.empty() && !lastPass;
+            if (!due.empty() && now >= workEnd) {
+                cutShort = true;
+                break;
+            }
             // A loop's backend fd is readable while the loop has I/O to run, and polling it consumes nothing. With no
             // fd to wait on, sleep instead: some macOS releases return from poll() at once for zero fds.
             if (fds.empty()) {
@@ -576,6 +635,13 @@ namespace Framework::Scripting {
                 }
             }
             else {
+                // A long timeout is honoured late, in proportion to its length: poll() for 10 ms returned 0.9 ms late
+                // on macOS and 1.7 ms late on Linux in a virtual machine (not measured on Linux hardware), and
+                // 0.2 and 0.8 ms late with the wait split here. For a timer, then, all but the end of a long wait
+                // first, and the end on the next round: one more wake-up for each such wait.
+                if (idle && waitsOnTimer && waitMs > kCoarseWaitMs) {
+                    waitMs -= kPreciseWaitMs;
+                }
                 // Only a wait gives the world up: a poll that returns at once is not worth the handoff.
                 const bool waits = idle && waitMs > 0;
                 if (waits) {
@@ -609,11 +675,16 @@ namespace Framework::Scripting {
                     }
                 }
             }
-            RunReady(due, generation, stopAt);
+            RunReady(due, generation, workEnd);
+            if (lastPass) {
+                break;
+            }
         }
 #endif
-        if (_pendingErrors.empty() && !_gateLost) {
+        if (_pendingErrors.empty() && !_gateLost && !cutShort) {
             SleepUntil(deadline);
+            // The interrupt that ended this sleep, or came too late to, has ended the call.
+            _interrupted.store(false, std::memory_order_release);
         }
     }
 
@@ -674,8 +745,14 @@ namespace Framework::Scripting {
                 break;
             }
         }
-#endif
         std::this_thread::sleep_until(until);
+#else
+        // Interrupt() ends this wait as it ends the one over the loops; the flag is left for the caller.
+        std::unique_lock lock(_wakeMutex);
+        _wakeSignal.wait_until(lock, until, [this] {
+            return _interrupted.load(std::memory_order_acquire);
+        });
+#endif
     }
 
 #ifdef _WIN32

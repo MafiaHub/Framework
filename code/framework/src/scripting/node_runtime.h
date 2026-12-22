@@ -164,6 +164,12 @@ namespace Framework::Scripting {
         int GetBackendFd() const;
 
         /**
+         * Any thread: gives the loop something to run, so whoever waits on GetBackendFd() or on the schedule stops
+         * waiting. What it runs is nothing.
+         */
+        void Wake();
+
+        /**
          * When the loop next has a timer, immediate or pending callback to run: a time not after now when it has one
          * already, time_point::max() when it has none. I/O is not counted: it is what GetBackendFd() or the watcher
          * reports. Only something running in the runtime or entering it changes the answer, so the loop is asked

@@ -39,9 +39,12 @@ namespace Framework::Integrations::Server {
         struct Hooks {
             // Once per tick interval, with the world: what the tick used to do for scripts.
             fu2::function<void()> round;
-            // Run the runtimes that have work until the time given, giving the world up while waiting (the engine
-            // does, through this object as its RunGate). False when there is no engine to run yet.
-            fu2::function<bool(std::chrono::steady_clock::time_point)> runUntil;
+            // Run the runtimes that have work for the length given, or wait for them to have some until the time
+            // given, giving the world up while waiting (the engine does, through this object as its RunGate).
+            // False when there is no engine to run yet.
+            fu2::function<bool(std::chrono::steady_clock::time_point, std::chrono::steady_clock::duration)> runUntil;
+            // Any thread: ends the runUntil in progress, or the next one at once.
+            fu2::function<void() const> wake;
         };
 
         explicit ScriptThread(double tickIntervalSeconds);
@@ -62,8 +65,9 @@ namespace Framework::Integrations::Server {
         // --- The tick side: any thread but the script thread, one at a time ---
         void LockWorld();
         void UnlockWorld();
-        // Whether the calling thread took the world with LockWorld.
-        static bool HoldsWorld();
+        // The longest the script thread waited for the world since this was last asked, a wait still going on
+        // included. Any thread.
+        std::chrono::steady_clock::duration TakeLongestWaitForWorld();
 
         // --- ScriptGate ---
         bool OnScriptThread() const override;

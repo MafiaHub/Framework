@@ -81,6 +81,10 @@ namespace Framework::Integrations::Server::Scripting {
 
         // Initialize Framework SDK in the engine
         _nodeEngine->InitFrameworkSDK();
+        {
+            std::lock_guard lock(_interruptMutex);
+            _interruptEngine = _nodeEngine.get();
+        }
 
         // Every resource runs in a runtime of its own, which needs the same bindings as the engine's.
         // The engine runs this inside each new runtime, where GetIsolate() names it.
@@ -167,6 +171,10 @@ namespace Framework::Integrations::Server::Scripting {
         _resourceManager.reset();
 
         if (_nodeEngine) {
+            {
+                std::lock_guard lock(_interruptMutex);
+                _interruptEngine = nullptr;
+            }
             Framework::Scripting::ClearScriptingCatalog(_nodeEngine->GetIsolate());
             _nodeEngine->Shutdown();
             _nodeEngine.reset();
@@ -217,11 +225,18 @@ namespace Framework::Integrations::Server::Scripting {
         }
     }
 
-    bool ServerScriptingModule::RunScriptsUntil(std::chrono::steady_clock::time_point deadline) {
+    void ServerScriptingModule::InterruptScripts() {
+        std::lock_guard lock(_interruptMutex);
+        if (_interruptEngine != nullptr) {
+            _interruptEngine->Interrupt();
+        }
+    }
+
+    bool ServerScriptingModule::RunScriptsUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice) {
         if (!_nodeEngine || !_nodeEngine->IsInitialized()) {
             return false;
         }
-        _nodeEngine->RunUntil(deadline);
+        _nodeEngine->RunUntil(deadline, slice);
         // Turned away by its gate, it no longer has the world the error handling stops resources in.
         if (!_nodeEngine->LostRunGate()) {
             HandleRuntimeErrors();

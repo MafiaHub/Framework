@@ -313,6 +313,18 @@ Format: `Module: Brief commit description`
 - Rebase on `develop` branch
 - Split changes into atomic commits
 
+## Pull Requests
+
+Agents never open a pull request unless the user asks for that one in so many words.
+
+- **A fix goes on the open PR it belongs to.** A review finding, a CI fix or a flaky test found
+  while PRs are open is a commit on that PR's branch (a contributor's fork too, when maintainers
+  may edit it), not a new PR. If no open PR fits, stop and ask where it goes.
+- **Never split, extract or re-implement someone's PR into a PR of your own.** Asking for a split
+  is a review comment on their PR; the author does it, or the user decides who does.
+- **Two open PRs never carry the same change.** Before opening one, list the open PRs and check
+  that none already touches the same code for the same reason.
+
 ## Version Semantics
 
 - **PATCH**: Changes not affecting peer sync or scripting layer

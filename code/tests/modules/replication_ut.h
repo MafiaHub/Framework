@@ -120,6 +120,19 @@ MODULE(replication, {
         EQUALS(followed == open, false);
     });
 
+    IT("runs a server system a mod put in MafiaNet's send phase", {
+        int ran = 0;
+        TestWorld::Server server(false);
+        server.manager->RegisterProtocol([&ran](flecs::world &world) {
+            world.system("Test::InTheSendPhase").kind<MafiaNet::ecs::SendPhase>().run([&ran](flecs::iter &) {
+                ++ran;
+            });
+        });
+        server.manager->Start();
+        server.manager->Update();
+        EQUALS(ran, 1);
+    });
+
     IT("interpolates a transform along the short arc, and keeps going past the ends", {
         Framework::Networking::Replication::Transform from;
         Framework::Networking::Replication::Transform to;

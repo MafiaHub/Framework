@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -71,9 +72,14 @@ namespace Framework::Integrations::Server::Scripting {
 
         /**
          * For a server whose scripts have their own thread: run the runtimes that have work until the deadline,
-         * once, and come back early with an error waiting or a task for that thread. False with no engine to run.
+         * once, and come back early with an error waiting, once interrupted, or when they have run for `slice`. False with no engine to run.
          */
-        bool RunScriptsUntil(std::chrono::steady_clock::time_point deadline);
+        bool RunScriptsUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice);
+
+        /**
+         * Any thread, while the engine is there: ends the RunScriptsUntil() in progress, or the next one at once.
+         */
+        void InterruptScripts();
 
         /**
          * Get the Node.js engine.
@@ -146,6 +152,10 @@ namespace Framework::Integrations::Server::Scripting {
         void HandleRuntimeErrors();
 
         std::unique_ptr<Framework::Scripting::NodeEngine> _nodeEngine;
+        // The engine InterruptScripts() reaches, from when it can run until it is shut down: other threads ask
+        // while the script thread creates and frees it.
+        std::mutex _interruptMutex;
+        Framework::Scripting::NodeEngine *_interruptEngine = nullptr;
         std::unique_ptr<Framework::Scripting::ResourceManager> _resourceManager;
         std::string _modVersion;
 

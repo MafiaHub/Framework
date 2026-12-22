@@ -108,11 +108,14 @@ namespace Framework::Networking::Replication {
             ++held->depth;
             return;
         }
-        if (exclusive) {
-            _mutex.lock();
-        }
-        else {
-            _mutex.lock_shared();
+        {
+            std::lock_guard gate(_gate);
+            if (exclusive) {
+                _mutex.lock();
+            }
+            else {
+                _mutex.lock_shared();
+            }
         }
         t_held.push_back(Held {this, 1, exclusive});
     }
@@ -137,6 +140,14 @@ namespace Framework::Networking::Replication {
         if (t_held.empty()) {
             Settle();
         }
+    }
+
+    bool World::AwaitedByAnotherThread() {
+        if (_gate.try_lock()) {
+            _gate.unlock();
+            return false;
+        }
+        return true;
     }
 
     bool World::HeldByThisThread() const {
