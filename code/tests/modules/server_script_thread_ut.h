@@ -392,7 +392,11 @@ MODULE(server_script_thread, {
         server.TickFor(std::chrono::milliseconds(1500));
         GREATER(server.touches.load(), 10000L);
         EQUALS(server.touchesDuringTick.load(), 0L);
-        GREATER(server.ticks, 10);
+        // The tick goes on: ten more ticks, counted, not a count over wall time, which a hosted macOS runner's
+        // 130-310 ms ticks would miss.
+        const int ticked = server.ticks;
+        const bool tickedOn = server.TickUntil([&] { return server.ticks >= ticked + 10; });
+        EQUALS(tickedOn, true);
         server.Stop();
     });
 
@@ -700,7 +704,11 @@ MODULE(server_script_thread, {
         }),
             true);
         EQUALS(server.registeredElsewhere.load(), 0);
-        GREATER(server.ticks, 10);
+        // The tick goes on: ten more ticks, counted, not a count over wall time, which a hosted macOS runner's
+        // 130-310 ms ticks would miss.
+        const int ticked = server.ticks;
+        const bool tickedOn = server.TickUntil([&] { return server.ticks >= ticked + 10; });
+        EQUALS(tickedOn, true);
         server.Stop();
     });
 

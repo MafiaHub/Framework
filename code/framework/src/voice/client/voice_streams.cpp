@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cmath>
+#include <thread>
 
 namespace Framework::Voice {
     namespace {
@@ -31,37 +32,171 @@ namespace Framework::Voice {
         return std::min(1.0f, static_cast<float>(std::sqrt(sum / kFrameSamples)));
     }
 
+    void VoiceStreams::SyncAtomics(Entry &entry) {
+        entry.lastPacketMs.store(entry.stream.LastPacketMs(), std::memory_order_release);
+        entry.lastAudioMs.store(entry.stream.LastAudioMs(), std::memory_order_release);
+        entry.bufferedFrames.store(entry.stream.BufferedFrames(), std::memory_order_release);
+    }
+
+    template <typename Keep>
+    std::vector<uint64_t> VoiceStreams::Retire(std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> &candidates, Keep &&keep) {
+        // Marked under each speaker's own lock, where a Push that already holds the entry is
+        // either done (and `keep` sees its packet) or will find it removed and start a new one.
+        struct Marked {
+            uint64_t speaker;
+            std::shared_ptr<Entry> entry;
+            SpeakerStream::Counters counters;
+        };
+        std::vector<Marked> marked;
+        for (auto &[speaker, entry] : candidates) {
+            const std::lock_guard entryLock(entry->mutex);
+            if (entry->removed || keep(*entry)) {
+                continue;
+            }
+            entry->removed = true;
+            // Frozen from here: a removed entry is neither pushed to nor rendered.
+            marked.push_back({speaker, entry, entry->stream.GetCounters()});
+        }
+
+        std::vector<uint64_t> retired;
+        std::vector<std::shared_ptr<Entry>> gone;
+        {
+            const std::lock_guard lock(_mutex);
+            for (Marked &m : marked) {
+                const auto it = _speakers.find(m.speaker);
+                // Gone already means Clear or Stop took it, and dropped the counters with it.
+                if (it == _speakers.end() || it->second != m.entry) {
+                    continue;
+                }
+                _speakers.erase(it);
+                Add(_retired, m.counters);
+                retired.push_back(m.speaker);
+            }
+            gone.swap(_graveyard);
+        }
+
+        // Destroy retired entries and their Opus decoders outside every lock.
+        marked.clear();
+        candidates.clear();
+        gone.clear();
+        return retired;
+    }
+
+    void VoiceStreams::DropAll(bool stop) {
+        std::vector<std::shared_ptr<Entry>> gone;
+        {
+            const std::lock_guard lock(_mutex);
+            if (stop) {
+                _stopped = true;
+            }
+            gone.reserve(_speakers.size() + _graveyard.size());
+            for (auto &[speaker, entry] : _speakers) {
+                gone.push_back(std::move(entry));
+            }
+            for (auto &entry : _graveyard) {
+                gone.push_back(std::move(entry));
+            }
+            _speakers.clear();
+            _graveyard.clear();
+            _retired = {};
+            _generation++;
+        }
+
+        for (const std::shared_ptr<Entry> &entry : gone) {
+            const std::lock_guard entryLock(entry->mutex);
+            entry->removed = true;
+        }
+        gone.clear();
+    }
+
+    void VoiceStreams::ReleaseRenderScratch() {
+        // Decided under _mutex, where retirement erases: an entry still in the map is dropped
+        // here and freed by whoever retires it later, off this thread. One already out of the
+        // map may be held last by this list, so it goes to the graveyard; a reference count
+        // could fall to this list between the look and the release.
+        const std::lock_guard lock(_mutex);
+        for (auto &[speaker, entry] : _renderScratch) {
+            const auto it = _speakers.find(speaker);
+            if (it == _speakers.end() || it->second != entry) {
+                _graveyard.push_back(std::move(entry));
+            }
+        }
+        _renderScratch.clear();
+    }
+
+    void VoiceStreams::TakeGraveyard(std::vector<std::shared_ptr<Entry>> &into) {
+        const std::lock_guard lock(_mutex);
+        into.swap(_graveyard);
+    }
+
     void VoiceStreams::Push(uint64_t speaker, uint16_t sequence, const uint8_t *payload, uint32_t length, int64_t nowMs) {
         if (speaker == 0 || payload == nullptr || length == 0 || length > kMaxFramePayloadBytes) {
             return;
         }
 
-        std::unique_lock lock(_mutex);
-        if (_stopped) {
+        // The session the packet came in: a retry after a Clear or Stop would carry it into the next.
+        bool firstTry       = true;
+        uint64_t generation = 0;
+        for (;;) {
+            std::shared_ptr<Entry> discard;
+            std::shared_ptr<Entry> entry;
+            {
+                std::unique_lock lock(_mutex);
+                if (_stopped) {
+                    return;
+                }
+                if (firstTry) {
+                    generation = _generation;
+                    firstTry   = false;
+                }
+                else if (_generation != generation) {
+                    return;
+                }
+
+                const auto it = _speakers.find(speaker);
+                if (it != _speakers.end()) {
+                    entry = it->second;
+                }
+                else {
+                    // A pause marker from someone we are not hearing has nothing to end.
+                    if (length <= kPauseMarkerBytes) {
+                        return;
+                    }
+
+                    // A decoder and a jitter buffer are made and seeded with the lock released:
+                    // neither the device thread nor main-thread queries wait behind allocation,
+                    // and the map never exposes an entry with lastPacketMs == 0.
+                    lock.unlock();
+                    auto fresh = std::make_shared<Entry>();
+                    fresh->stream.Push(sequence, payload, length, nowMs);
+                    SyncAtomics(*fresh);
+
+                    lock.lock();
+                    // A Clear, or a Stop and Start, while it was seeded: the packet belongs to the
+                    // session that ended, and seeding it again would carry it into the next.
+                    if (_stopped || _generation != generation) {
+                        discard = std::move(fresh);
+                        return;
+                    }
+                    auto [insertedIt, inserted] = _speakers.try_emplace(speaker, std::move(fresh));
+                    if (inserted) {
+                        return;
+                    }
+                    entry   = insertedIt->second;
+                    discard = std::move(fresh);
+                }
+            }
+
+            const std::lock_guard entryLock(entry->mutex);
+            if (entry->removed) {
+                // Retired but not yet out of the map: let the retirement finish, then start anew.
+                std::this_thread::yield();
+                continue;
+            }
+            entry->stream.Push(sequence, payload, length, nowMs);
+            SyncAtomics(*entry);
             return;
         }
-
-        auto it = _speakers.find(speaker);
-        if (it == _speakers.end()) {
-            // A pause marker from someone we are not hearing has nothing to end.
-            if (length <= kPauseMarkerBytes) {
-                return;
-            }
-
-            // A decoder and a jitter buffer are made with the lock released: the device thread
-            // must not wait behind their allocation. Only this thread adds speakers, so nobody
-            // can have added this one meanwhile; the session may have closed.
-            lock.unlock();
-            std::unique_ptr<Entry> entry = std::make_unique<Entry>();
-            lock.lock();
-            if (_stopped) {
-                lock.unlock();
-                return;
-            }
-            it = _speakers.try_emplace(speaker, std::move(entry)).first;
-        }
-
-        it->second->stream.Push(sequence, payload, length, nowMs);
     }
 
     bool VoiceStreams::HasSpoken(uint64_t speaker, int64_t nowMs, int64_t holdMs) const {
@@ -73,66 +208,66 @@ namespace Framework::Voice {
 
         // A burst can hand over more audio than the hold covers: they are talking for as long as
         // any of it is still to be played.
-        const int64_t last = it->second->stream.LastAudioMs();
-        return last != 0 && ((nowMs - last) < holdMs || it->second->stream.BufferedFrames() > 0);
+        const int64_t last = it->second->lastAudioMs.load(std::memory_order_acquire);
+        return last != 0 && ((nowMs - last) < holdMs || it->second->bufferedFrames.load(std::memory_order_acquire) > 0);
     }
 
     float VoiceStreams::Level(uint64_t speaker) const {
         const std::lock_guard lock(_mutex);
         const auto it = _speakers.find(speaker);
-        return it != _speakers.end() ? it->second->level : 0.0f;
+        return it != _speakers.end() ? it->second->level.load(std::memory_order_relaxed) : 0.0f;
     }
 
     void VoiceStreams::Snapshot(std::vector<Heard> &heard) const {
         heard.clear();
         const std::lock_guard lock(_mutex);
+        heard.reserve(_speakers.size());
         for (const auto &[speaker, entry] : _speakers) {
-            heard.push_back({speaker, entry->level});
+            heard.push_back({speaker, entry->level.load(std::memory_order_relaxed)});
         }
     }
 
     void VoiceStreams::ReleaseSilent(int64_t nowMs, std::vector<uint64_t> &released) {
-        // Taken out under the lock and destroyed after it, like every stream that goes: freeing
-        // a decoder is not something the device thread should wait behind.
-        std::vector<std::unique_ptr<Entry>> gone;
-        const std::lock_guard lock(_mutex);
-        for (auto it = _speakers.begin(); it != _speakers.end();) {
-            if ((nowMs - it->second->stream.LastPacketMs()) <= static_cast<int64_t>(kSpeakerSilenceTimeoutMs)) {
-                ++it;
-                continue;
+        // Chosen by the mirrored timestamp, then checked again under each speaker's lock: a
+        // packet pushed in between keeps its speaker.
+        const auto silent = [&](int64_t lastPacketMs) {
+            return (nowMs - lastPacketMs) > static_cast<int64_t>(kSpeakerSilenceTimeoutMs);
+        };
+        std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> candidates;
+        {
+            const std::lock_guard lock(_mutex);
+            for (const auto &[speaker, entry] : _speakers) {
+                if (silent(entry->lastPacketMs.load(std::memory_order_acquire))) {
+                    candidates.emplace_back(speaker, entry);
+                }
             }
-
-            released.push_back(it->first);
-            Add(_retired, it->second->stream.GetCounters());
-            gone.push_back(std::move(it->second));
-            it = _speakers.erase(it);
         }
+        const std::vector<uint64_t> retired = Retire(candidates, [&](const Entry &entry) {
+            return !silent(entry.stream.LastPacketMs());
+        });
+        released.insert(released.end(), retired.begin(), retired.end());
     }
 
     void VoiceStreams::Remove(uint64_t speaker) {
-        std::unique_ptr<Entry> gone;
-        const std::lock_guard lock(_mutex);
-        const auto it = _speakers.find(speaker);
-        if (it != _speakers.end()) {
-            Add(_retired, it->second->stream.GetCounters());
-            gone = std::move(it->second);
-            _speakers.erase(it);
+        std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> candidates;
+        {
+            const std::lock_guard lock(_mutex);
+            const auto it = _speakers.find(speaker);
+            if (it != _speakers.end()) {
+                candidates.emplace_back(speaker, it->second);
+            }
         }
+        (void)Retire(candidates, [](const Entry &) {
+            return false;
+        });
     }
 
     void VoiceStreams::Clear() {
-        std::unordered_map<uint64_t, std::unique_ptr<Entry>> gone;
-        const std::lock_guard lock(_mutex);
-        gone.swap(_speakers);
-        _retired = {};
+        DropAll(false);
     }
 
     void VoiceStreams::Stop() {
-        std::unordered_map<uint64_t, std::unique_ptr<Entry>> gone;
-        const std::lock_guard lock(_mutex);
-        _stopped = true;
-        gone.swap(_speakers);
-        _retired = {};
+        DropAll(true);
     }
 
     void VoiceStreams::Start() {
@@ -141,15 +276,28 @@ namespace Framework::Voice {
     }
 
     void VoiceStreams::DropBacklog(uint32_t keepFrames, int64_t nowMs) {
+        std::vector<std::shared_ptr<Entry>> entries;
+        {
+            const std::lock_guard lock(_mutex);
+            entries.reserve(_speakers.size());
+            for (const auto &[speaker, entry] : _speakers) {
+                entries.push_back(entry);
+            }
+        }
+
         std::array<int16_t, kFrameSamples> dropped {};
-        const std::lock_guard lock(_mutex);
-        for (auto &[speaker, entry] : _speakers) {
+        for (const std::shared_ptr<Entry> &entry : entries) {
+            const std::lock_guard entryLock(entry->mutex);
+            if (entry->removed) {
+                continue;
+            }
             const uint32_t waiting = entry->stream.BufferedFrames();
             // Played out to nobody rather than cut out, so the decoder hears every frame and
             // the next one played follows from the last.
             for (uint32_t i = keepFrames; i < waiting; i++) {
                 entry->stream.Pull(dropped.data(), nowMs);
             }
+            entry->bufferedFrames.store(entry->stream.BufferedFrames(), std::memory_order_release);
         }
     }
 
@@ -159,8 +307,20 @@ namespace Framework::Voice {
     }
 
     void VoiceStreams::Realign() {
-        const std::lock_guard lock(_mutex);
-        for (auto &[speaker, entry] : _speakers) {
+        std::vector<std::shared_ptr<Entry>> entries;
+        {
+            const std::lock_guard lock(_mutex);
+            entries.reserve(_speakers.size());
+            for (const auto &[speaker, entry] : _speakers) {
+                entries.push_back(entry);
+            }
+        }
+
+        for (const std::shared_ptr<Entry> &entry : entries) {
+            const std::lock_guard entryLock(entry->mutex);
+            if (entry->removed) {
+                continue;
+            }
             entry->left = 0;
         }
     }
@@ -171,9 +331,21 @@ namespace Framework::Voice {
     }
 
     SpeakerStream::Counters VoiceStreams::Totals() const {
-        const std::lock_guard lock(_mutex);
-        SpeakerStream::Counters totals = _retired;
-        for (const auto &[speaker, entry] : _speakers) {
+        SpeakerStream::Counters totals {};
+        std::vector<std::shared_ptr<Entry>> entries;
+        {
+            const std::lock_guard lock(_mutex);
+            totals = _retired;
+            entries.reserve(_speakers.size());
+            for (const auto &[speaker, entry] : _speakers) {
+                entries.push_back(entry);
+            }
+        }
+
+        // An entry listed here was not yet folded into the `_retired` copied with it: retirement
+        // erases and folds in one step under _mutex. A removed one still counts, its counters frozen.
+        for (const std::shared_ptr<Entry> &entry : entries) {
+            const std::lock_guard entryLock(entry->mutex);
             Add(totals, entry->stream.GetCounters());
         }
         return totals;

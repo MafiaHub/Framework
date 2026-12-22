@@ -80,6 +80,7 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/voice_stream_ut.h"
 #include "modules/voice_classroom_ut.h"
 #include "modules/voice_client_ut.h"
+#include "modules/voice_capture_ut.h"
 #include "modules/webserver_main_thread_ut.h"
 #include "modules/world_lock_ut.h"
 #include "modules/world_text_ut.h"
@@ -169,6 +170,7 @@ int main() {
     UNIT_MODULE(voice_stream);
     UNIT_MODULE(voice_classroom);
     UNIT_MODULE(voice_client);
+    UNIT_MODULE(voice_capture);
     UNIT_MODULE(voice_relay_delivery);
     UNIT_MODULE(gui_resources);
     UNIT_MODULE(resource_package);

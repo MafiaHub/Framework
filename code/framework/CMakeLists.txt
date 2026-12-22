@@ -137,6 +137,8 @@ set(FRAMEWORK_CLIENT_SRC
 
     src/voice/client/mixer.cpp
     src/voice/client/audio_device.cpp
+    src/voice/client/audio_thread_priority.cpp
+    src/voice/client/frame_signal.cpp
     src/voice/client/noise_suppressor.cpp
     src/voice/client/spatial_mix.cpp
     src/voice/client/speaker_stream.cpp
@@ -275,6 +277,14 @@ endif()
 
 # Custom defines
 target_compile_definitions(Framework PUBLIC MG_ENABLE_LOG=0)
+
+# The Framework's major version, for wire changes that must not ship before a major bump (the
+# build token compares only the major; see NetworkPeer::BuildToken).
+string(REGEX MATCH "^[0-9]+" FW_VERSION_MAJOR "${FW_VERSION}")
+if(NOT FW_VERSION_MAJOR)
+    message(FATAL_ERROR "VERSION '${FW_VERSION}' does not start with a major version number")
+endif()
+target_compile_definitions(Framework PUBLIC FW_VERSION_MAJOR=${FW_VERSION_MAJOR})
 
 # The headers need C++23, so the requirement travels with the targets: a consumer that sets
 # CXX_STANDARD lower on one of its own targets is raised to C++23 instead of slipping past
@@ -451,6 +461,8 @@ if(WIN32)
     # Voice capture/playback. PUBLIC on the miniaudio side, so the feature-trimming defines
     # and the include directory reach anything that pulls in the voice client.
     target_link_libraries(FrameworkClient miniaudio)
+    # The voice capture thread's MMCSS registration (voice/client/audio_thread_priority.cpp).
+    target_link_libraries(FrameworkClient avrt)
     # What voice is coded and played through: Opus as MafiaNet builds it, and speexdsp's jitter
     # buffer (voice/client/speaker_stream.h).
     target_link_libraries(FrameworkClient MafiaNet::opus SpeexDSP::SpeexDSP)

@@ -14,6 +14,8 @@ add_executable(FrameworkTests
         # The voice client itself, on devices of the test's own (voice_test_devices.cpp) in place of
         # audio_device.cpp and miniaudio: no microphone, and a sound card that is a thread.
         ../framework/src/voice/client/voice_client.cpp
+        ../framework/src/voice/client/frame_signal.cpp
+        ../framework/src/voice/client/audio_thread_priority.cpp
         ../framework/src/voice/client/noise_suppressor.cpp
         voice_test_devices.cpp
         ../framework/src/gui/resources/resource_path.cpp
@@ -46,7 +48,7 @@ if(WIN32)
         ../framework/src/gui/backend/view_texture_d3d12.cpp
         ../framework/src/external/imgui/dx12_textures.cpp
         ../framework/src/external/epic/manifest.cpp)
-    target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui)
+    target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui avrt)
     # As for FrameworkClient: imgui's D3D12 backend is x64-only.
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_compile_definitions(FrameworkTests PRIVATE FW_IMGUI_DX12)

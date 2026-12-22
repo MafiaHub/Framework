@@ -39,6 +39,30 @@ namespace Framework::Voice {
     // sets one, and takes that with it.
     constexpr uint32_t kMaxRelayedTalkers = 0;
 
+    // How long the relay holds a listener's frames to send them together (RakVoice::
+    // SetRelayBatching), instead of one datagram per talker per frame. Every frame pays up to this
+    // much more on the way to each listener, plus up to one network-thread cycle (10ms at most)
+    // before the flush runs, and the listener's jitter buffer settles on the worst of it.
+    //
+    // Half a frame, not a whole one. A frame is about 116 bytes on the wire (kBitrate's 100 of
+    // Opus, the relay header and a length), so a batch (RAKVOICE_RELAY_BATCH_MAX_BYTES, 1100)
+    // holds 9. With 20 talkers in range a listener gets 150 datagrams a second at 20ms, 200 at
+    // 10ms, against 1000 unbatched; with 40, 250 against 300; with 4, 50 against 100. In a crowd
+    // the batch fills before the window ends either way, so halving the window costs a few
+    // datagrams a second and takes 10ms off the worst case of every relayed frame.
+    //
+    // Clients read batches since 45.2, and the build token only checks the Framework's major
+    // (NetworkPeer::BuildToken): batching is a wire change that ships in a MAJOR release, or 45.0
+    // and 45.1 clients connect and hear nothing. So it is on only from major 46, which no 45.x
+    // client can connect to. FW_VERSION_MAJOR comes from the VERSION file (code/framework/CMakeLists.txt).
+#ifndef FW_VERSION_MAJOR
+#error "FW_VERSION_MAJOR is defined by the Framework target from the VERSION file"
+#endif
+    constexpr uint32_t kRelayBatchMinMajor = 46;
+    // The window batching uses once it is on; kRelayBatchMs is what the server actually sets.
+    constexpr uint32_t kRelayBatchWindowMs = 10;
+    constexpr uint32_t kRelayBatchMs       = FW_VERSION_MAJOR >= kRelayBatchMinMajor ? kRelayBatchWindowMs : 0;
+
     // Recipient sets are recomputed on this interval rather than per frame; at 50 frames
     // per second per talker, per-frame recomputation would be 50x the work for a set that
     // changes slowly.
@@ -104,6 +128,15 @@ namespace Framework::Voice {
     // jitter buffer plays it or drops it. This only bounds the queue, so that a stalled peer does
     // not come back with seconds of stale speech.
     constexpr uint32_t kFrameLifetimeMs = 1000;
+
+    // How often VoiceClient's capture thread looks at a microphone source that does not signal
+    // its frames (IVoiceSource::SetFrameSignal). A quarter of a frame, as asked; Windows rounds
+    // the wait up to its timer, 15.6ms by default.
+    constexpr uint32_t kCapturePollMs = 5;
+
+    // The longest the capture thread waits on a source that does signal. A backstop, for a
+    // source that stopped on its own (a device unplugged) and will not signal again.
+    constexpr uint32_t kCaptureSignalTimeoutMs = 100;
 
     // How long after their last frame a speaker keeps their place among a listener's relayed
     // talkers against speakers who are silent. Longer than kTalkingTimeoutMs on purpose: a
