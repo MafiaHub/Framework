@@ -12,6 +12,7 @@
 #include "spsc_ring.h"
 #include "voice/voice_config.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -28,8 +29,8 @@ namespace Framework::Voice {
     using CaptureRing = SpscRing<int16_t, kCaptureRingSamples>;
 
     // Microphone input, and the built-in IVoiceSource. The device thread pushes s16 mono at
-    // kSampleRate into a ring; the main thread drains whole frames. Nothing allocates or
-    // locks once Start() returns.
+    // kSampleRate into a ring and wakes VoiceClient's capture thread, which drains whole frames.
+    // Nothing allocates or locks once Start() returns.
     class CaptureDevice final: public IVoiceSource {
       public:
         CaptureDevice() = default;
@@ -48,8 +49,14 @@ namespace Framework::Voice {
             return _device != nullptr;
         }
 
-        // Main thread. Pops exactly kFrameSamples, or writes nothing and returns false.
+        // The capture thread. Pops exactly kFrameSamples, or writes nothing and returns false.
         bool ReadFrame(int16_t *out) override;
+
+        // Notified from the device thread after every block it pushes.
+        bool SetFrameSignal(FrameSignal *signal) override {
+            _signal.store(signal, std::memory_order_release);
+            return true;
+        }
 
         std::vector<std::string> ListDevices() const override;
         void SelectDevice(const std::string &name) override;
@@ -69,6 +76,8 @@ namespace Framework::Voice {
         ma_context *_context = nullptr;
         std::string _deviceName;
         CaptureRing _ring;
+        // Read by the device thread; the VoiceClient that owns the signal outlives the device.
+        std::atomic<FrameSignal *> _signal {nullptr};
     };
 
     // Speaker output. Pulls interleaved stereo float from a render function that runs on the

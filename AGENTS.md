@@ -255,6 +255,12 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   thread, and the game thread asks who is talking. Under `VoiceStreams`' lock: no allocation, no
   creating or destroying a decoder, and no call into code the Framework does not own. An
   `IVoiceSink` is called with nothing locked, and may call back into `VoiceClient`.
+- **The microphone is read, denoised, encoded and sent on `VoiceClient`'s capture thread**, woken by
+  the source (`IVoiceSource::SetFrameSignal`), not by a sleep: Windows rounds a sleep up to 15.6 ms.
+  The game thread never waits on that work. It takes `_gateMutex` only for short reads and writes,
+  and anything that changes what the capture thread owns (the source, the encoder, the denoiser,
+  the session) goes in a `CapturePause`, which waits out only the frame in hand
+  (`voice_capture_ut.h`).
 - **State shared with the device thread is swapped or copied under a short lock**, never handed
   over by index or pointer: a render can outlive any number of game ticks.
 - **An engine sink gets whole 20ms frames, at the talkers' pace.** Time that came due during a

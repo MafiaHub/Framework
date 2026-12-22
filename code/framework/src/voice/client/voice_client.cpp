@@ -8,13 +8,19 @@
 
 #include "voice_client.h"
 
+#include "audio_thread_priority.h"
+
 #include <logging/logger.h>
 #include <networking/network_client.h>
 #include <networking/rpc/voice_settings.h>
 #include <utils/time.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <system_error>
+#include <utility>
 
 namespace Framework::Voice {
     namespace {
@@ -95,6 +101,10 @@ namespace Framework::Voice {
     }
 
     bool VoiceClient::Init(Networking::NetworkClient *client) {
+        // Initialized already: a second capture thread would terminate the process. Shutdown first.
+        if (_captureThread.joinable()) {
+            return false;
+        }
         if (client == nullptr || client->GetPeer() == nullptr) {
             return false;
         }
@@ -108,6 +118,7 @@ namespace Framework::Voice {
 
         _sink   = &_localSink;
         _source = &_capture;
+        _sourceSignals.store(_source->SetFrameSignal(&_frameSignal), std::memory_order_release);
 
         // Devices are deliberately NOT opened here. A client Instance is initialized from inside
         // the host game's startup, which for an injected mod can be before the game has run any of
@@ -117,11 +128,29 @@ namespace Framework::Voice {
         // OleInitializes one for drag-and-drop -- gets RPC_E_CHANGED_MODE and never finishes
         // booting. Waiting for the session means the host has established its own apartment first
         // and miniaudio inherits it.
+        _captureRun.store(true);
+        try {
+            _captureThread = std::thread([this] {
+                RunCapture();
+            });
+        }
+        catch (const std::system_error &) {
+            Shutdown();
+            return false;
+        }
+
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Voice client attached; devices open with the session");
         return true;
     }
 
     void VoiceClient::Shutdown() {
+        // The capture thread goes first: what follows takes its source and encoder away.
+        _captureRun.store(false, std::memory_order_release);
+        _frameSignal.Notify();
+        if (_captureThread.joinable()) {
+            _captureThread.join();
+        }
+
         CutGates();
         CloseSession();
 
@@ -129,10 +158,14 @@ namespace Framework::Voice {
         // is not necessarily the built-in one. Null is the destructor on a client Init never ran.
         if (_source != nullptr) {
             _source->Stop();
+            _source->SetFrameSignal(nullptr);
         }
 
         _capture.Stop();
         _localSink.Stop();
+        _sourceRunning.store(false, std::memory_order_release);
+        _sourceSignals.store(false, std::memory_order_release);
+        ClearPendingCapture();
 
         if (_attached && _client != nullptr && _client->GetPeer() != nullptr) {
             _client->GetPeer()->DetachPlugin(&_transport);
@@ -151,6 +184,8 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::OpenSession() {
+        // The encoder is reset and the session flag the capture thread gates on is raised.
+        const CapturePause pause(*this);
         MafiaNet::RakPeerInterface *peer = _client->GetPeer();
 
         _self = peer->GetMyGUID();
@@ -176,6 +211,10 @@ namespace Framework::Voice {
         if (!_sessionOpen) {
             return;
         }
+
+        // The encoder and the frame number are the capture thread's, and the transport closes
+        // under it.
+        const CapturePause pause(*this);
 
         // The listeners are told we stopped, rather than left to work it out.
         SendPacket(_sequence++, _uplink.Close());
@@ -218,11 +257,14 @@ namespace Framework::Voice {
         if (!_source->Start()) {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: no microphone; push-to-talk will do nothing");
         }
+        RefreshSourceRunning();
     }
 
     void VoiceClient::StopDevices() {
         _source->Stop();
         _localSink.Stop();
+        RefreshSourceRunning();
+        ClearPendingCapture();
     }
 
     void VoiceClient::UpdateSession() {
@@ -300,30 +342,38 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetTransmitMode(TransmitMode mode) {
+        const std::lock_guard gates(_gateMutex);
         if (mode == _transmitMode) {
             return;
         }
 
-        CutGates();
+        CutGatesLocked();
         _transmitMode = mode;
     }
 
     void VoiceClient::SetNoiseSuppression(bool enabled) {
+        const std::lock_guard gates(_gateMutex);
         _noiseSuppression = enabled;
+        // The model is the capture thread's: it frees it before its next frame.
         if (!enabled) {
-            _denoiser.Reset();
+            _denoiserResetRequested = true;
         }
     }
 
+    // Without a CapturePause: enumerating devices can take long enough to overflow the capture
+    // ring, and IVoiceSource lets ListDevices run beside ReadFrame and IsRunning.
     std::vector<std::string> VoiceClient::ListCaptureDevices() const {
         return _source != nullptr ? _source->ListDevices() : std::vector<std::string> {};
     }
 
+    // Paused like a change: a source is never called on two threads at once.
     std::string VoiceClient::GetCaptureDevice() const {
+        const CapturePause pause(*this);
         return _source != nullptr ? _source->GetSelectedDevice() : std::string {};
     }
 
     void VoiceClient::SetCaptureDevice(const std::string &name) {
+        const CapturePause pause(*this);
         if (_source == nullptr || _source->GetSelectedDevice() == name) {
             return;
         }
@@ -340,46 +390,59 @@ namespace Framework::Voice {
                 Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: the chosen microphone would not open; continuing listen-only");
             }
         }
+        RefreshSourceRunning();
+        ClearPendingCapture();
     }
 
     void VoiceClient::CutGates() {
-        _denoiserFed = false;
-        _ptt.Cut();
-        _vad.Cut();
-        _gateWasOpen  = false;
-        _preRollCount = 0;
-        _preRollNext  = 0;
+        const std::lock_guard gates(_gateMutex);
+        CutGatesLocked();
     }
 
-    void VoiceClient::CutPushToTalk() {
+    void VoiceClient::CutGatesLocked() {
+        _ptt.Cut();
+        _vad.Cut();
+        _cutEpoch++;
+    }
+
+    void VoiceClient::CutPushToTalkLocked() {
         _ptt.Cut();
         if (_transmitMode == TransmitMode::PushToTalk) {
-            _gateWasOpen = false;
+            _cutEpoch++;
         }
     }
 
+    bool VoiceClient::TransmitAllowedLocked() const {
+        const bool activity = _transmitMode == TransmitMode::VoiceActivity;
+        return _sessionOpen && !_transmitBlocked && (activity || (!_inputSuppressed && !_pttBlocked));
+    }
+
     void VoiceClient::SetPushToTalk(bool held) {
+        const std::lock_guard gates(_gateMutex);
         _ptt.SetHeld(held, Utils::Time::GetTime());
     }
 
     void VoiceClient::SetInputSuppressed(bool suppressed) {
+        const std::lock_guard gates(_gateMutex);
         _inputSuppressed = suppressed;
         if (suppressed) {
-            CutPushToTalk();
+            CutPushToTalkLocked();
         }
     }
 
     void VoiceClient::SetPushToTalkBlocked(bool blocked) {
+        const std::lock_guard gates(_gateMutex);
         _pttBlocked = blocked;
         if (blocked) {
-            CutPushToTalk();
+            CutPushToTalkLocked();
         }
     }
 
     void VoiceClient::SetTransmitBlocked(bool blocked) {
+        const std::lock_guard gates(_gateMutex);
         _transmitBlocked = blocked;
         if (blocked) {
-            CutGates();
+            CutGatesLocked();
         }
     }
 
@@ -415,78 +478,175 @@ namespace Framework::Voice {
         PublishWorld();
     }
 
-    void VoiceClient::PumpCapture() {
-        if (!_source->IsRunning()) {
-            _localLevel   = 0.0f;
-            _inputLevel   = 0.0f;
-            _localTalking = false;
-            return;
+    VoiceClient::CapturePause::CapturePause(const VoiceClient &client): _client(client) {
+        std::unique_lock gates(_client._gateMutex);
+        _client._pauses++;
+        _client._pauseChanged.wait(gates, [this] {
+            return !_client._captureBusy;
+        });
+    }
+
+    VoiceClient::CapturePause::~CapturePause() {
+        {
+            const std::lock_guard gates(_client._gateMutex);
+            _client._pauses--;
+        }
+        _client._pauseChanged.notify_all();
+    }
+
+    void VoiceClient::RunCapture() {
+        // Paced by the sound card, so it has to be scheduled like the sound card's own thread.
+        const AudioThreadPriority priority;
+
+        while (_captureRun.load(std::memory_order_acquire)) {
+            // A source that signals wakes this as each block lands; the timeout is only a
+            // backstop. One that does not is polled.
+            const bool signals = _sourceSignals.load(std::memory_order_acquire);
+            _frameSignal.Wait(std::chrono::milliseconds(signals ? kCaptureSignalTimeoutMs : kCapturePollMs));
+            DrainCapture();
+        }
+    }
+
+    // The capture thread. Each frame is begun and ended under _gateMutex, and worked on with
+    // nothing held, so the main thread waits on an encoder only to change what the encoder is.
+    void VoiceClient::DrainCapture() {
+        bool more = true;
+        while (more && _captureRun.load(std::memory_order_acquire)) {
+            CaptureView view;
+            {
+                std::unique_lock gates(_gateMutex);
+                _pauseChanged.wait(gates, [this] {
+                    return _pauses == 0;
+                });
+                _captureBusy          = true;
+                view.nowMs            = Utils::Time::GetTime();
+                view.cutEpoch         = _cutEpoch;
+                view.activity         = _transmitMode == TransmitMode::VoiceActivity;
+                view.allowed          = TransmitAllowedLocked();
+                view.pushToTalkOpen   = _ptt.IsOpen(view.nowMs);
+                view.noiseSuppression = _noiseSuppression;
+                view.resetDenoiser    = std::exchange(_denoiserResetRequested, false);
+            }
+
+            more = CaptureFrame(view);
+
+            {
+                const std::lock_guard gates(_gateMutex);
+                _captureBusy = false;
+            }
+            _pauseChanged.notify_all();
+        }
+    }
+
+    bool VoiceClient::CaptureFrame(const CaptureView &view) {
+        if (view.cutEpoch != _seenCutEpoch) {
+            _seenCutEpoch = view.cutEpoch;
+            _denoiserFed  = false;
+            _gateWasOpen  = false;
+            _preRollCount = 0;
+            _preRollNext  = 0;
+        }
+        if (view.resetDenoiser) {
+            _denoiser.Reset();
         }
 
-        const int64_t nowMs = Utils::Time::GetTime();
-        const bool activity = _transmitMode == TransmitMode::VoiceActivity;
-        const bool allowed  = _sessionOpen && !_transmitBlocked && (activity || (!_inputSuppressed && !_pttBlocked));
+        // A source may stop on its own (a device unplugged): the main thread learns it here.
+        const bool running = _source != nullptr && _source->IsRunning();
+        _sourceRunning.store(running, std::memory_order_release);
+        if (!running || !_source->ReadFrame(_captureFrame.data())) {
+            return false;
+        }
+
+        // Its place in time, whether or not it is sent: a listener plays a pause as long as the
+        // frames that were not.
+        const uint16_t sequence = _sequence++;
 
         // Drained whether or not we transmit: left alone the ring fills, and the next
         // push-to-talk press would send all of it before anything the player just said.
+        // Push-to-talk's gate does not depend on the level, so with the key up there is nothing
+        // to denoise for: the frame is thrown away. Voice activation gates on the denoised
+        // level, so it has to process every frame.
+        const bool denoise = view.noiseSuppression && (view.activity || (view.allowed && view.pushToTalkOpen));
+        if (denoise) {
+            if (!_denoiserFed) {
+                _denoiser.Restart();
+            }
+            _denoiser.Process(_captureFrame.data());
+        }
+        _denoiserFed = denoise;
+
+        const float level = FrameLevel(_captureFrame.data(), static_cast<uint32_t>(_captureFrame.size()));
+
+        bool open = false;
+        {
+            const std::lock_guard gates(_gateMutex);
+
+            // The level gate is fed while blocked too, so it does not reopen on a stale hold the
+            // moment the block lifts. A cut since the frame began closes it. Push-to-talk must have
+            // been open when the frame began as well: one pressed during the read would send a
+            // frame that skipped the denoiser and holds audio from before the press. And it must
+            // be open now, by the clock: a slow read does not outlast the release delay.
+            const bool gate = view.activity ? _vad.Update(level, view.nowMs) : (view.pushToTalkOpen && _ptt.IsOpen(Utils::Time::GetTime()));
+            open            = view.allowed && gate && _cutEpoch == view.cutEpoch;
+            if (!open) {
+                CountFrameLocked(level, false);
+            }
+        }
+
+        if (!open) {
+            _gateWasOpen = false;
+            if (view.activity) {
+                KeepPreRoll(_captureFrame.data());
+            }
+            // The first closed frame after speech goes out as the pause marker.
+            SendPacket(sequence, _uplink.Close());
+            return true;
+        }
+
+        // Push-to-talk never sends what came before the key: that is audio the player did not
+        // choose to send. Voice activation does, because the frame that crossed the threshold
+        // is already part of the word.
+        if (!_gateWasOpen && view.activity) {
+            SendPreRoll(sequence, view.cutEpoch);
+        }
+        _gateWasOpen = true;
+
+        // Empty in a silence Opus recognised (DTX): the gate is open, and nothing needs saying.
+        const std::span<const uint8_t> packet = _uplink.Encode(_captureFrame.data());
+        const std::lock_guard gates(_gateMutex);
+        CountFrameLocked(level, SendAudioLocked(sequence, packet, view.cutEpoch));
+        return true;
+    }
+
+    // The main thread's half: what the capture thread drained since the last tick becomes the
+    // talking state and the meters.
+    void VoiceClient::PumpCapture() {
+        const int64_t nowMs = Utils::Time::GetTime();
+
         uint32_t frames = 0;
         float loudest   = 0.0f;
         float heard     = 0.0f;
         bool sent       = false;
-        // Push-to-talk's gate does not depend on the level, so with the key up there is nothing
-        // to denoise for: the frame is thrown away. Voice activation gates on the denoised
-        // level, so it has to process every frame.
-        const bool denoise = _noiseSuppression && (activity || (allowed && _ptt.IsOpen(nowMs)));
+        bool gateOpen   = false;
+        {
+            const std::lock_guard gates(_gateMutex);
+            frames              = std::exchange(_pendingFrames, 0u);
+            loudest             = std::exchange(_pendingLoudest, 0.0f);
+            heard               = std::exchange(_pendingHeard, 0.0f);
+            sent                = std::exchange(_pendingSent, false);
+            const bool activity = _transmitMode == TransmitMode::VoiceActivity;
+            gateOpen            = TransmitAllowedLocked() && (activity ? _vad.IsOpen() : _ptt.IsOpen(nowMs));
+        }
 
-        while (_source->ReadFrame(_frame.data())) {
-            frames++;
-            // Its place in time, whether or not it is sent: a listener plays a pause as long as
-            // the frames that were not.
-            const uint16_t sequence = _sequence++;
-
-            if (denoise) {
-                if (!_denoiserFed) {
-                    _denoiser.Restart();
-                }
-                _denoiser.Process(_frame.data());
-            }
-            _denoiserFed = denoise;
-
-            const float level = FrameLevel(_frame.data(), static_cast<uint32_t>(_frame.size()));
-            heard             = std::max(heard, level);
-
-            // The level gate is fed while blocked too, so it does not reopen on a stale hold the
-            // moment the block lifts.
-            const bool gate = activity ? _vad.Update(level, nowMs) : _ptt.IsOpen(nowMs);
-            const bool open = allowed && gate;
-
-            if (!open) {
-                _gateWasOpen = false;
-                if (activity) {
-                    KeepPreRoll(_frame.data());
-                }
-                // The first closed frame after speech goes out as the pause marker.
-                SendPacket(sequence, _uplink.Close());
-                continue;
-            }
-
-            // Push-to-talk never sends what came before the key: that is audio the player did
-            // not choose to send. Voice activation does, because the frame that crossed the
-            // threshold is already part of the word.
-            if (!_gateWasOpen && activity) {
-                SendPreRoll(sequence);
-            }
-            _gateWasOpen = true;
-
-            // Empty in a silence Opus recognised (DTX): the gate is open, and nothing needs saying.
-            SendPacket(sequence, _uplink.Encode(_frame.data()));
-            loudest = std::max(loudest, level);
-            sent    = true;
+        if (!_sourceRunning.load(std::memory_order_acquire)) {
+            _localLevel   = 0.0f;
+            _inputLevel   = 0.0f;
+            _localTalking = false;
+            _transmitting = false;
+            return;
         }
 
         _transmitting = sent;
-
-        const bool gateOpen = allowed && (activity ? _vad.IsOpen() : _ptt.IsOpen(nowMs));
 
         // Debounced like the server's inbound frames, so a tick that drained nothing does not
         // flicker the edge. Closing the gate cuts it immediately.
@@ -505,18 +665,34 @@ namespace Framework::Voice {
         }
     }
 
+    void VoiceClient::RefreshSourceRunning() {
+        _sourceRunning.store(_source != nullptr && _source->IsRunning(), std::memory_order_release);
+    }
+
+    void VoiceClient::ClearPendingCapture() {
+        const std::lock_guard gates(_gateMutex);
+        _pendingFrames  = 0;
+        _pendingLoudest = 0.0f;
+        _pendingHeard   = 0.0f;
+        _pendingSent    = false;
+    }
+
     void VoiceClient::KeepPreRoll(const int16_t *frame) {
         std::copy(frame, frame + kFrameSamples, _preRoll[_preRollNext].begin());
         _preRollNext  = (_preRollNext + 1) % kVoiceActivationPreRollFrames;
         _preRollCount = std::min(_preRollCount + 1, kVoiceActivationPreRollFrames);
     }
 
-    void VoiceClient::SendPreRoll(uint16_t sequence) {
+    void VoiceClient::SendPreRoll(uint16_t sequence, uint32_t cutEpoch) {
         // Oldest first: once the ring is full, the next write position is the oldest entry.
         const uint32_t first = (_preRollNext + kVoiceActivationPreRollFrames - _preRollCount) % kVoiceActivationPreRollFrames;
         for (uint32_t i = 0; i < _preRollCount; i++) {
-            const uint16_t captured = static_cast<uint16_t>(sequence - (_preRollCount - i));
-            SendPacket(captured, _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data()));
+            const uint16_t captured               = static_cast<uint16_t>(sequence - (_preRollCount - i));
+            const std::span<const uint8_t> packet = _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data());
+            const std::lock_guard gates(_gateMutex);
+            if (!SendAudioLocked(captured, packet, cutEpoch)) {
+                break;
+            }
         }
         _preRollCount = 0;
         _preRollNext  = 0;
@@ -526,6 +702,25 @@ namespace Framework::Voice {
         if (!packet.empty()) {
             _transport.Send(sequence, packet);
         }
+    }
+
+    void VoiceClient::CountFrameLocked(float level, bool sent) {
+        _pendingFrames++;
+        _pendingHeard = std::max(_pendingHeard, level);
+        if (sent) {
+            _pendingLoudest = std::max(_pendingLoudest, level);
+            _pendingSent    = true;
+        }
+    }
+
+    bool VoiceClient::SendAudioLocked(uint16_t sequence, std::span<const uint8_t> packet, uint32_t cutEpoch) {
+        // Encoded with nothing held, queued under the lock a cut takes: once a cut returns, no
+        // audio from before it goes out. Send only copies the packet onto RakPeer's queue.
+        if (_cutEpoch != cutEpoch) {
+            return false;
+        }
+        SendPacket(sequence, packet);
+        return true;
     }
 
     void VoiceClient::PumpSpeakers() {
@@ -812,6 +1007,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::SetSource(IVoiceSource *source) {
+        const CapturePause pause(*this);
         IVoiceSource *next = source != nullptr ? source : static_cast<IVoiceSource *>(&_capture);
         if (next == _source) {
             return;
@@ -820,11 +1016,17 @@ namespace Framework::Voice {
         // One holder at a time, outgoing one closed first: an exclusive-mode capture device
         // would otherwise refuse to open for whoever takes over.
         _source->Stop();
+        _source->SetFrameSignal(nullptr);
         _source = next;
+        _sourceSignals.store(_source->SetFrameSignal(&_frameSignal), std::memory_order_release);
+        // The capture thread may be waiting out the old source's timeout; it takes the new one's.
+        _frameSignal.Notify();
 
         // Outside a session there is no microphone to open yet; OpenSession starts it.
         if (_sessionOpen && !_source->Start()) {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Voice: no microphone; push-to-talk will do nothing");
         }
+        RefreshSourceRunning();
+        ClearPendingCapture();
     }
 } // namespace Framework::Voice
