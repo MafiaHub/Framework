@@ -372,9 +372,10 @@ MODULE(voice_positions, {
         });
         std::vector<Framework::Voice::TierChange> tiers;
         // Every tier change the ticks are told of: who it names, and the last one.
-        bool strayChange = false;
-        int changes      = 0;
-        uint32_t lastTier = 0;
+        // Before any change the router holds Normal, so that is what the last reported change starts as.
+        bool strayChange  = false;
+        int changes       = 0;
+        uint32_t lastTier = static_cast<uint32_t>(Framework::Voice::VoiceTier::Normal);
         const auto note = [&] {
             for (const Framework::Voice::TierChange &change : tiers) {
                 strayChange = strayChange || change.guid != static_cast<uint64_t>(alice) || static_cast<uint32_t>(change.tier) > 1;
@@ -382,7 +383,9 @@ MODULE(voice_positions, {
                 ++changes;
             }
         };
-        for (int tick = 0; tick < 300; ++tick) {
+        // 300 ticks counted from the first change, the sign the packet thread is running: one that
+        // started late would otherwise find stop already set and never race the tick at all.
+        for (int racedTicks = 0; racedTicks < 300; racedTicks += changes > 0 ? 1 : 0) {
             voice.SyncAvatars(*serverManager);
             relay(voice, alice, alice);
             voice.Update();
