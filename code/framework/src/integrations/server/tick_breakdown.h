@@ -26,6 +26,10 @@ namespace Framework::Integrations::Server {
         double gameMs = 0.0;
         // Everything else the tick ran.
         double otherMs = 0.0;
+        // Not part of the tick: the longest stretch the script thread wanted the world and did not have it since
+        // the tick before. About this tick's length while scripts keep up. Much more than that and they are not
+        // getting it.
+        double scriptsWaitedMs = 0.0;
 
         // "scripts 280 ms, replication 83 ms, ...": the phases that took a
         // millisecond or more, largest first.

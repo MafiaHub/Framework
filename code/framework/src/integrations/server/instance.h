@@ -254,6 +254,12 @@ namespace Framework::Integrations::Server {
         std::chrono::steady_clock::time_point _nextTick {};
         std::chrono::steady_clock::time_point _lastHitchWarnAt {};
         uint32_t _suppressedHitches = 0;
+        // The run of ticks that each overran the interval, if the last one did: how many, since when, and the
+        // longest the scripts waited for the world during it since it was last warned about.
+        uint32_t _overrunTicks = 0;
+        std::chrono::steady_clock::time_point _overrunSince {};
+        std::chrono::steady_clock::time_point _lastOverrunWarnAt {};
+        double _overrunScriptsWaitedMs = 0.0;
         TickBreakdown _lastTick;
 
         InstanceOptions _opts;
@@ -440,7 +446,8 @@ namespace Framework::Integrations::Server {
             return _clientEventsDropped.load(std::memory_order_relaxed);
         }
 
-        // Where the last tick's time went, by phase. The slow-tick warning prints it.
+        // Where the last tick's time went, by phase, and how long scripts waited for the world. The slow-tick
+        // warnings print it.
         const TickBreakdown &GetLastTickBreakdown() const {
             return _lastTick;
         }
