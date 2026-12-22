@@ -47,12 +47,15 @@ namespace Framework::Voice {
         // `each` must not call back into this object nor into code that might.
         template <typename Each>
         void Render(uint32_t samples, int64_t nowMs, Each &&each) {
+            // Render has two callers, the device thread and the main-thread pull when no device
+            // runs, and a device switch can overlap them: the scratch list is theirs alone.
+            const std::lock_guard renderLock(_renderMutex);
             struct ScratchClear {
-                std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> &entries;
+                VoiceStreams &self;
                 ~ScratchClear() {
-                    entries.clear();
+                    self.ReleaseRenderScratch();
                 }
-            } clearGuard {_renderScratch};
+            } clearGuard {*this};
 
             {
                 const std::lock_guard lock(_mutex);
@@ -150,14 +153,30 @@ namespace Framework::Voice {
 
         static float FrameLevel(const int16_t *mono);
         static void SyncAtomics(Entry &entry);
-        void RetireEntries(std::vector<std::shared_ptr<Entry>> &gone, bool foldCounters, uint64_t generation = 0);
+        // Retires `candidates` (speaker and entry): each one `keep` does not spare is marked
+        // removed, taken out of the map if it is still there, and its counters folded into
+        // `_retired` in the same step, so Totals sees every count exactly once. Returns the
+        // speakers retired. Called with no lock held.
+        template <typename Keep>
+        std::vector<uint64_t> Retire(std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> &candidates, Keep &&keep);
+        // Takes everything out of the map for Clear and Stop: their counters are dropped.
+        void DropAll(bool stop);
+        // Clears the render list; an entry it held last goes to the graveyard, so no Opus
+        // decoder is freed on the device thread. Called with _renderMutex held.
+        void ReleaseRenderScratch();
+        // Takes the graveyard, under _mutex, to be freed by the caller with no lock held.
+        void TakeGraveyard(std::vector<std::shared_ptr<Entry>> &into);
 
         mutable std::mutex _mutex;
         bool _stopped        = false;
         uint64_t _generation = 0;
         std::unordered_map<uint64_t, std::shared_ptr<Entry>> _speakers;
         SpeakerStream::Counters _retired;
-        // Player-thread scratch buffer so Render does not allocate in steady state.
+        // Entries Render held last, freed off the device thread by the next retirement.
+        std::vector<std::shared_ptr<Entry>> _graveyard;
+        // Held across Render, and taken by nothing else: lock order _renderMutex, _mutex, entry.
+        std::mutex _renderMutex;
+        // Render's scratch list, guarded by _renderMutex, so Render does not allocate in steady state.
         std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> _renderScratch;
     };
 } // namespace Framework::Voice

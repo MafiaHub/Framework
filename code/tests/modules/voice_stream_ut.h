@@ -521,15 +521,18 @@ MODULE(voice_stream, {
                 std::unique_lock lock(gateMutex);
                 inRender = true;
                 gateCv.notify_all();
-                gateCv.wait_for(lock, std::chrono::seconds(2), [&] {
+                // Held until the main thread or its watchdog lets go: the queries below run
+                // with this render still inside a speaker.
+                gateCv.wait(lock, [&] {
                     return releaseRender;
                 });
             });
         });
 
+        bool reachedRender = false;
         {
             std::unique_lock lock(gateMutex);
-            gateCv.wait_for(lock, std::chrono::seconds(2), [&] {
+            reachedRender = gateCv.wait_for(lock, std::chrono::seconds(2), [&] {
                 return inRender;
             });
         }
@@ -576,12 +579,71 @@ MODULE(voice_stream, {
         watchdog.join();
         renderThread.join();
 
-        EQUALS(inRender, true);
+        EQUALS(reachedRender, true);
         EQUALS(completedWhileRendering, true);
         EQUALS(heard.size(), static_cast<size_t>(2));
         EQUALS(spoken, true);
         EQUALS(released.empty(), true);
         EQUALS(countAfterPush, static_cast<size_t>(3));
+    });
+
+    IT("renders from two threads while speakers come and go, and never loses a decoded frame from the totals", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        std::vector<std::vector<uint8_t>> packets;
+        for (int frame = 0; frame < 8; frame++) {
+            VoiceStreamTest::Voice(frame, pcm.data());
+            const auto encoded = uplink.Encode(pcm.data());
+            packets.emplace_back(encoded.begin(), encoded.end());
+        }
+
+        // The device thread and the main-thread pull both render, as during a device switch,
+        // while the network thread pushes and the main thread retires: ThreadSanitizer and the
+        // allocator see any render list or decoder two of them touch at once.
+        std::atomic<bool> stop {false};
+        const auto render = [&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                streams.Render(Framework::Voice::kFrameSamples, 1000, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+            }
+        };
+        std::thread device(render);
+        std::thread pull(render);
+        std::thread network([&] {
+            for (uint16_t i = 0; !stop.load(std::memory_order_acquire); i++) {
+                const auto &packet = packets[i % packets.size()];
+                streams.Push(1 + i % 4, i, packet.data(), static_cast<uint32_t>(packet.size()), 1000);
+            }
+        });
+
+        // Totals only grow while nothing is cleared: a speaker retired in the middle of a call
+        // is counted either live or retired, never neither.
+        bool totalsShrank = false;
+        uint64_t lastDecoded = 0;
+        for (int round = 0; round < 2000; round++) {
+            streams.Remove(1 + round % 4);
+            const uint64_t decoded = streams.Totals().decoded;
+            totalsShrank = totalsShrank || decoded < lastDecoded;
+            lastDecoded = decoded;
+        }
+
+        stop.store(true, std::memory_order_release);
+        device.join();
+        pull.join();
+        network.join();
+        EQUALS(totalsShrank, false);
+
+        // And what a speaker decodes once the race is over still reaches the totals, retired.
+        for (uint16_t frame = 0; frame < 3; frame++) {
+            streams.Push(9, frame, packets[frame].data(), static_cast<uint32_t>(packets[frame].size()), 2000);
+        }
+        for (int frame = 0; frame < 3; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 2020, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        }
+        const uint64_t beforeRemove = streams.Totals().decoded;
+        streams.Remove(9);
+        GREATER(beforeRemove, lastDecoded);
+        EQUALS(streams.Totals().decoded, beforeRemove);
     });
 
     IT("keeps a newly pushed speaker across ReleaseSilent and retires its counters once silent", {
