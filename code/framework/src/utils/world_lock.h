@@ -10,6 +10,7 @@
 
 #include <function2/function2.hpp>
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -24,6 +25,21 @@ namespace Framework::Utils {
     // script that computes for a second costs the tick the distance to its next safe point, not the second.
     //
     // The script side is one thread. The tick side is whichever other thread calls it, one at a time.
+    //
+    // The tick goes first, but not twice in a row past a script that waited. A tick side that lets the world go
+    // while the script side is blocked waiting for it owes the script side a turn: no tick takes the world again
+    // before the script side has had it, however soon that tick asks (one that overran its interval asks at once,
+    // and would otherwise win every time). The turn lasts up to SetOwedTurn(): until then a tick that comes for
+    // the world is not reported as waiting, so the script side goes through its checkpoints and safe points and is
+    // not asked to stop. It ends sooner when the script side lets the world go, as it does when it has nothing to
+    // run. A turn the script side was not owed (it took the world with no tick around) ends at its first safe
+    // point, as before.
+    //
+    // What that costs: nothing to a tick side that comes for the world later than a turn after it was last let go
+    // (a tick that keeps its interval), or while the script side is not waiting. Otherwise LockForTick waits, on
+    // top of the distance to the script's next safe point that it always waited, for the script thread to wake up
+    // and for what it uses of one turn. One turn at most: only letting the world go creates a debt, and the turn
+    // pays it. A script inside native code that cannot stop holds a tick up for as long as it did before.
     class WorldLock final {
       public:
         // Called on the tick side, with nothing held, when a tick has to wait for the script side, and again every
@@ -34,6 +50,9 @@ namespace Framework::Utils {
         // --- Tick side ---
         void LockForTick();
         void UnlockFromTick();
+        // In the middle of a tick, to wait for a task of the script side and take the world back after it: owes
+        // the script side nothing, so it leaves again at its first checkpoint once the tick asks.
+        void UnlockFromTickForTask();
 
         // While holding the world: make sure the script side is in no task at all, so nothing of a script is on its
         // stack, and keep it out until ReadmitScript(). For a tick that is about to run script itself. A script that
@@ -48,8 +67,8 @@ namespace Framework::Utils {
         bool LockForScript();
         void UnlockFromScript();
 
-        // Mid-task, at a point where the world may change under the script: if a tick is waiting, lets it run and
-        // takes the world back. True if it did.
+        // Mid-task, at a point where the world may change under the script: if a tick is waiting, and this is not a
+        // turn the script side was owed that still lasts, lets it run and takes the world back. True if it did.
         bool YieldToTick();
         enum class Handoff : uint8_t {
             None,    // nobody was waiting: the script side kept the world
@@ -57,11 +76,21 @@ namespace Framework::Utils {
             Closed,  // it left the world and was turned away: it no longer has it
         };
         // Between two tasks: if a tick is waiting or scripts are being evicted, leaves the world and comes back for
-        // it.
+        // it. Not for a waiting tick during a turn the script side was owed.
         Handoff Checkpoint();
 
         // --- Either side ---
+        // Whether a tick is waiting that the script side has to make way for now: none is reported during a turn
+        // the script side was owed.
         bool TickWaiting() const;
+        // Whether the script side is blocked waiting for the world.
+        bool ScriptWaiting() const;
+        // The longest the script side waited for the world since this was last asked, a wait still going on
+        // included.
+        std::chrono::steady_clock::duration TakeLongestScriptWait();
+        // How long a turn the script side was owed lasts at most. None by default: it is then only let in before
+        // the next tick, and leaves at its first checkpoint.
+        void SetOwedTurn(std::chrono::steady_clock::duration turn);
         // Wakes a script side waiting for the world and turns it away from then on.
         void Close();
 
@@ -84,6 +113,24 @@ namespace Framework::Utils {
         // Between LockForScript and UnlockFromScript, also while it stopped mid-task for a tick.
         bool _scriptInTask = false;
         bool _closed       = false;
+        // The script side is blocked waiting for the world, and since when.
+        bool _scriptWaiting = false;
+        std::chrono::steady_clock::time_point _scriptWaitingSince {};
+        std::chrono::steady_clock::duration _longestScriptWait {};
+        // A tick let the world go while the script side was waiting for it: no tick takes it before the script side.
+        bool _scriptOwed = false;
+        std::chrono::steady_clock::duration _owedTurn {};
+        // While the script side has the world in a turn it was owed: when that turn is over.
+        std::chrono::steady_clock::time_point _owedTurnEnds {};
+
+        void Unlock(bool owe);
+        // Under _mutex.
+        bool InOwedTurn(std::chrono::steady_clock::time_point now) const;
+        bool MustMakeWay() const;
+        bool ScriptWaitsForWorld(std::unique_lock<std::mutex> &lock);
+        void ScriptStartsWaiting();
+        void ScriptStopsWaiting(std::chrono::steady_clock::time_point now);
+        void ScriptTakesWorld();
         fu2::function<void()> _contended;
     };
 } // namespace Framework::Utils
