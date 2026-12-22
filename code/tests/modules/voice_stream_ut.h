@@ -9,14 +9,20 @@
 #pragma once
 
 #include "voice/client/speaker_stream.h"
+#include "voice/client/voice_streams.h"
 #include "voice/client/voice_uplink.h"
 #include "voice/voice_config.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 // A talker's microphone, a connection and a listener's speaker, with the real encoder, jitter
@@ -480,5 +486,250 @@ MODULE(voice_stream, {
         // Five seconds at 40kbps is 25KB; VBR on a steady tone spends less, never much more.
         LESSEREQ(bytes, static_cast<size_t>(30000));
         GREATER(bytes, static_cast<size_t>(5000));
+    });
+
+    IT("does not block main-thread queries or other speakers pushes behind Render", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        std::vector<std::vector<uint8_t>> packets;
+        for (int frame = 0; frame < 4; frame++) {
+            VoiceStreamTest::Voice(frame, pcm.data());
+            const auto encoded = uplink.Encode(pcm.data());
+            packets.emplace_back(encoded.begin(), encoded.end());
+        }
+
+        for (uint16_t frame = 0; frame < 3; frame++) {
+            streams.Push(1, frame, packets[frame].data(), static_cast<uint32_t>(packets[frame].size()), 1000);
+            streams.Push(2, frame, packets[frame].data(), static_cast<uint32_t>(packets[frame].size()), 1000);
+        }
+
+        std::mutex gateMutex;
+        std::condition_variable gateCv;
+        bool inRender      = false;
+        bool releaseRender = false;
+        std::atomic<uint64_t> renderingSpeaker {0};
+
+        std::thread renderThread([&] {
+            bool blockedOnce = false;
+            streams.Render(Framework::Voice::kFrameSamples, 1020, [&](uint64_t speaker, const int16_t *, uint32_t, uint32_t) {
+                if (blockedOnce) {
+                    return;
+                }
+                blockedOnce = true;
+                renderingSpeaker.store(speaker, std::memory_order_release);
+                std::unique_lock lock(gateMutex);
+                inRender = true;
+                gateCv.notify_all();
+                // Held until the main thread or its watchdog lets go: the queries below run
+                // with this render still inside a speaker.
+                gateCv.wait(lock, [&] {
+                    return releaseRender;
+                });
+            });
+        });
+
+        bool reachedRender = false;
+        {
+            std::unique_lock lock(gateMutex);
+            reachedRender = gateCv.wait_for(lock, std::chrono::seconds(2), [&] {
+                return inRender;
+            });
+        }
+
+        std::mutex watchMutex;
+        std::condition_variable watchCv;
+        bool done = false;
+        std::atomic<bool> timedOut {false};
+        std::thread watchdog([&] {
+            std::unique_lock lock(watchMutex);
+            if (!watchCv.wait_for(lock, std::chrono::milliseconds(500), [&] {
+                    return done;
+                })) {
+                timedOut.store(true, std::memory_order_release);
+                std::lock_guard gateLock(gateMutex);
+                releaseRender = true;
+                gateCv.notify_all();
+            }
+        });
+
+        std::vector<Framework::Voice::VoiceStreams::Heard> heard;
+        streams.Snapshot(heard);
+        const bool spoken = streams.HasSpoken(1, 1020, 250);
+        (void)streams.Level(1);
+        std::vector<uint64_t> released;
+        streams.ReleaseSilent(1020, released);
+        const uint64_t otherSpeaker = renderingSpeaker.load(std::memory_order_acquire) == 1 ? 2 : 1;
+        streams.Push(otherSpeaker, 3, packets[3].data(), static_cast<uint32_t>(packets[3].size()), 1020);
+        streams.Push(3, 0, packets[0].data(), static_cast<uint32_t>(packets[0].size()), 1020);
+        const size_t countAfterPush = streams.Count();
+
+        const bool completedWhileRendering = !timedOut.load(std::memory_order_acquire);
+
+        {
+            std::lock_guard watchLock(watchMutex);
+            done = true;
+            watchCv.notify_all();
+        }
+        {
+            std::lock_guard gateLock(gateMutex);
+            releaseRender = true;
+            gateCv.notify_all();
+        }
+        watchdog.join();
+        renderThread.join();
+
+        EQUALS(reachedRender, true);
+        EQUALS(completedWhileRendering, true);
+        EQUALS(heard.size(), static_cast<size_t>(2));
+        EQUALS(spoken, true);
+        EQUALS(released.empty(), true);
+        EQUALS(countAfterPush, static_cast<size_t>(3));
+    });
+
+    IT("renders from two threads while speakers come and go, and never loses a decoded frame from the totals", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        std::vector<std::vector<uint8_t>> packets;
+        for (int frame = 0; frame < 8; frame++) {
+            VoiceStreamTest::Voice(frame, pcm.data());
+            const auto encoded = uplink.Encode(pcm.data());
+            packets.emplace_back(encoded.begin(), encoded.end());
+        }
+
+        // The device thread and the main-thread pull both render, as during a device switch,
+        // while the network thread pushes and the main thread retires: ThreadSanitizer and the
+        // allocator see any render list or decoder two of them touch at once.
+        std::atomic<bool> stop {false};
+        const auto render = [&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                streams.Render(Framework::Voice::kFrameSamples, 1000, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+            }
+        };
+        std::thread device(render);
+        std::thread pull(render);
+        std::thread network([&] {
+            for (uint16_t i = 0; !stop.load(std::memory_order_acquire); i++) {
+                const auto &packet = packets[i % packets.size()];
+                streams.Push(1 + i % 4, i, packet.data(), static_cast<uint32_t>(packet.size()), 1000);
+            }
+        });
+
+        // Totals only grow while nothing is cleared: a speaker retired in the middle of a call
+        // is counted either live or retired, never neither.
+        bool totalsShrank = false;
+        uint64_t lastDecoded = 0;
+        for (int round = 0; round < 2000; round++) {
+            streams.Remove(1 + round % 4);
+            const uint64_t decoded = streams.Totals().decoded;
+            totalsShrank = totalsShrank || decoded < lastDecoded;
+            lastDecoded = decoded;
+        }
+
+        stop.store(true, std::memory_order_release);
+        device.join();
+        pull.join();
+        network.join();
+        EQUALS(totalsShrank, false);
+
+        // And what a speaker decodes once the race is over still reaches the totals, retired.
+        for (uint16_t frame = 0; frame < 3; frame++) {
+            streams.Push(9, frame, packets[frame].data(), static_cast<uint32_t>(packets[frame].size()), 2000);
+        }
+        for (int frame = 0; frame < 3; frame++) {
+            streams.Render(Framework::Voice::kFrameSamples, 2020, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        }
+        const uint64_t beforeRemove = streams.Totals().decoded;
+        streams.Remove(9);
+        GREATER(beforeRemove, lastDecoded);
+        EQUALS(streams.Totals().decoded, beforeRemove);
+    });
+
+    IT("keeps a newly pushed speaker across ReleaseSilent and retires its counters once silent", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        constexpr int64_t kStartMs = 100000;
+
+        for (uint16_t frame = 0; frame < 3; frame++) {
+            VoiceStreamTest::Voice(frame, pcm.data());
+            const auto encoded = uplink.Encode(pcm.data());
+            streams.Push(42, frame, encoded.data(), static_cast<uint32_t>(encoded.size()), kStartMs);
+        }
+
+        std::vector<uint64_t> released;
+        streams.ReleaseSilent(kStartMs, released);
+        EQUALS(released.empty(), true);
+        EQUALS(streams.Has(42), true);
+
+        streams.Render(Framework::Voice::kFrameSamples, kStartMs + 20, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+        streams.Render(Framework::Voice::kFrameSamples, kStartMs + 40, [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+
+        streams.ReleaseSilent(kStartMs + static_cast<int64_t>(Framework::Voice::kSpeakerSilenceTimeoutMs) + 1, released);
+        EQUALS(released.size(), static_cast<size_t>(1));
+        EQUALS(released[0], static_cast<uint64_t>(42));
+        EQUALS(streams.Has(42), false);
+        GREATER(streams.Totals().decoded, 0ull);
+    });
+
+    IT("stays consistent across concurrent Push, Render, Snapshot, ReleaseSilent and Remove", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        std::vector<std::vector<uint8_t>> packets;
+        for (int frame = 0; frame < 8; frame++) {
+            VoiceStreamTest::Voice(frame, pcm.data());
+            const auto encoded = uplink.Encode(pcm.data());
+            packets.emplace_back(encoded.begin(), encoded.end());
+        }
+
+        std::atomic<bool> stop {false};
+        const auto start = std::chrono::steady_clock::now();
+        const auto nowMs = [&] {
+            return 10000 + std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        };
+
+        std::thread renderThread([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                streams.Render(441, nowMs(), [](uint64_t, const int16_t *, uint32_t, uint32_t) {});
+                std::this_thread::yield();
+            }
+        });
+
+        std::thread pushThread([&] {
+            uint16_t seq = 0;
+            while (!stop.load(std::memory_order_relaxed)) {
+                const uint64_t speaker = 1 + (seq % 16);
+                const auto &packet     = packets[seq % packets.size()];
+                streams.Push(speaker, seq, packet.data(), static_cast<uint32_t>(packet.size()), nowMs());
+                seq++;
+            }
+        });
+
+        std::vector<Framework::Voice::VoiceStreams::Heard> heard;
+        std::vector<uint64_t> released;
+        uint64_t iter = 0;
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(150)) {
+            const int64_t t = nowMs();
+            streams.Snapshot(heard);
+            (void)streams.HasSpoken(1 + (iter % 16), t, 250);
+            (void)streams.Level(1 + (iter % 16));
+            released.clear();
+            streams.ReleaseSilent(t, released);
+            if ((iter % 8) == 0) {
+                streams.Remove(1 + (iter % 16));
+            }
+            (void)streams.Totals();
+            iter++;
+        }
+
+        stop.store(true, std::memory_order_relaxed);
+        pushThread.join();
+        renderThread.join();
+
+        streams.Stop();
+        EQUALS(streams.Count(), static_cast<size_t>(0));
+        EQUALS(streams.Totals().decoded, 0ull);
     });
 });
