@@ -383,7 +383,8 @@ MODULE(server_script_thread, {
         // The tick goes on: ten more ticks, counted, not a count over wall time, which a hosted macOS runner's
         // 130-310 ms ticks would miss.
         const int ticked = server.ticks;
-        EQUALS(server.TickUntil([&] { return server.ticks >= ticked + 10; }), true);
+        const bool tickedOn = server.TickUntil([&] { return server.ticks >= ticked + 10; });
+        EQUALS(tickedOn, true);
         server.Stop();
     });
 
@@ -694,7 +695,8 @@ MODULE(server_script_thread, {
         // The tick goes on: ten more ticks, counted, not a count over wall time, which a hosted macOS runner's
         // 130-310 ms ticks would miss.
         const int ticked = server.ticks;
-        EQUALS(server.TickUntil([&] { return server.ticks >= ticked + 10; }), true);
+        const bool tickedOn = server.TickUntil([&] { return server.ticks >= ticked + 10; });
+        EQUALS(tickedOn, true);
         server.Stop();
     });
 
