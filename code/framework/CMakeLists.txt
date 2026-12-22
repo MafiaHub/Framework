@@ -276,6 +276,14 @@ endif()
 # Custom defines
 target_compile_definitions(Framework PUBLIC MG_ENABLE_LOG=0)
 
+# The Framework's major version, for wire changes that must not ship before a major bump (the
+# build token compares only the major; see NetworkPeer::BuildToken).
+string(REGEX MATCH "^[0-9]+" FW_VERSION_MAJOR "${FW_VERSION}")
+if(NOT FW_VERSION_MAJOR)
+    message(FATAL_ERROR "VERSION '${FW_VERSION}' does not start with a major version number")
+endif()
+target_compile_definitions(Framework PUBLIC FW_VERSION_MAJOR=${FW_VERSION_MAJOR})
+
 # The headers need C++23, so the requirement travels with the targets: a consumer that sets
 # CXX_STANDARD lower on one of its own targets is raised to C++23 instead of slipping past
 # fw_sdk_check_abi(), which only sees the directory-wide CMAKE_CXX_STANDARD.

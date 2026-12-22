@@ -88,6 +88,20 @@ namespace Framework::Voice {
             return static_cast<uint32_t>(_voice.GetFrameLifetime());
         }
 
+        // How long the relay holds a listener's frames to send them together; kRelayBatchMs unless
+        // set. Every listener must read batches (RAKVOICE_RELAY_BATCH_VERSION), so only a wire
+        // change in a major release, or a test, sets anything else.
+        void SetRelayBatching(uint32_t maxDelayMs) {
+            _voice.SetRelayBatching(maxDelayMs);
+        }
+        uint32_t GetRelayBatching() const {
+            return static_cast<uint32_t>(_voice.GetRelayBatching());
+        }
+        // Frames the relay sent inside batches since it started.
+        uint64_t GetRelayBatchedFrames() const {
+            return _voice.GetRelayBatchedFrames();
+        }
+
         // The relay, on RakPeer's network thread, for every ID_RAKVOICE_RELAY_DATA packet.
         void OnVoiceFrame(MafiaNet::Packet *packet);
 

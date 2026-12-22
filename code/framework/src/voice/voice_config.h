@@ -51,10 +51,17 @@ namespace Framework::Voice {
     // the batch fills before the window ends either way, so halving the window costs a few
     // datagrams a second and takes 10ms off the worst case of every relayed frame.
     //
-    // Clients read batches since 45.2, and the build token only checks the Framework's major:
-    // turning this on is a wire change that ships in a MAJOR release, or 45.0 and 45.1 clients
-    // connect and hear nothing.
-    constexpr uint32_t kRelayBatchMs = 10;
+    // Clients read batches since 45.2, and the build token only checks the Framework's major
+    // (NetworkPeer::BuildToken): batching is a wire change that ships in a MAJOR release, or 45.0
+    // and 45.1 clients connect and hear nothing. So it is on only from major 46, which no 45.x
+    // client can connect to. FW_VERSION_MAJOR comes from the VERSION file (code/framework/CMakeLists.txt).
+#ifndef FW_VERSION_MAJOR
+#error "FW_VERSION_MAJOR is defined by the Framework target from the VERSION file"
+#endif
+    constexpr uint32_t kRelayBatchMinMajor = 46;
+    // The window batching uses once it is on; kRelayBatchMs is what the server actually sets.
+    constexpr uint32_t kRelayBatchWindowMs = 10;
+    constexpr uint32_t kRelayBatchMs       = FW_VERSION_MAJOR >= kRelayBatchMinMajor ? kRelayBatchWindowMs : 0;
 
     // Recipient sets are recomputed on this interval rather than per frame; at 50 frames
     // per second per talker, per-frame recomputation would be 50x the work for a set that
