@@ -110,17 +110,15 @@ namespace Framework::Voice {
     }
 
     void VoiceStreams::ReleaseRenderScratch() {
-        bool lastHolder = false;
-        for (const auto &[speaker, entry] : _renderScratch) {
-            // Out of the map and held by nothing else: no one can take a new reference.
-            lastHolder = lastHolder || entry.use_count() == 1;
-        }
-        if (lastHolder) {
-            const std::lock_guard lock(_mutex);
-            for (auto &[speaker, entry] : _renderScratch) {
-                if (entry.use_count() == 1) {
-                    _graveyard.push_back(std::move(entry));
-                }
+        // Decided under _mutex, where retirement erases: an entry still in the map is dropped
+        // here and freed by whoever retires it later, off this thread. One already out of the
+        // map may be held last by this list, so it goes to the graveyard; a reference count
+        // could fall to this list between the look and the release.
+        const std::lock_guard lock(_mutex);
+        for (auto &[speaker, entry] : _renderScratch) {
+            const auto it = _speakers.find(speaker);
+            if (it == _speakers.end() || it->second != entry) {
+                _graveyard.push_back(std::move(entry));
             }
         }
         _renderScratch.clear();
@@ -136,6 +134,9 @@ namespace Framework::Voice {
             return;
         }
 
+        // The session the packet came in: a retry after a Clear or Stop would carry it into the next.
+        bool firstTry       = true;
+        uint64_t generation = 0;
         for (;;) {
             std::shared_ptr<Entry> discard;
             std::shared_ptr<Entry> entry;
@@ -144,7 +145,13 @@ namespace Framework::Voice {
                 if (_stopped) {
                     return;
                 }
-                const uint64_t generation = _generation;
+                if (firstTry) {
+                    generation = _generation;
+                    firstTry   = false;
+                }
+                else if (_generation != generation) {
+                    return;
+                }
 
                 const auto it = _speakers.find(speaker);
                 if (it != _speakers.end()) {

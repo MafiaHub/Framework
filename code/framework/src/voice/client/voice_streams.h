@@ -161,7 +161,7 @@ namespace Framework::Voice {
         std::vector<uint64_t> Retire(std::vector<std::pair<uint64_t, std::shared_ptr<Entry>>> &candidates, Keep &&keep);
         // Takes everything out of the map for Clear and Stop: their counters are dropped.
         void DropAll(bool stop);
-        // Clears the render list; an entry it held last goes to the graveyard, so no Opus
+        // Clears the render list; an entry no longer in the map goes to the graveyard, so no Opus
         // decoder is freed on the device thread. Called with _renderMutex held.
         void ReleaseRenderScratch();
         // Takes the graveyard, under _mutex, to be freed by the caller with no lock held.
