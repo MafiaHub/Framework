@@ -28,10 +28,10 @@
 # tree, so bumping the pin here and reconfiguring incrementally would silently
 # keep the old release. This file is the single source of truth, and there is no
 # reason to let -D override the wire format of the protocol.
-set(MAFIANET_PIN_VERSION "1.1.3") # Expired unreliable messages leave the send queue at once; RakVoice relay batching (off by default); a mutation waits two server passes at most. Wire-compatible with 1.1.1 while batching is off
+set(MAFIANET_PIN_VERSION "1.2.0") # Acknowledgements ride on data datagrams (protocol 13); proximity tiers refreshed and scaled per client; idle values and codecs sent as deltas (ECS wire 6); OS socket buffers never shrunk. Not wire-compatible with 1.1.x
 
-set(MAFIANET_PIN_SHA256_linux-x86_64 "4ff1f6ce229d4bccb13e10c28aa5d080c6fc115f7623aade6e476c4faa4985bd")
-set(MAFIANET_PIN_SHA256_macos-arm64 "6746dc4549f2803815174f1fe85be49533373af726e43ad2a0ef6f741266d759")
-set(MAFIANET_PIN_SHA256_macos-x86_64 "55ca0355a8bc87863d083789cee9a26847822bd259798ea197d49a6de9910e10")
-set(MAFIANET_PIN_SHA256_windows-x64 "a29b0bfe08fbcc38d56ef10d69c5dc30318a69c5a9e678e37f0bfa1c5b065944")
-set(MAFIANET_PIN_SHA256_windows-x86 "de7a40933cdb196bafeae9fc8ea186495f70213e67136378146cf0c57bff04f5")
+set(MAFIANET_PIN_SHA256_linux-x86_64 "0672e4c2cc7fbb83274a12c8bdcb5a200d934aeac5aca32ee6cc6b9e0338abe4")
+set(MAFIANET_PIN_SHA256_macos-arm64 "864f52d2ebd2852dd3dc953b1a340f48df5e0d7e922c53b766b08905de096334")
+set(MAFIANET_PIN_SHA256_macos-x86_64 "a6ee4d348e354527e8d3c8a68796d34e6ccc23d0d439b97c808b518b8a9caaff")
+set(MAFIANET_PIN_SHA256_windows-x64 "2370365cb7f788e3c9935c102f6699ab5a4a2a9ae881708b88a2a22b7dc50e10")
+set(MAFIANET_PIN_SHA256_windows-x86 "49ffb4cf366572d33489b5e939692ebfb1d49871b09347aeec17d4f4d555db2f")
