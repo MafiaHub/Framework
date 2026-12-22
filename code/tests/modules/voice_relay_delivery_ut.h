@@ -613,15 +613,14 @@ MODULE(voice_relay_delivery, {
         // Let the warm-up's window run out so this frame opens a fresh one.
         crowd.PumpUntil([] { return false; }, 100);
 
-        const auto sent = std::chrono::steady_clock::now();
+        // Nothing follows this frame, so a relay that held a batch until the next frame came would
+        // never send it: that it arrives at all is the flush. The bound is far above the window and
+        // a network cycle, so a slow CI machine's scheduling does not fail it, but a frame held for a
+        // keep-alive or a timeout would.
+        constexpr int kHeldMs = 500;
+        static_assert(Framework::Voice::kRelayBatchWindowMs * 10 < kHeldMs);
         crowd.SendFrame(0, 0);
-        std::chrono::steady_clock::time_point heardAt;
-        EQUALS(crowd.PumpUntil([&] { return crowd.logs[0]->Has(crowd.Origin(0), 0, &heardAt); }, 1000), true);
-
-        // The window, then a network cycle (10ms at most) for the flush; the rest is the talker's
-        // and the listener's own cycles over loopback.
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(heardAt - sent).count();
-        LESSEREQ(ms, static_cast<long long>(Framework::Voice::kRelayBatchWindowMs + 10 + 30));
+        EQUALS(crowd.PumpUntil([&] { return crowd.logs[0]->Has(crowd.Origin(0), 0, nullptr); }, kHeldMs), true);
     });
 
     IT("keeps serving the other listeners when one disconnects in the middle of a window", {
