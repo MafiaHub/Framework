@@ -74,7 +74,7 @@ Text typed into chat or web views still follows the active layout.
 |------------|-------|
 | Letters    | `a`–`z` |
 | Digits     | `0`–`9` |
-| Function   | `f1`–`f12` |
+| Function   | `f1`–`f24` |
 | Arrows     | `up` `down` `left` `right` |
 | Modifiers  | `shift` `lshift` `rshift`, `ctrl`/`control` `lctrl` `rctrl`, `alt` `lalt` `ralt` |
 | Editing    | `space` `enter`/`return` `escape`/`esc` `tab` `backspace` `insert` `delete` `home` `end` `pageup` `pagedown` `capslock` |

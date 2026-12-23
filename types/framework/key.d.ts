@@ -8,7 +8,7 @@
  *
  * Key names are case-insensitive. Recognised names:
  * - Letters `a`–`z`, digits `0`–`9`
- * - Function keys `f1`–`f12`
+ * - Function keys `f1`–`f24`
  * - Arrows `up` `down` `left` `right`
  * - Modifiers `shift` `lshift` `rshift`, `ctrl`/`control` `lctrl` `rctrl`,
  *   `alt` `lalt` `ralt`

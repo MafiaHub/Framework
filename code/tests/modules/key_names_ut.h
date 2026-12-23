@@ -11,10 +11,15 @@
 #include "input/input_keymap.h"
 #include "utils/key_names.h"
 
+#include <string>
+#include <tuple>
+
 // A directive inside MODULE's argument is undefined behaviour (MSVC rejects it), so the
 // Windows-only case is chosen out here.
 #ifdef _WIN32
 #include "input/physical_keys.h"
+
+#define KEY_NAMES_LABEL(windows, fallback) windows
 
 #define KEY_NAMES_DIRECTINPUT_TESTS                                                                \
     IT("gives f13 to f24 their DirectInput codes", {                                               \
@@ -32,6 +37,7 @@
         UEQUALS(Framework::Input::PhysicalKeys::ToDirectInputCode(FW_KEY_F24), 0x76U);                                             \
     });
 #else
+#define KEY_NAMES_LABEL(windows, fallback) fallback
 #define KEY_NAMES_DIRECTINPUT_TESTS
 #endif
 
@@ -48,34 +54,41 @@ MODULE(key_names, {
 
     KEY_NAMES_DIRECTINPUT_TESTS
 
-    IT("names the punctuation and numpad symbol keys, the character itself working too", {
-        const std::pair<const char *, int> keys[] = {
-            {"minus", FW_KEY_OEM_MINUS},
-            {"equals", FW_KEY_OEM_PLUS},
-            {"leftbracket", FW_KEY_OEM_4},
-            {"rightbracket", FW_KEY_OEM_6},
-            {"backslash", FW_KEY_OEM_5},
-            {"semicolon", FW_KEY_OEM_1},
-            {"quote", FW_KEY_OEM_7},
-            {"backquote", FW_KEY_OEM_3},
-            {"comma", FW_KEY_OEM_COMMA},
-            {"period", FW_KEY_OEM_PERIOD},
-            {"slash", FW_KEY_OEM_2},
-            {"intlbackslash", FW_KEY_OEM_102},
-            {"numpadadd", FW_KEY_ADD},
-            {"numpadsubtract", FW_KEY_SUBTRACT},
-            {"numpadmultiply", FW_KEY_MULTIPLY},
-            {"numpaddivide", FW_KEY_DIVIDE},
-            {"numpaddecimal", FW_KEY_DECIMAL},
+    IT("names the punctuation keys, the character itself working too", {
+        const std::tuple<const char *, const char *, int> keys[] = {
+            {"minus", "-", FW_KEY_OEM_MINUS},
+            {"equals", "=", FW_KEY_OEM_PLUS},
+            {"leftbracket", "[", FW_KEY_OEM_4},
+            {"rightbracket", "]", FW_KEY_OEM_6},
+            {"backslash", "\\", FW_KEY_OEM_5},
+            {"semicolon", ";", FW_KEY_OEM_1},
+            {"quote", "'", FW_KEY_OEM_7},
+            {"backquote", "`", FW_KEY_OEM_3},
+            {"comma", ",", FW_KEY_OEM_COMMA},
+            {"period", ".", FW_KEY_OEM_PERIOD},
+            {"slash", "/", FW_KEY_OEM_2},
+            {"intlbackslash", "intlbackslash", FW_KEY_OEM_102}, // no character of its own
         };
-        for (const auto &[name, key] : keys) {
+        for (const auto &[name, character, key] : keys) {
+            UEQUALS(Framework::Utils::KeyNames::ToVirtualKey(name), key);
+            UEQUALS(Framework::Utils::KeyNames::ToVirtualKey(character), key);
+            UEQUALS(Framework::Utils::KeyNames::FromVirtualKey(key), std::string(name));
+        }
+    });
+
+    IT("names and labels the numpad symbol keys", {
+        const std::tuple<const char *, const char *, int> keys[] = {
+            {"numpadadd", KEY_NAMES_LABEL("Numpad +", "NUMPADADD"), FW_KEY_ADD},
+            {"numpadsubtract", KEY_NAMES_LABEL("Numpad -", "NUMPADSUBTRACT"), FW_KEY_SUBTRACT},
+            {"numpadmultiply", KEY_NAMES_LABEL("Numpad *", "NUMPADMULTIPLY"), FW_KEY_MULTIPLY},
+            {"numpaddivide", KEY_NAMES_LABEL("Numpad /", "NUMPADDIVIDE"), FW_KEY_DIVIDE},
+            {"numpaddecimal", KEY_NAMES_LABEL("Numpad .", "NUMPADDECIMAL"), FW_KEY_DECIMAL},
+        };
+        for (const auto &[name, label, key] : keys) {
             UEQUALS(Framework::Utils::KeyNames::ToVirtualKey(name), key);
             UEQUALS(Framework::Utils::KeyNames::FromVirtualKey(key), std::string(name));
-            UEQUALS(Framework::Utils::KeyNames::GetLabel(key).empty(), false);
+            UEQUALS(Framework::Utils::KeyNames::GetLabel(key), std::string(label));
         }
-        UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("-"), FW_KEY_OEM_MINUS);
-        UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("="), FW_KEY_OEM_PLUS);
-        UEQUALS(Framework::Utils::KeyNames::ToVirtualKey("/"), FW_KEY_OEM_2);
     });
 
     IT("names the side mouse buttons", {
@@ -84,4 +97,5 @@ MODULE(key_names, {
     });
 });
 
+#undef KEY_NAMES_LABEL
 #undef KEY_NAMES_DIRECTINPUT_TESTS
