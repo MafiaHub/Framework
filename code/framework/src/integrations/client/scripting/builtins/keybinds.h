@@ -51,13 +51,14 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         struct Handler {
             v8::Global<v8::Function> callback;
+            std::string keyName; // as bound, lowercased: what the handler is called with
             std::string resourceName;
             State state;
-            uint32_t boundNotch = 0; // wheel notches up to this one predate the bind
+            uint32_t boundNotch = 0;     // wheel notches up to this one predate the bind
+            bool boundHeld      = false; // so does the press in progress, until the key is seen up
         };
 
         struct Bucket {
-            int vk        = 0;
             bool prevDown = false;
             std::vector<Handler> handlers;
         };
@@ -70,8 +71,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         static bool ParseState(const std::string &s, State &out);
         static bool GateAllowed();
 
-        // canonical (lowercased) key name -> its poll bucket
-        static std::map<std::string, Bucket> _buckets;
+        // virtual key -> its poll bucket, so aliases ("-", "minus") share one
+        static std::map<int, Bucket> _buckets;
         static std::mutex _mutex;
 
         // Update() only.

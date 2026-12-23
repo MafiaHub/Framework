@@ -25,8 +25,9 @@ Key.getLabel(key) -> string
   second argument (`bind(key, handler)`) defaults the state to `"down"`.
 - **`unbind(key, state?, handler?)`** — removes binds for `key`. With no
   filters it removes every handler on that key. Pass `state` and/or the exact
-  `handler` function to narrow what is removed. Returns `true` if anything was
-  removed.
+  `handler` function to narrow what is removed. Aliases name the same key, so
+  `unbind("minus")` removes a bind made with `"-"`. Returns `true` if anything
+  was removed.
 - **`isDown(key)`** — the live physical state of a key, for polling inside your
   own loop. Returns `false` whenever binds are suppressed (see *When binds
   fire* below).
@@ -65,7 +66,7 @@ Key.unbind("space", "down", onJump);
 
 Names are **case-insensitive**. The recognised set:
 
-Letters and digits name physical positions on a US keyboard. For example,
+Letters, digits and punctuation name physical positions on a US keyboard. For example,
 `Key.bind("w", ...)` follows the same key with English, Russian (Ц), or
 French AZERTY (Z) active. Switching layouts does not change the binding.
 Text typed into chat or web views still follows the active layout.
@@ -74,11 +75,12 @@ Text typed into chat or web views still follows the active layout.
 |------------|-------|
 | Letters    | `a`–`z` |
 | Digits     | `0`–`9` |
-| Function   | `f1`–`f12` |
+| Function   | `f1`–`f24` |
 | Arrows     | `up` `down` `left` `right` |
 | Modifiers  | `shift` `lshift` `rshift`, `ctrl`/`control` `lctrl` `rctrl`, `alt` `lalt` `ralt` |
 | Editing    | `space` `enter`/`return` `escape`/`esc` `tab` `backspace` `insert` `delete` `home` `end` `pageup` `pagedown` `capslock` |
-| Numpad     | `numpad0`–`numpad9` (aliases `num0`–`num9`) |
+| Punctuation | `minus` `equals` `leftbracket` `rightbracket` `backslash` `semicolon` `quote` `backquote` `comma` `period` `slash`, or the character itself (`-` `=` `[` `]` `\` `;` `'` `` ` `` `,` `.` `/`), and `intlbackslash` (beside the left shift on ISO keyboards) |
+| Numpad     | `numpad0`–`numpad9` (aliases `num0`–`num9`) `numpadadd` `numpadsubtract` `numpadmultiply` `numpaddivide` `numpaddecimal` |
 | Mouse      | `mouse1` (left) `mouse2` (right) `mouse3` (middle) `mouse4` `mouse5` |
 | Wheel      | `wheelup` `wheeldown` |
 

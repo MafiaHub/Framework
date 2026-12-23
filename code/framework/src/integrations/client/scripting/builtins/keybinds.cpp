@@ -67,7 +67,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         }
     } // anonymous namespace
 
-    std::map<std::string, Keybinds::Bucket> Keybinds::_buckets;
+    std::map<int, Keybinds::Bucket> Keybinds::_buckets;
     std::mutex Keybinds::_mutex;
     std::function<bool()> Keybinds::_activeCallback;
     Framework::Scripting::ResourceManager *Keybinds::_resourceManager = nullptr;
@@ -213,17 +213,19 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         {
             std::scoped_lock lock(_mutex);
-            auto &bucket = _buckets[keyName];
+            auto &bucket = _buckets[vk];
             if (bucket.handlers.empty()) {
                 // Seed from live state so a held key doesn't fire on bind.
-                bucket.vk       = vk;
                 bucket.prevDown = IsKeyDown(vk);
             }
             Handler entry;
             entry.callback.Reset(isolate, handler);
+            entry.keyName      = keyName;
             entry.resourceName = resourceName;
             entry.state        = state;
             entry.boundNotch   = _dispatchNotch ? *_dispatchNotch : GetLastWheelNotch();
+            // prevDown too: Update() may have queued a press for this tick that is already over.
+            entry.boundHeld = bucket.prevDown || IsKeyDown(vk);
             bucket.handlers.push_back(std::move(entry));
         }
 
@@ -239,7 +241,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             return;
         }
 
-        const std::string keyName = ToLower(v8pp::from_v8<std::string>(isolate, args[0]));
+        const int vk = Utils::KeyNames::ToVirtualKey(v8pp::from_v8<std::string>(isolate, args[0]));
 
         // Optional state filter, optional handler filter (in either order after the key).
         bool hasStateFilter = false;
@@ -272,7 +274,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         bool removed = false;
         {
             std::scoped_lock lock(_mutex);
-            auto it = _buckets.find(keyName);
+            auto it = _buckets.find(vk);
             if (it != _buckets.end()) {
                 auto &handlers    = it->second.handlers;
                 const auto before = handlers.size();
@@ -344,7 +346,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         // Phase 1: edge-detect without touching V8.
         struct Edge {
-            std::string keyName;
+            int vk;
             bool down;
             uint32_t notch; // 0 for keys
         };
@@ -355,8 +357,13 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
                 return;
             }
             const bool allowed = GateAllowed();
-            for (auto &[keyName, bucket] : _buckets) {
-                const bool down = IsKeyDown(bucket.vk);
+            for (auto &[vk, bucket] : _buckets) {
+                const bool down = IsKeyDown(vk);
+                if (resync || !down) {
+                    for (auto &h : bucket.handlers) {
+                        h.boundHeld = false;
+                    }
+                }
                 if (resync) {
                     bucket.prevDown = down;
                     continue;
@@ -368,24 +375,22 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
                 // Alt+Enter / Alt+Space), not a script keystroke. Drop it WITHOUT latching prevDown so
                 // the later release fires no stray "up" and a genuine press after Alt releases still
                 // registers. Held keys (prevDown already set) and releases are unaffected.
-                if (down && bucket.vk != FW_KEY_MENU && IsKeyDown(FW_KEY_MENU)) {
+                if (down && vk != FW_KEY_MENU && IsKeyDown(FW_KEY_MENU)) {
                     continue;
                 }
                 bucket.prevDown = down;
                 // Suppressed: advance prevDown but don't dispatch.
                 if (allowed) {
-                    edges.push_back({keyName, down, 0});
+                    edges.push_back({vk, down, 0});
                 }
             }
             // Each wheel notch is a press and its release, in the order the notches arrived.
             for (uint32_t age = newNotches; allowed && age > 0; --age) {
                 const uint32_t notch = lastNotch - age + 1;
                 const int key        = input->GetWheelNotch(notch);
-                for (const auto &[keyName, bucket] : _buckets) {
-                    if (key != 0 && bucket.vk == key) {
-                        edges.push_back({keyName, true, notch});
-                        edges.push_back({keyName, false, notch});
-                    }
+                if (_buckets.contains(key)) {
+                    edges.push_back({key, true, notch});
+                    edges.push_back({key, false, notch});
                 }
             }
         }
@@ -405,6 +410,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
 
         struct Pending {
             v8::Local<v8::Function> fn;
+            std::string keyName;
             std::string resourceName;
         };
         // Gate and handlers are resolved per edge, so a handler that unbinds or opens a UI holds back
@@ -420,13 +426,16 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             std::vector<Pending> pending;
             {
                 std::scoped_lock lock(_mutex);
-                auto it = _buckets.find(edge.keyName);
+                auto it = _buckets.find(edge.vk);
                 if (it == _buckets.end() || !GateAllowed()) {
                     continue;
                 }
                 for (const auto &h : it->second.handlers) {
+                    if (edge.down && h.boundHeld) {
+                        continue;
+                    }
                     if ((h.state == edgeState || h.state == State::Both) && (edge.notch == 0 || edge.notch > h.boundNotch)) {
-                        pending.push_back({h.callback.Get(isolate), h.resourceName});
+                        pending.push_back({h.callback.Get(isolate), h.keyName, h.resourceName});
                     }
                 }
             }
@@ -434,13 +443,13 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             for (const auto &p : pending) {
                 v8::TryCatch tryCatch(isolate);
                 v8::Local<v8::Value> argv[] = {
-                    v8pp::to_v8(isolate, edge.keyName),
+                    v8pp::to_v8(isolate, p.keyName),
                     v8pp::to_v8(isolate, stateStr),
                 };
                 (void)p.fn->Call(context, context->Global(), 2, argv);
                 if (tryCatch.HasCaught()) {
                     const std::string error = Framework::Scripting::FormatV8Exception(isolate, tryCatch, "Unknown error in key bind handler");
-                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Key '{}' ({}) handler error: {}", p.resourceName, edge.keyName, stateStr, error);
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Key '{}' ({}) handler error: {}", p.resourceName, p.keyName, stateStr, error);
                 }
             }
         }

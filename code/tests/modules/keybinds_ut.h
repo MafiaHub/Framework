@@ -22,15 +22,18 @@
 #include <v8pp/convert.hpp>
 
 #include <initializer_list>
+#include <set>
 
 namespace KeybindTests {
+    inline std::set<int> heldKeys;
+
     class FocusedInput final: public Framework::Input::WindowInput {
       protected:
         bool HasFocus() const override {
             return true;
         }
-        bool ReadKeyDown(int) const override {
-            return false;
+        bool ReadKeyDown(int key) const override {
+            return heldKeys.contains(key);
         }
     };
 
@@ -50,7 +53,11 @@ namespace KeybindTests {
                                  "globalThis.bindBoth = () => { Key.bind('wheelup', 'both', rec); Key.bind('wheeldown', 'both', rec); };"
                                  "globalThis.bindSelfUnbind = () => { const h = (k, s) => { rec(k, s); Key.unbind('wheeldown', h); }; Key.bind('wheeldown', 'both', h); };"
                                  "globalThis.bindRebind = () => { const h = (k, s) => { rec(k, s); Key.unbind('wheeldown', h); Key.bind('wheeldown', h); }; Key.bind('wheeldown', h); };"
-                                 "globalThis.bindGate = () => Key.bind('wheelup', (k, s) => { rec(k, s); closeGate(); });";
+                                 "globalThis.bindGate = () => Key.bind('wheelup', (k, s) => { rec(k, s); closeGate(); });"
+                                 "globalThis.bindAliases = () => { Key.bind('-', 'both', rec); Key.bind('Minus', 'both', rec); };"
+                                 "globalThis.bindDown = key => Key.bind(key, rec);"
+                                 "globalThis.bindFromBackspace = () => Key.bind('backspace', (k, s) => { rec(k, s); bindDown('return'); });"
+                                 "globalThis.unbindAliases = () => { if (Key.unbind('minus') !== true || Key.unbind('-') !== false) throw Error('unbind missed an alias'); };";
 } // namespace KeybindTests
 
 MODULE(keybinds, {
@@ -119,6 +126,40 @@ MODULE(keybinds, {
             input.ProcessEvent(nullptr, WM_SETFOCUS, 0, 0);
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
             EQUALS(engine.Execute("expect('wheelup:down'); reset();"), true);
+
+            // Aliases are one key: each handler hears the name it was bound with, and either name unbinds both.
+            EQUALS(engine.Execute("bindAliases();"), true);
+            KeybindTests::heldKeys = {FW_KEY_OEM_MINUS};
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            KeybindTests::heldKeys.clear();
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('-:down,minus:down,-:up,minus:up'); unbindAliases(); reset();"), true);
+
+            // A press not yet dispatched belongs to the handlers bound before it; the next one is everybody's.
+            EQUALS(engine.Execute("bindDown('-');"), true);
+            KeybindTests::heldKeys = {FW_KEY_OEM_MINUS};
+            EQUALS(engine.Execute("bindDown('minus');"), true);
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('-:down');"), true);
+            KeybindTests::heldKeys.clear();
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            KeybindTests::heldKeys = {FW_KEY_OEM_MINUS};
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('-:down,-:down,minus:down'); unbindAliases(); reset();"), true);
+            KeybindTests::heldKeys.clear();
+
+            // Also when the bind comes from another key's handler, with the press already queued.
+            EQUALS(engine.Execute("bindDown('enter'); bindFromBackspace();"), true);
+            KeybindTests::heldKeys.insert(FW_KEY_BACK);
+            KeybindTests::heldKeys.insert(FW_KEY_RETURN);
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('backspace:down,enter:down');"), true);
+            KeybindTests::heldKeys.clear();
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            KeybindTests::heldKeys = {FW_KEY_RETURN};
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('backspace:down,enter:down,enter:down,return:down'); Key.unbind('enter'); Key.unbind('backspace'); reset();"), true);
+            KeybindTests::heldKeys.clear();
 
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Shutdown();
             manager.StopAll();
