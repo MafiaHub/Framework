@@ -54,6 +54,7 @@ namespace KeybindTests {
                                  "globalThis.bindRebind = () => { const h = (k, s) => { rec(k, s); Key.unbind('wheeldown', h); Key.bind('wheeldown', h); }; Key.bind('wheeldown', h); };"
                                  "globalThis.bindGate = () => Key.bind('wheelup', (k, s) => { rec(k, s); closeGate(); });"
                                  "globalThis.bindAliases = () => { Key.bind('-', 'both', rec); Key.bind('Minus', 'both', rec); };"
+                                 "globalThis.bindDown = key => Key.bind(key, rec);"
                                  "globalThis.unbindAliases = () => { if (Key.unbind('minus') !== true || Key.unbind('-') !== false) throw Error('unbind missed an alias'); };";
 } // namespace KeybindTests
 
@@ -130,7 +131,20 @@ MODULE(keybinds, {
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
             KeybindTests::heldKey = 0;
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
-            EQUALS(engine.Execute("expect('-:down,minus:down,-:up,minus:up'); unbindAliases();"), true);
+            EQUALS(engine.Execute("expect('-:down,minus:down,-:up,minus:up'); unbindAliases(); reset();"), true);
+
+            // A press not yet dispatched belongs to the handlers bound before it; the next one is everybody's.
+            EQUALS(engine.Execute("bindDown('-');"), true);
+            KeybindTests::heldKey = FW_KEY_OEM_MINUS;
+            EQUALS(engine.Execute("bindDown('minus');"), true);
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('-:down');"), true);
+            KeybindTests::heldKey = 0;
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            KeybindTests::heldKey = FW_KEY_OEM_MINUS;
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('-:down,-:down,minus:down'); unbindAliases(); reset();"), true);
+            KeybindTests::heldKey = 0;
 
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Shutdown();
             manager.StopAll();

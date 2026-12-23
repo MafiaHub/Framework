@@ -224,6 +224,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             entry.resourceName = resourceName;
             entry.state        = state;
             entry.boundNotch   = _dispatchNotch ? *_dispatchNotch : GetLastWheelNotch();
+            entry.boundHeld    = !bucket.prevDown && IsKeyDown(vk);
             bucket.handlers.push_back(std::move(entry));
         }
 
@@ -357,6 +358,11 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             const bool allowed = GateAllowed();
             for (auto &[vk, bucket] : _buckets) {
                 const bool down = IsKeyDown(vk);
+                if (resync || !down) {
+                    for (auto &h : bucket.handlers) {
+                        h.boundHeld = false;
+                    }
+                }
                 if (resync) {
                     bucket.prevDown = down;
                     continue;
@@ -424,6 +430,9 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
                     continue;
                 }
                 for (const auto &h : it->second.handlers) {
+                    if (edge.down && h.boundHeld) {
+                        continue;
+                    }
                     if ((h.state == edgeState || h.state == State::Both) && (edge.notch == 0 || edge.notch > h.boundNotch)) {
                         pending.push_back({h.callback.Get(isolate), h.keyName, h.resourceName});
                     }

@@ -54,7 +54,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             std::string keyName; // as bound, lowercased: what the handler is called with
             std::string resourceName;
             State state;
-            uint32_t boundNotch = 0; // wheel notches up to this one predate the bind
+            uint32_t boundNotch = 0;     // wheel notches up to this one predate the bind
+            bool boundHeld      = false; // so does the press in progress, which the bucket has yet to see
         };
 
         struct Bucket {
