@@ -814,4 +814,63 @@ MODULE(world, {
         }
         EQUALS(ran, 2);
     });
+
+    IT("lets a thread that waited for the world in before the thread that lets it go and asks again at once", {
+        WorldTest::Fixture fixture;
+        Framework::Networking::Replication::World &world = fixture.world;
+        const uint64_t a                                 = fixture.Make<WorldTest::Walker>();
+        // The tick holds the world for writing for most of its time, and is back for it within microseconds of
+        // letting it go. A packet handler that wants to write, and one that wants to read, get in between.
+        for (const bool writes : {true, false}) {
+            std::atomic<bool> asking {false};
+            std::atomic<int> handled {0};
+            int seen[5] = {};
+            int done    = 0;
+            auto held   = world.Write<WorldTest::Walker>(a);
+            std::thread packets([&] {
+                for (int i = 0; i < 5; ++i) {
+                    asking = true;
+                    if (writes) {
+                        auto walker = world.Write<WorldTest::Walker>(a);
+                        ++handled;
+                    }
+                    else {
+                        auto walker = world.Read<WorldTest::Walker>(a);
+                        ++handled;
+                    }
+                    // The tick has the world again before this asks again.
+                    while (asking) {
+                        std::this_thread::yield();
+                    }
+                }
+            });
+            for (int &count : seen) {
+                while (!asking) {
+                    std::this_thread::yield();
+                }
+                // Until that thread waits for the world, which this one holds.
+                const auto queued = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!world.AwaitedByAnotherThread() && std::chrono::steady_clock::now() < queued) {
+                    std::this_thread::yield();
+                }
+                held.Reset();
+                held  = world.Write<WorldTest::Walker>(a);
+                count = handled.load();
+                // Kept out, it is let in now, so the test ends either way.
+                held.Reset();
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (handled.load() == done && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::yield();
+                }
+                ++done;
+                held   = world.Write<WorldTest::Walker>(a);
+                asking = false;
+            }
+            held.Reset();
+            packets.join();
+            for (int i = 0; i < 5; ++i) {
+                EQUALS(seen[i], i + 1);
+            }
+        }
+    });
 });

@@ -16,20 +16,11 @@
 #include <array>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <string_view>
 
 namespace Framework::Scripting {
     namespace {
-        // A string's UTF-8 straight into `out`: no intermediate buffer, and none at all for a short one, which fits
-        // std::string's own storage. Lone surrogates are replaced, as String::Utf8Value does.
-        void WriteUtf8(v8::Isolate *isolate, v8::Local<v8::String> string, std::string &out) {
-            const size_t length = string->Utf8LengthV2(isolate);
-            out.resize(length);
-            if (length != 0) {
-                string->WriteUtf8V2(isolate, out.data(), length, v8::String::WriteFlags::kReplaceInvalidUtf8);
-            }
-        }
-
         // Deep enough for any real payload, shallow enough that the copy cannot exhaust the native stack.
         constexpr size_t kMaxDepth = 128;
 
@@ -45,7 +36,11 @@ namespace Framework::Scripting {
             return types;
         }
 
-        const std::vector<HostType> kNoHostTypes;
+        // The same, for RegisterScriptType.
+        std::vector<HostType> &ScriptTypes() {
+            static std::vector<HostType> types;
+            return types;
+        }
 
         template <typename T>
         v8::Local<v8::ArrayBufferView> MakeView(v8::Local<v8::ArrayBuffer> buffer, size_t length) {
@@ -123,7 +118,8 @@ namespace Framework::Scripting {
 
         class Copier final {
           public:
-            Copier(v8::Isolate *isolate, v8::Local<v8::Context> context, const TransferFunctions &functions): _isolate(isolate), _context(context), _functions(functions) {}
+            // `caught` is the scope the copy runs in: what a getter threw is there once the read has failed.
+            Copier(v8::Isolate *isolate, v8::Local<v8::Context> context, const TransferFunctions &functions, const v8::TryCatch &caught): _isolate(isolate), _context(context), _functions(functions), _caught(caught) {}
 
             // `holder` is the object or array `value` was read from, if any.
             bool Copy(v8::Local<v8::Value> value, TransferredValue &out, const Path &where, v8::Local<v8::Object> holder = {}) {
@@ -318,14 +314,21 @@ namespace Framework::Scripting {
                     return true;
                 }
 
-                // Native-backed objects carry internal fields; a plain object has none and skips the lookups. Checked last:
-                // array buffers and views carry them too.
-                const auto &types = object->InternalFieldCount() > 0 ? HostTypes() : kNoHostTypes;
+                // Native-backed objects carry internal fields; a plain object has none and is asked only whether it is
+                // an instance of a script class. Checked last: array buffers and views carry fields too.
+                const bool isScriptType = object->InternalFieldCount() == 0;
+                const auto &types       = isScriptType ? ScriptTypes() : HostTypes();
                 for (auto it = types.rbegin(); it != types.rend(); ++it) {
                     if (it->copy(_isolate, object, out.bytes)) {
-                        out.kind = TransferredValue::Kind::HostObject;
-                        out.text = it->name;
+                        out.kind    = TransferredValue::Kind::HostObject;
+                        out.text    = it->name;
+                        out.boolean = isScriptType;
                         return Spend(where, out.bytes.size());
+                    }
+                    // Not this type, or a getter threw while it was read: then the object is not read again as
+                    // another type or as a plain object, which could leave out the property or read it twice.
+                    if (_caught.HasCaught()) {
+                        return Fail(where, "it could not be read");
                     }
                 }
 
@@ -396,6 +399,7 @@ namespace Framework::Scripting {
             v8::Isolate *_isolate;
             v8::Local<v8::Context> _context;
             const TransferFunctions &_functions;
+            const v8::TryCatch &_caught;
             std::vector<v8::Local<v8::Object>> _ancestors;
             size_t _valuesLeft = ValueTransfer::kMaxValues;
             size_t _bytesLeft  = ValueTransfer::kMaxBytes;
@@ -468,9 +472,17 @@ namespace Framework::Scripting {
             // repeats the same few names for every record, and making each again means decoding it and looking it up
             // in the string table every time.
             v8::Local<v8::String> Key(const std::string &name) {
+                // A value with one object, as a record passed on its own is, makes each of its names once whatever
+                // is kept, and the cache is 3 KB to clear: it is made for the second object with properties.
+                if (_objects < 2) {
+                    return MakeKey(name);
+                }
+                if (!_keys) {
+                    _keys.emplace();
+                }
                 const size_t hash = std::hash<std::string_view> {}(name);
                 for (size_t probe = 0; probe < kKeyCacheSize; ++probe) {
-                    KeyEntry &entry = _keys[(hash + probe) % kKeyCacheSize];
+                    KeyEntry &entry = (*_keys)[(hash + probe) % kKeyCacheSize];
                     if (entry.name == nullptr) {
                         entry.name = &name;
                         entry.hash = hash;
@@ -491,6 +503,9 @@ namespace Framework::Scripting {
             // Writes the copied properties onto `object` as its own, leaving out the one named `skip`. Defined, not
             // assigned: assigning an own "__proto__" would run Object.prototype's setter and replace the prototype.
             v8::MaybeLocal<v8::Value> BuildProperties(v8::Local<v8::Object> object, const TransferredValue &value, const char *skip) {
+                if (!value.properties.empty()) {
+                    ++_objects;
+                }
                 for (const auto &[name, field] : value.properties) {
                     if (skip != nullptr && name == skip) {
                         continue;
@@ -571,7 +586,8 @@ namespace Framework::Scripting {
             }
 
             v8::MaybeLocal<v8::Value> BuildHostObject(const TransferredValue &value) {
-                for (const auto &type : HostTypes()) {
+                // Of the kind it was copied as: a host type and a script type may have the same name.
+                for (const auto &type : value.boolean ? ScriptTypes() : HostTypes()) {
                     if (type.name == value.text) {
                         return type.rebuild(_isolate, _context, value.bytes);
                     }
@@ -600,7 +616,9 @@ namespace Framework::Scripting {
             v8::Isolate *_isolate;
             v8::Local<v8::Context> _context;
             const TransferFunctions &_functions;
-            std::array<KeyEntry, kKeyCacheSize> _keys {};
+            std::optional<std::array<KeyEntry, kKeyCacheSize>> _keys;
+            // Objects with properties built so far.
+            size_t _objects = 0;
             std::vector<v8::Local<v8::Value>> _elements;
         };
     } // namespace
@@ -614,11 +632,19 @@ namespace Framework::Scripting {
         types.push_back({std::move(name), std::move(copy), std::move(rebuild)});
     }
 
+    void ValueTransfer::RegisterScriptType(std::string name, HostCopy copy, HostRebuild rebuild) {
+        auto &types = ScriptTypes();
+        std::erase_if(types, [&](const HostType &type) {
+            return type.name == name;
+        });
+        types.push_back({std::move(name), std::move(copy), std::move(rebuild)});
+    }
+
     Utils::Result<TransferredValue, std::string> ValueTransfer::Copy(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> value, const TransferFunctions &functions) {
         FW_PROFILE_SCOPE_N("Scripting::CopyValue");
         // Getters run during the copy; one that throws fails the copy rather than leaking the exception to the caller.
         v8::TryCatch tryCatch(isolate);
-        Copier copier(isolate, context, functions);
+        Copier copier(isolate, context, functions, tryCatch);
         TransferredValue out;
         const bool copied = copier.Copy(value, out, Path {});
         FW_PROFILE_VALUE(copier.GetCopiedCount());

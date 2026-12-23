@@ -254,6 +254,12 @@ namespace Framework::Integrations::Server {
         std::chrono::steady_clock::time_point _nextTick {};
         std::chrono::steady_clock::time_point _lastHitchWarnAt {};
         uint32_t _suppressedHitches = 0;
+        // The run of ticks that each overran the interval, if the last one did: how many, since when, and the
+        // longest the scripts waited for the world during it since it was last warned about.
+        uint32_t _overrunTicks = 0;
+        std::chrono::steady_clock::time_point _overrunSince {};
+        std::chrono::steady_clock::time_point _lastOverrunWarnAt {};
+        double _overrunScriptsWaitedMs = 0.0;
         TickBreakdown _lastTick;
 
         InstanceOptions _opts;
@@ -440,7 +446,8 @@ namespace Framework::Integrations::Server {
             return _clientEventsDropped.load(std::memory_order_relaxed);
         }
 
-        // Where the last tick's time went, by phase. The slow-tick warning prints it.
+        // Where the last tick's time went, by phase, and how long scripts waited for the world. The slow-tick
+        // warnings print it.
         const TickBreakdown &GetLastTickBreakdown() const {
             return _lastTick;
         }
@@ -501,13 +508,22 @@ namespace Framework::Integrations::Server {
         // (player, payload). Override WrapScriptPlayer to change the player object.
         virtual void OnClientEvent(uint64_t senderNetworkId, const std::string &eventName, const std::string &payloadJson);
 
-        // The player object passed to onClient handlers. Default is the base Player builtin.
+        // The player object passed to onClient handlers. Default is the base Player builtin. Not every
+        // object it makes is used: when a collection (Players, a query) wrapped the player first, this
+        // is called once for that player and isolate to compare classes, and its object is discarded
+        // if the class is the one the collection wrapped. An override whose class differs from the
+        // collection's replaces the kept object each time one follows the other, so a script then
+        // sees a new object: have both wrap the same class.
         virtual v8::Local<v8::Value> WrapScriptPlayer(v8::Isolate *isolate, uint64_t networkId);
 
         // The entity object passed to entityStateChange handlers, for any replicated entity rather
         // than a player. Default is the base Entity builtin; a game with handles of its own overrides
         // this to hand scripts the specific one.
         virtual v8::Local<v8::Value> WrapScriptEntity(v8::Isolate *isolate, uint64_t networkId);
+
+        // The player's one object in the isolate, which is what the Framework hands to handlers: what
+        // WrapScriptPlayer answered for it before, or answers now (WrapperCache). For a game's own events.
+        v8::Local<v8::Value> ScriptPlayer(v8::Isolate *isolate, uint64_t networkId);
 
         void Update() override;
 

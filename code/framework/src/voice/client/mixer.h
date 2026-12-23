@@ -24,6 +24,10 @@ namespace Framework::Voice {
     // Fraction of `range` within which a speaker is at full volume. A fraction rather than an
     // absolute distance so the curve is scale invariant: a centimetre-scale game passes a
     // proportionally larger range and gets the same rolloff in physical terms.
+    //
+    // A twenty-fifth is sized for a range of 25m and up: full volume within a metre or two. A
+    // project with a short range sets its own (VoiceClient::SetFullVolumeFraction): at 7m this
+    // puts full volume inside 28cm and a speaker 3m away at -25dB, where a quarter gives -10dB.
     constexpr float kDefaultFullVolumeFraction = 1.0f / 25.0f;
 
     // Distance attenuation and constant-power stereo pan for one speaker relative to the

@@ -184,6 +184,52 @@ function call; the script keeps its place and carries on afterwards). So:
   (`fs.readFileSync` of a large file, `execSync`) cannot be interrupted
   either. Use the asynchronous forms.
 
+### When ticks leave no time between them
+
+The tick goes first, but not twice in a row past scripts that waited. A
+tick-side thread (the tick, or a packet handler entering a runtime) that
+lets the world go while the script thread is blocked waiting for it owes the
+scripts a **turn**: no tick-side thread takes the world again before the
+script thread has had it, however soon it asks. A tick that overran its
+interval asks at once.
+
+- **The contract.** When every tick overruns, scripts get one turn per
+  tick: the tasks that queued up during the tick, then the round, then the
+  runtimes that have work. Timers fire once a tick, and an event the tick
+  raised reaches its handlers after that tick. It never goes to zero, which
+  it did before on Linux.
+- **The bound.** A turn lasts 2 ms at most (the one length measured, at
+  60 Hz: 1 ms left a queue of 200 events a second growing), and ends sooner
+  when the scripts have nothing left to run. Until it ends the script
+  thread is not asked for a safe point. One turn at most per time the world
+  is let go. A script that took the world with no tick waiting was owed
+  nothing and leaves at its first safe point, as before.
+- **The cost.** Nothing while ticks keep their interval or no script is
+  waiting. Otherwise the tick waits for what the scripts use of the turn, on
+  top of the distance to their next safe point that it always waited; with
+  tick work just under the interval that pushes the tick past it, and the
+  server settles a little under its rate. `scripts` in the tick breakdown
+  is that wait. A script inside native code that cannot stop holds the tick
+  up exactly as before.
+
+The exception is `RunOnScriptThread` and `EmitReservedSync` from the tick
+thread: the world is let go for that one task in the middle of a tick, owing
+nothing, and the scripts leave at their first checkpoint once the tick is
+back.
+
+The server says when it is in that state. Ticks that each overran their
+interval for a second in a row log, at most every ten seconds:
+
+```
+Server ticks have overrun their 16.7 ms budget for 1.0 s (50 in a row), so the server ticks slower than it is set to. The last took 20.1 ms: game 20 ms. Scripts waited up to 20 ms for the world
+```
+
+`TickBreakdown::scriptsWaitedMs` (from `GetLastTickBreakdown()`, and the
+Tracy plot `server.scriptsWaitedMs`) is the longest the script thread waited
+for the tick to let the world go since the tick before, a wait still going
+on included; the warning gives the longest of the ticks it covers. About
+one tick is normal. Many ticks means the scripts are not getting the world.
+
 ### Raising events off the script thread
 
 Code off the script thread is `PostUpdate` on the tick thread, and RPC
@@ -197,11 +243,14 @@ v8::Isolate::Scope isolateScope(isolate);
 v8::HandleScope handleScope(isolate);
 v8::Local<v8::Context> context = engine->GetContext();
 v8::Context::Scope contextScope(context);
-std::vector<v8::Local<v8::Value>> args {WrapPlayer(isolate, player)};
+std::vector<v8::Local<v8::Value>> args {ScriptPlayer(isolate, playerId)};
 resourceManager->GetEvents().EmitReserved(isolate, context, "playerDied", args);
 ```
 
-or the same with an `EngineScope`. What changed is underneath:
+or the same with an `EngineScope`. `Instance::ScriptPlayer` gives the player's
+one object in that isolate, the one the Framework's own events carry;
+`Builtins::Entity::Wrap<T>` does the same for any handle class. What changed
+is underneath:
 
 - Off the script thread, `engine->GetIsolate()` and `GetContext()` name a
   runtime of the calling thread's own (`NodeEngine::CreateOffThreadRuntime`).
@@ -234,10 +283,13 @@ PostToScripts([this, guid = data.guid] {
 });
 ```
 
-- `PostToScripts(task)` queues `task` for the script thread, which looks at
-  its queue about every 2 ms between the scripts it runs. That is an
-  interval, not a deadline: a task waits behind the tasks queued before it
-  and behind a script that is in the middle of a long callback.
+- `PostToScripts(task)` queues `task` for the script thread and wakes it:
+  a script thread that is waiting for its runtimes to have work starts the
+  task at once (0.05 ms measured on macOS, on a server with nothing else to
+  do). One that is running scripts looks at its
+  queue every 2 ms between them. Neither is a deadline: a task waits behind
+  the tasks queued before it, behind a script that is in the middle of a
+  long callback, and behind a tick that has the world.
 - `RunOnScriptThread(task)` waits for it. From the tick thread the world may
   have changed when it returns. Like any wait for scripts, not with a handle
   held.
@@ -269,7 +321,8 @@ Two things are not supported:
 ### What it costs
 
 - An event raised by the tick or by a packet handler reaches its handlers
-  about 2 ms later when the script thread is idle, and later than that
+  when the script thread next has the world: at once when it is idle and no
+  tick is running, within 2 ms behind other scripts, and later than that
   behind a long callback. Its arguments are copied once more on the way.
 - A handler's answer to an asynchronous emit can no longer be read where it
   was raised; a synchronous emit waits for the script thread.
@@ -278,7 +331,7 @@ Two things are not supported:
 - The resource monitor charges a script for the time it stood at a safe
   point, so a script that was interrupted reads slower than it ran.
 - `tick.scriptsMs` in the slow-tick warning is now the time the tick waited
-  for scripts to reach a safe point.
+  for scripts to reach a safe point, or to use the turn they were owed.
 
 ## Packets on their own thread
 
@@ -483,6 +536,21 @@ auto driver  = world.Read<Human>(vehicle.Get<Seats>()->driver);
 other thread that asks for a handle waits, and so does the tick's pass.
 Read what you need into plain values, let go, and do the slow part after.
 
+**A thread that waits for the world gets it before the thread that let it
+go.** Every thread passes a gate (a `std::mutex`) to take the world's
+`std::shared_mutex`, and keeps the gate while it waits, so the tick, which
+holds the world for its whole pass and asks again within microseconds,
+queues behind a packet handler that waited through the pass. The standard
+library's lock alone hands it straight back to the tick: with a 20 ms pass
+taken back to back, a waiting writer got it 0 to 4 times a second on Linux
+and 0 to 9 on macOS, and 31 to 50 with the gate. Between several threads at
+the gate the order is `std::mutex`'s, which promises none: a waiter can be
+served one pass after another. It follows that a thread holding a handle
+must not wait for another thread that takes one (a loop on the tick workers
+started inside a handle's scope, whose iterations take handles): a writer
+that queued in between is waiting for the first thread, and the workers
+queue behind the writer.
+
 **These abort when called with a handle held**, because they wait for
 another thread that may need the world:
 
@@ -498,7 +566,10 @@ An asynchronous emit (`EmitReserved`, `EmitReservedTo`, `EmitClient`),
 held: they copy and queue. So is building the arguments: the scripting
 wrapper of an entity (`Builtins::Entity` and what derives from it, so
 `WrapScriptPlayer`, `WrapScriptEntity` and a mod's own handles) keeps the
-id and asks the world for nothing when it is constructed. A handler may
+id and asks the world for nothing when it is constructed.
+`Instance::ScriptPlayer` and `Builtins::Entity::Wrap<T>` ask it which entity
+the id names, as `World::Exists` does: a read, which nests in the handles
+already held. A handler may
 raise an event about the entities it holds:
 
 ```cpp
@@ -592,8 +663,8 @@ both changes in the same pass.
   it, from every connection.
 - The automatic replication worker count is one lower than before on the
   same host: the packet thread has a core.
-- One more scripting runtime, and the 2 ms an event takes to reach the
-  script thread now applies to events raised by RPC handlers.
+- One more scripting runtime, and the hop to the script thread now applies
+  to events raised by RPC handlers.
 - Nothing here has been measured under load yet.
 
 ## What still runs on the tick thread

@@ -147,8 +147,13 @@ namespace Framework::Scripting::Builtins {
                     return parsed;
                 }
             }
-            else if (auto *color = v8pp::class_<Color>::unwrap_object(isolate, value)) {
-                return color->toARGB();
+            else if (ValueClasses::IsInstance(isolate, value, ValueClasses::Kind::Color)) {
+                // Read throws for a component that is no number.
+                double components[ValueClasses::kMaxComponents];
+                if (!ValueClasses::Read(isolate, value, ValueClasses::Kind::Color, components)) {
+                    return std::nullopt;
+                }
+                return Color::FromComponents(components).toARGB();
             }
             Fail(isolate, name + " must be 0xAARRGGBB, \"#RRGGBB[AA]\" or a Color");
             return std::nullopt;
@@ -156,8 +161,12 @@ namespace Framework::Scripting::Builtins {
 
         // A Vector3, {x, y, z} or [x, y, z].
         std::optional<glm::vec3> Vec3(v8::Isolate *isolate, v8::Local<v8::Value> value, const std::string &name) {
-            if (auto *vector = v8pp::class_<Vector3>::unwrap_object(isolate, value)) {
-                return glm::vec3(vector->getX(), vector->getY(), vector->getZ());
+            if (ValueClasses::IsInstance(isolate, value, ValueClasses::Kind::Vector3)) {
+                double components[ValueClasses::kMaxComponents];
+                if (!ValueClasses::Read(isolate, value, ValueClasses::Kind::Vector3, components)) {
+                    return std::nullopt;
+                }
+                return Vector3::FromComponents(components).vec();
             }
             v8::Local<v8::Value> parts[3];
             if (value->IsArray() && value.As<v8::Array>()->Length() == 3) {
@@ -1283,11 +1292,12 @@ namespace Framework::Scripting::Builtins {
                     if (!self) {
                         return;
                     }
-                    if (info.Length() >= 1) {
-                        if (auto *col = v8pp::class_<Color>::unwrap_object(iso, info[0])) {
-                            self->SetColorPacked(col->toARGB());
-                            return;
+                    if (info.Length() >= 1 && ValueClasses::IsInstance(iso, info[0], ValueClasses::Kind::Color)) {
+                        double components[ValueClasses::kMaxComponents];
+                        if (ValueClasses::Read(iso, info[0], ValueClasses::Kind::Color, components)) {
+                            self->SetColorPacked(Color::FromComponents(components).toARGB());
                         }
+                        return;
                     }
                     v8::Local<v8::Context> ctx = iso->GetCurrentContext();
                     const auto num             = [&](int i, int fallback) {
@@ -1435,7 +1445,7 @@ namespace Framework::Scripting::Builtins {
             id = created.Id();
         }
 
-        auto wrapped = v8pp::class_<TextLabel>::create_object(isolate, id);
+        auto wrapped = Entity::Wrap<TextLabel>(isolate, id);
         auto *handle = v8pp::class_<TextLabel>::unwrap_object(isolate, wrapped);
 
         if (withOptions) {

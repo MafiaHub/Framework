@@ -1069,6 +1069,57 @@ MODULE(server_packet_thread, {
     });
 
     // OnPlayerConnect ran for it, so scripts know the player: they are told it left as well.
+    // The same, and its join is handled before any pass of the tick has dropped the earlier connection: what is
+    // left of that one (its avatar, its entity in the world) is not the new connection's.
+    IT("lets a player back in whose join is handled before a pass dropped its earlier connection", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_left_back_early");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client blocker;
+        ServerPacketThreadTest::Client leaver;
+        const bool in = Join(server, blocker) && Join(server, leaver, {&blocker});
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        const uint64_t earlier = server.Replication()->GetViewerId(leaver.Guid());
+        blocker.Send<ServerPacketThreadTest::Block>();
+        EQUALS(Pump(server, {&blocker, &leaver}, [&] {
+            return server.blocked.load();
+        }),
+            true);
+        (void)leaver.net.Disconnect();
+        EQUALS(leaver.Connect(server.port), true);
+        PumpFor(server, {&blocker, &leaver}, std::chrono::milliseconds(300));
+        EQUALS(server.disconnects.load(), 0);
+        server.release = true;
+        // Only the clients run: the packet thread handles the closure, the new connection and the join with no
+        // tick in between.
+        const auto deadline = ServerPacketThreadTest::Clock::now() + std::chrono::seconds(10);
+        while (server.connects.load() != 3 && ServerPacketThreadTest::Clock::now() < deadline) {
+            blocker.Update();
+            leaver.Update();
+        }
+        EQUALS(server.connects.load(), 3);
+        EQUALS(server.disconnects.load(), 1);
+        const uint64_t avatar = server.Replication()->GetViewerId(leaver.Guid());
+        EQUALS(avatar != 0 && avatar != earlier, true);
+        // Replicated to, and the owner of its new avatar: neither went to the connection that closed.
+        const bool back = Pump(server, {&blocker, &leaver}, [&] {
+            return leaver.ready && static_cast<bool>(leaver.OwnAvatar());
+        });
+        EQUALS(back, true);
+        EQUALS(leaver.disconnected, false);
+        EQUALS(server.Replication()->GetViewerId(leaver.Guid()), avatar);
+        EQUALS(server.Replication()->GetOwner(avatar) == leaver.Guid(), true);
+        EQUALS(server.Replication()->GetWorld().Exists(avatar), true);
+        EQUALS(server.Replication()->GetWorld().Exists(earlier), false);
+        server.Stop();
+    });
+
     IT("tells the mod a player left who joined and never became ready", {
         ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_left_early");

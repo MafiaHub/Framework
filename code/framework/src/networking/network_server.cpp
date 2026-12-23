@@ -222,6 +222,7 @@ namespace Framework::Networking {
                 _onPlayerDisconnectCallback(_packet, DisconnectionReason::GRACEFUL_SHUTDOWN, "");
             }
             ClearClientState(packet->guid);
+            _replicationManager->ConnectionClosed(MafiaNet::ToPeerGuid(packet->guid));
             return true;
         };
         case ID_CONNECTION_LOST: {
@@ -230,6 +231,7 @@ namespace Framework::Networking {
                 _onPlayerDisconnectCallback(_packet, DisconnectionReason::LOST, "");
             }
             ClearClientState(packet->guid);
+            _replicationManager->ConnectionClosed(MafiaNet::ToPeerGuid(packet->guid));
             return true;
         };
 

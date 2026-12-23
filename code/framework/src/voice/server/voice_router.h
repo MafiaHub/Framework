@@ -125,8 +125,8 @@ namespace Framework::Voice {
         // ComputeRelayTable to.
         void ComputeRecipients(uint64_t talker, std::vector<uint64_t> &out) const;
 
-        // At most this many speakers reach one listener; 0 leaves only the range. Defaults to
-        // kMaxRelayedTalkers.
+        // At most this many speakers reach one listener; 0, the default (kMaxRelayedTalkers),
+        // leaves only the range.
         void SetMaxTalkersPerListener(uint32_t count) {
             _maxTalkersPerListener = count;
         }
@@ -138,6 +138,8 @@ namespace Framework::Voice {
         struct Speaker {
             uint64_t guid = 0;
             bool talking  = false;
+            // Spoke within kRelaySlotHoldMs: between two words rather than done.
+            bool recent = false;
         };
 
         // Speaker -> the listeners that receive their frames.
@@ -145,8 +147,10 @@ namespace Framework::Voice {
 
         // Every speaker's recipients at once, as ComputeRecipients finds them, but with each
         // listener given only its nearest GetMaxTalkersPerListener() speakers:
-        // - talking speakers rank ahead of silent ones, which take only the slots left over, so
-        //   a speaker who starts talking where there is room is heard from their first frame;
+        // - talking speakers rank ahead of those between two words (Speaker::recent), and those
+        //   ahead of silent ones, which take only the slots left over: a speaker who starts
+        //   talking where there is room is heard from their first frame, and one who pauses
+        //   mid-sentence keeps their slot from whoever nearer has nothing to say;
         // - a speaker the listener was given by the last call counts as kIncumbentAdvantage
         //   nearer than they are, so two talkers at the edge of the cap do not trade the slot
         //   back and forth mid-sentence.
@@ -195,7 +199,8 @@ namespace Framework::Voice {
         struct Candidate {
             uint64_t speaker = 0;
             float rank       = 0.0f; // distance squared, scaled down for an incumbent
-            bool talking     = false;
+            // 2 talking, 1 between two words, 0 silent.
+            uint8_t activity = 0;
         };
 
         // A player who receives anyone, in a ComputeRelayTable pass.

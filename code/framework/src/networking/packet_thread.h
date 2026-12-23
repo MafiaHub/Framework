@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <utils/stack_thread.h>
+
 #include <function2/function2.hpp>
 
 #include <atomic>
@@ -53,7 +55,8 @@ namespace Framework::Networking {
 
         NetworkPeer *_peer = nullptr;
         fu2::unique_function<void()> _onEntry;
-        std::thread _thread;
+        // With the stack of a thread that runs script: handlers build script values in the packet runtime.
+        Utils::StackThread _thread;
         std::atomic<std::thread::id> _threadId {};
         std::atomic<bool> _stop {false};
     };

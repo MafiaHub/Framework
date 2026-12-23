@@ -8,6 +8,7 @@
 
 #include "state_bag.h"
 #include "entity.h"
+#include "wrapper_cache.h"
 
 #include "../callback_scope.h"
 #include "../engine_helpers.h"
@@ -225,7 +226,7 @@ namespace Framework::Scripting::Builtins {
             ResourceMonitor::Scope scope(isolate);
             // A change raised by the host enters the runtime here; what the listener queues runs as this closes, inside
             // the charge. One raised by a script's own write nests inside that script's scope and leaves it to that.
-            const auto callbackScope = OpenCallbackScope(isolate);
+            const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
 
             // Undefined rather than null for a removal and for a key that held nothing, so a stored null
             // stays distinguishable from an absent one.
@@ -539,11 +540,28 @@ namespace Framework::Scripting::Builtins {
     }
 
     v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId) {
-        return GetClass(isolate).import_external(isolate, new StateBag(networkId));
+        return NewInstance(isolate, networkId, Entity::IncarnationOf(networkId));
     }
 
     v8::Local<v8::Object> StateBag::NewInstance(v8::Isolate *isolate, uint64_t networkId, std::optional<uint64_t> incarnation) {
-        return GetClass(isolate).import_external(isolate, new StateBag(networkId, incarnation));
+        v8pp::class_<StateBag> &cls = GetClass(isolate);
+        const auto make             = [&]() -> v8::Local<v8::Value> {
+            return cls.import_external(isolate, new StateBag(networkId, incarnation));
+        };
+        // A handle kept past its entity still has a bag to show, a new one each time: one cached now would
+        // never be forgotten.
+        std::optional<uint64_t> current;
+        if (!Entity::NamesEntity(networkId, current) || current != incarnation) {
+            return make().As<v8::Object>();
+        }
+        return Entity::GetCached(
+            isolate, WrapperCache::Family::StateBag, networkId, {Entity::WrappedAs<StateBag>(), incarnation},
+            [&](v8::Local<v8::Object> cached) {
+                const StateBag *bag = v8pp::class_<StateBag>::unwrap_object(isolate, cached);
+                return bag != nullptr && bag->GetIncarnation() == incarnation;
+            },
+            make)
+            .As<v8::Object>();
     }
 
     void StateBag::UnregisterIsolate(v8::Isolate *isolate) {

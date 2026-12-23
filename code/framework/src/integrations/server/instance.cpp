@@ -91,6 +91,12 @@ namespace Framework::Integrations::Server {
         constexpr const char *kUnidentifiedReason = "Your client could not be identified. Update it and try again.";
         constexpr double kTickHitchWarnIntervalMs = 1000.0;
 
+        // Ticks that each took longer than their interval, one after the other for this long, are said: no single
+        // one is a hitch, but a server in that state ticks slower than it is set to and leaves its scripts only
+        // the turn they are owed between two ticks (Utils::WorldLock).
+        constexpr double kTickOverrunWarnAfterMs    = 1000.0;
+        constexpr double kTickOverrunWarnIntervalMs = 10000.0;
+
         // The default 15.6 ms Windows sleep quantum would hold the tick to ~32 Hz. Restored on every
         // exit from Run(), unwinding included.
         struct TimerResolutionScope {
@@ -343,8 +349,11 @@ namespace Framework::Integrations::Server {
         hooks.round = [this] {
             ScriptRound();
         };
-        hooks.runUntil = [this](std::chrono::steady_clock::time_point until) {
-            return _scriptingModule->RunScriptsUntil(until);
+        hooks.runUntil = [this](std::chrono::steady_clock::time_point until, std::chrono::steady_clock::duration slice) {
+            return _scriptingModule->RunScriptsUntil(until, slice);
+        };
+        hooks.wake = [this] {
+            _scriptingModule->InterruptScripts();
         };
         _scriptThread->Start(std::move(hooks));
         std::string scriptingError;
@@ -420,6 +429,10 @@ namespace Framework::Integrations::Server {
             });
             replication->SetOnEntityDestroyed([resourceManager](uint64_t networkId) {
                 resourceManager->OnEntityDestroyed(networkId);
+            });
+            // Not through that callback, which a game may replace with its own.
+            replication->GetWorld().WithFlecs([](flecs::world &world) {
+                Framework::Scripting::Builtins::Entity::ForgetDestroyed(world);
             });
         }
 
@@ -1121,7 +1134,7 @@ namespace Framework::Integrations::Server {
         v8::Local<v8::Context> context = scope.Context();
 
         std::vector<v8::Local<v8::Value>> args;
-        args.push_back(WrapScriptPlayer(isolate, senderNetworkId));
+        args.push_back(ScriptPlayer(isolate, senderNetworkId));
 
         // The payload is untrusted. Parse it under a TryCatch: v8 rejects (and schedules an exception
         // for) inputs like too-deeply-nested JSON, so on any failure drop the whole event — continuing
@@ -1138,6 +1151,12 @@ namespace Framework::Integrations::Server {
         }
 
         resourceManager->GetEvents().EmitClient(isolate, context, eventName, args);
+    }
+
+    v8::Local<v8::Value> Instance::ScriptPlayer(v8::Isolate *isolate, uint64_t networkId) {
+        return Framework::Scripting::Builtins::Player::WrapPlayer(isolate, networkId, [&]() {
+            return WrapScriptPlayer(isolate, networkId);
+        });
     }
 
     v8::Local<v8::Value> Instance::WrapScriptPlayer(v8::Isolate *isolate, uint64_t networkId) {
@@ -1833,14 +1852,14 @@ namespace Framework::Integrations::Server {
 
         for (const Voice::TalkingChange &change : _voiceTalkingChanges) {
             if (const std::optional<uint64_t> networkId = networkIdOf(change.guid)) {
-                std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(isolate, *networkId)};
+                std::vector<v8::Local<v8::Value>> args {ScriptPlayer(isolate, *networkId)};
                 resourceManager->GetEvents().EmitReserved(isolate, context, change.talking ? "playerVoiceStart" : "playerVoiceStop", args);
             }
         }
 
         for (const Voice::TierChange &change : _voiceTierChanges) {
             if (const std::optional<uint64_t> networkId = networkIdOf(change.guid)) {
-                std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(isolate, *networkId), v8pp::to_v8(isolate, static_cast<uint32_t>(change.tier))};
+                std::vector<v8::Local<v8::Value>> args {ScriptPlayer(isolate, *networkId), v8pp::to_v8(isolate, static_cast<uint32_t>(change.tier))};
                 resourceManager->GetEvents().EmitReserved(isolate, context, "playerVoiceTierChange", args);
             }
         }
@@ -2048,7 +2067,10 @@ namespace Framework::Integrations::Server {
             const auto end      = std::chrono::steady_clock::now();
             const double tickMs = std::chrono::duration<double, std::milli>(end - start).count();
             tick.totalMs        = tickMs;
-            _lastTick           = tick;
+            // A wait still going on is in it: scripts that never get the world cannot say so themselves.
+            tick.scriptsWaitedMs = std::chrono::duration<double, std::milli>(_scriptThread->TakeLongestWaitForWorld()).count();
+            FW_PROFILE_PLOT("server.scriptsWaitedMs", tick.scriptsWaitedMs);
+            _lastTick = tick;
             if (tickMs >= kTickHitchWarnMs) {
                 ++_suppressedHitches;
                 if (std::chrono::duration<double, std::milli>(end - _lastHitchWarnAt).count() >= kTickHitchWarnIntervalMs) {
@@ -2056,6 +2078,26 @@ namespace Framework::Integrations::Server {
                     _lastHitchWarnAt   = end;
                     _suppressedHitches = 0;
                 }
+            }
+
+            const double budgetMs = Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval);
+            if (tickMs > budgetMs) {
+                if (_overrunTicks++ == 0) {
+                    _overrunSince = start;
+                }
+                _overrunScriptsWaitedMs = std::max(_overrunScriptsWaitedMs, tick.scriptsWaitedMs);
+                const double overrunMs  = std::chrono::duration<double, std::milli>(end - _overrunSince).count();
+                if (overrunMs >= kTickOverrunWarnAfterMs && std::chrono::duration<double, std::milli>(end - _lastOverrunWarnAt).count() >= kTickOverrunWarnIntervalMs) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)
+                        ->warn("Server ticks have overrun their {:.1f} ms budget for {:.1f} s ({} in a row), so the server ticks slower than it is set to. The last took {:.1f} ms: {}. Scripts waited up to {:.0f} ms for the world", budgetMs, overrunMs / 1000.0, _overrunTicks,
+                            tickMs, tick.Describe(), _overrunScriptsWaitedMs);
+                    _lastOverrunWarnAt      = end;
+                    _overrunScriptsWaitedMs = 0.0;
+                }
+            }
+            else {
+                _overrunTicks           = 0;
+                _overrunScriptsWaitedMs = 0.0;
             }
 
             // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
@@ -2073,7 +2115,6 @@ namespace Framework::Integrations::Server {
         const TimerResolutionScope timerResolution;
         while (_initialized && !_stopRequested) {
             Update();
-            std::this_thread::yield();
         }
 
         if (_stopRequested) {

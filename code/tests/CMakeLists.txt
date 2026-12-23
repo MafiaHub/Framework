@@ -4,6 +4,20 @@
 add_executable(FrameworkTests
         framework_ut.cpp
         ../framework/src/voice/client/mixer.cpp
+        # The voice path from packets to audio and back: Opus and the jitter buffer, with no device
+        # and no network, so a simulated connection drives the real thing.
+        ../framework/src/voice/client/speaker_stream.cpp
+        ../framework/src/voice/client/voice_uplink.cpp
+        ../framework/src/voice/client/voice_streams.cpp
+        ../framework/src/voice/client/spatial_mix.cpp
+        ../framework/src/voice/client/voice_transport.cpp
+        # The voice client itself, on devices of the test's own (voice_test_devices.cpp) in place of
+        # audio_device.cpp and miniaudio: no microphone, and a sound card that is a thread.
+        ../framework/src/voice/client/voice_client.cpp
+        ../framework/src/voice/client/frame_signal.cpp
+        ../framework/src/voice/client/audio_thread_priority.cpp
+        ../framework/src/voice/client/noise_suppressor.cpp
+        voice_test_devices.cpp
         ../framework/src/gui/resources/resource_path.cpp
         ../framework/src/gui/resources/mime.cpp
         ../framework/src/gui/resources/resource_stream.cpp
@@ -34,7 +48,7 @@ if(WIN32)
         ../framework/src/gui/backend/view_texture_d3d12.cpp
         ../framework/src/external/imgui/dx12_textures.cpp
         ../framework/src/external/epic/manifest.cpp)
-    target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui)
+    target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui avrt)
     # As for FrameworkClient: imgui's D3D12 backend is x64-only.
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_compile_definitions(FrameworkTests PRIVATE FW_IMGUI_DX12)
@@ -51,6 +65,7 @@ endif()
 
 target_include_directories(FrameworkTests PRIVATE . ../framework/src)
 target_link_libraries(FrameworkTests Framework FrameworkServer libnode)
+target_link_libraries(FrameworkTests SpeexDSP::SpeexDSP MafiaNet::opus MafiaNet::rnnoise)
 
 # Not a test: what a server tick's replication costs as players gather (see the file). Build it in
 # RelWithDebInfo or Release.
@@ -66,6 +81,13 @@ add_executable(FrameworkValueTransferBench bench/value_transfer_bench.cpp)
 target_include_directories(FrameworkValueTransferBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkValueTransferBench Framework FrameworkServer libnode)
 target_compile_definitions(FrameworkValueTransferBench PRIVATE NODE_WANT_INTERNALS=1)
+
+# Not a test: what the scripting layer's hot paths cost, from starting a runtime to wrapping an entity
+# (see the file). Build it in RelWithDebInfo or Release.
+add_executable(FrameworkScriptingBench bench/scripting_bench.cpp)
+target_include_directories(FrameworkScriptingBench PRIVATE ../framework/src)
+target_link_libraries(FrameworkScriptingBench Framework FrameworkServer libnode)
+target_compile_definitions(FrameworkScriptingBench PRIVATE NODE_WANT_INTERNALS=1 FW_SCRIPTING_BENCH_RESOURCES="${CMAKE_CURRENT_BINARY_DIR}/scripting_bench_resources")
 
 # Not a test: what a log call costs its caller while the outputs keep up, fall behind and stall (see the
 # file). Build it in RelWithDebInfo or Release.
@@ -93,7 +115,9 @@ endif()
 # the client runtime in its own process.
 add_executable(FrameworkClientScriptingTests client_scripting_ut.cpp
     # Fonts.register's checks, without the atlas it hands families to.
-    ../framework/src/integrations/client/scripting/builtins/fonts.cpp)
+    ../framework/src/integrations/client/scripting/builtins/fonts.cpp
+    # The transport half of the client, as for FrameworkTests: a client's world to wrap entities from.
+    ../framework/src/networking/network_client.cpp)
 target_include_directories(FrameworkClientScriptingTests PRIVATE . ../framework/src)
 if(WIN32)
     # Key.bind dispatch, without linking the rest of FrameworkClient.

@@ -26,6 +26,10 @@
 #include <vector>
 
 namespace Framework::Voice {
+    VoiceServer::VoiceServer() {
+        _voice.SetFrameLifetime(kFrameLifetimeMs);
+    }
+
     bool VoiceServer::Init(Networking::NetworkServer *server) {
         if (server == nullptr || server->GetPeer() == nullptr) {
             return false;
@@ -45,6 +49,7 @@ namespace Framework::Voice {
             OnVoiceFrame(packet);
         });
         _voice.SetOrderingChannels(Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceFrames), Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceControl));
+        _voice.SetRelayBatching(kRelayBatchMs);
         server->GetPeer()->AttachPlugin(&_voice);
         _attached = true;
 
@@ -83,6 +88,7 @@ namespace Framework::Voice {
         _talkerStarted       = false;
         _relayTableBuiltAtMs = 0;
         _talking.clear();
+        _lastFrameAtMs.clear();
         _talkingChanges.clear();
         _tierAppliedAtMs.clear();
         _pendingTiers.clear();
@@ -122,6 +128,7 @@ namespace Framework::Voice {
 
         for (const auto &[talker, arrivedAtMs] : _arrivalsTaken) {
             MarkTalking(talker, arrivedAtMs);
+            _lastFrameAtMs[talker] = arrivedAtMs;
             _relayTableDirty |= _speakers.insert(talker).second;
         }
         _arrivalsTaken.clear();
@@ -163,7 +170,9 @@ namespace Framework::Voice {
         _speakerScratch.clear();
         _speakerScratch.reserve(_speakers.size());
         for (const uint64_t speaker : _speakers) {
-            _speakerScratch.push_back({speaker, _talking.contains(speaker)});
+            const auto last   = _lastFrameAtMs.find(speaker);
+            const bool recent = last != _lastFrameAtMs.end() && (nowMs - last->second) <= static_cast<int64_t>(kRelaySlotHoldMs);
+            _speakerScratch.push_back({speaker, _talking.contains(speaker), recent});
         }
         _router.ComputeRelayTable(_speakerScratch, _tableScratch);
 
@@ -245,6 +254,7 @@ namespace Framework::Voice {
             _arrivals.erase(guid);
         }
         _talking.erase(guid);
+        _lastFrameAtMs.erase(guid);
         _speakers.erase(guid);
         _tierAppliedAtMs.erase(guid);
         _pendingTiers.erase(guid);
@@ -283,10 +293,10 @@ namespace Framework::Voice {
 
     void VoiceServer::SetMaxTalkersPerListener(uint32_t count) {
         const std::lock_guard lock(_mutex);
-        // Allowed, since a project may have its reasons, but said: past its decoders a client
-        // drops whoever arrives last, which is the choice this cap exists to make for it.
-        if (count == 0 || count >= kMaxDecodedTalkers) {
-            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Voice relays up to {} talkers per listener, but a client decodes {} at most", count == 0 ? "any number of" : std::to_string(count), kMaxDecodedTalkers);
+        // Allowed, since a project may have its reasons, but said: a cap decides who each
+        // listener loses, and that differs from one listener to the next.
+        if (count != 0) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Voice relays at most {} talkers to a listener: in a larger crowd, who is heard depends on who listens", count);
         }
         _router.SetMaxTalkersPerListener(count);
         InvalidateRecipients();

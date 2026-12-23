@@ -85,8 +85,8 @@ MODULE(voice_router, {
         Framework::Voice::VoiceRouter router;
         router.SetPlayerPosition(1, glm::vec3(0, 0, 0));
 
-        // Comfortably more than kMaxAudibleTalkers, which is a client mixer slot count and
-        // must not bound what the router returns.
+        // Comfortably more than any mixer ever had slots for: nothing bounds what the router
+        // returns.
         constexpr uint64_t kListeners = 20;
         for (uint64_t i = 2; i < 2 + kListeners; i++) {
             router.SetPlayerPosition(i, glm::vec3(static_cast<float>(i % 5), 0, 0));
@@ -449,7 +449,7 @@ MODULE(voice_router, {
 
     IT("caps every listener in a crowd, and only by distance among those in range", {
         Framework::Voice::VoiceRouter router;
-        router.SetMaxTalkersPerListener(Framework::Voice::kMaxRelayedTalkers);
+        router.SetMaxTalkersPerListener(8);
         std::vector<Framework::Voice::VoiceRouter::Speaker> speakers;
         // 400 players on a 20 x 20 grid two metres apart: everyone has dozens in range.
         for (uint64_t i = 0; i < 400; i++) {
@@ -461,7 +461,7 @@ MODULE(voice_router, {
         router.ComputeRelayTable(speakers, table);
 
         for (uint64_t listener = 1; listener <= 400; listener++) {
-            EQUALS(TalkersReaching(table, listener), static_cast<size_t>(Framework::Voice::kMaxRelayedTalkers));
+            EQUALS(TalkersReaching(table, listener), static_cast<size_t>(8));
         }
         // Whoever stands right next to a listener is among those it hears.
         EQUALS(Hears(table, 1, 2), true);
@@ -501,11 +501,32 @@ MODULE(voice_router, {
         EQUALS(TalkersReaching(table, 100), static_cast<size_t>(20));
     });
 
-    IT("caps by default at kMaxRelayedTalkers, which leaves the client a decoder free", {
+    IT("has no cap by default: a listener is sent everyone in range, however many talk", {
+        // A cap made what a listener heard depend on who else stood near them: in a class of
+        // thirty the lecturer came and went from the top eight of the listeners far from him,
+        // while a listener next to him heard him whole.
         Framework::Voice::VoiceRouter router;
-        EQUALS(router.GetMaxTalkersPerListener(), Framework::Voice::kMaxRelayedTalkers);
-        EQUALS(Framework::Voice::kMaxRelayedTalkers >= Framework::Voice::kMaxAudibleTalkers, true);
-        EQUALS(Framework::Voice::kMaxRelayedTalkers < Framework::Voice::kMaxDecodedTalkers, true);
+        EQUALS(router.GetMaxTalkersPerListener(), 0u);
+        EQUALS(Framework::Voice::kMaxRelayedTalkers, 0u);
+
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(6, 0, 0));
+        std::vector<Framework::Voice::VoiceRouter::Speaker> speakers {{1, true, true}};
+        for (uint64_t classmate = 2; classmate <= 30; classmate++) {
+            router.SetPlayerPosition(classmate, glm::vec3(1.0f + 0.1f * static_cast<float>(classmate), 1, 0));
+            speakers.push_back({classmate, true, true});
+        }
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(TalkersReaching(table, 100), static_cast<size_t>(30));
+        EQUALS(Hears(table, 100, 1), true);
+        EQUALS(router.WasLastRelayTableCapped(), false);
+
+        // And the lecturer pausing, or not, changes nothing for anyone.
+        speakers[0] = {1, false, false};
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(Hears(table, 100, 1), true);
     });
 
     IT("keeps a talker a listener already hears against a newcomer only a little nearer", {
@@ -563,6 +584,61 @@ MODULE(voice_router, {
         EQUALS(Hears(table, 100, 2), true);
         EQUALS(Hears(table, 100, 3), false);
         EQUALS(Hears(table, 100, 4), false);
+    });
+
+    IT("keeps a speaker between two words ahead of nearer ones who have long been silent", {
+        // A sentence has pauses longer than the talking timeout. Losing the slot in each one to
+        // whoever stands nearer and once spoke cut the start of every phrase that followed.
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, false, false}, {2, false, true}}, table);
+
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 1), false);
+    });
+
+    IT("gives a speaker talking now a slot ahead of one between two words, however near", {
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(1);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(1, 0, 0));
+        router.SetPlayerPosition(2, glm::vec3(5, 0, 0));
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable({{1, false, true}, {2, true, true}}, table);
+
+        EQUALS(Hears(table, 100, 2), true);
+        EQUALS(Hears(table, 100, 1), false);
+    });
+
+    IT("keeps a lecturer through their pauses in a room of nearer speakers who have gone quiet, under a cap", {
+        // The reported case: a class around a teacher. Every classmate has spoken once, stands
+        // nearer the listener than the teacher does, and there are more of them than slots.
+        Framework::Voice::VoiceRouter router;
+        router.SetMaxTalkersPerListener(8);
+        router.SetPlayerPosition(100, glm::vec3(0, 0, 0));
+        router.SetPlayerPosition(1, glm::vec3(6, 0, 0));
+        std::vector<Framework::Voice::VoiceRouter::Speaker> speakers {{1, true, true}};
+        for (uint64_t classmate = 2; classmate < 2 + 12; classmate++) {
+            router.SetPlayerPosition(classmate, glm::vec3(1.0f + 0.2f * static_cast<float>(classmate), 1, 0));
+            speakers.push_back({classmate, false, false});
+        }
+
+        Framework::Voice::VoiceRouter::RelayTable table;
+        router.ComputeRelayTable(speakers, table);
+        EQUALS(Hears(table, 100, 1), true);
+
+        // Between two words: no longer talking, still mid-sentence.
+        speakers[0].talking = false;
+        for (int pass = 0; pass < 4; pass++) {
+            router.ComputeRelayTable(speakers, table);
+            EQUALS(Hears(table, 100, 1), true);
+        }
     });
 
     IT("ranks talkers by each listener's own distance", {

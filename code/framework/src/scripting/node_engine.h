@@ -15,6 +15,7 @@
 
 #include "engine.h"
 #include "function_references.h"
+#include "isolate_data.h"
 #include "node_runtime.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
@@ -22,12 +23,13 @@
 #include <node.h>
 #include <uv.h>
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <memory>
-#include <shared_mutex>
+#include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace Framework::Scripting {
@@ -112,8 +114,27 @@ namespace Framework::Scripting {
          * as it is ready instead of at the next tick. The server calls this in place of sleeping between ticks. It starts
          * no script in the last millisecond and sleeps that out, and returns early while an uncaught error waits in
          * DrainPendingErrors(), so the error is handled before its runtime runs again.
+         *
+         * With a `slice`, it also returns once runtimes have had work for that long since it was called, for a caller
+         * that has other things to look at between scripts; waiting with nothing to run still lasts until `deadline`.
+         * Interrupt() ends either.
          */
-        void RunUntil(std::chrono::steady_clock::time_point deadline);
+        void RunUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice = std::chrono::steady_clock::duration::max());
+
+        /**
+         * Any thread: makes the RunUntil() in progress return without waiting out its deadline, or the next one
+         * return at once. For whoever has just given the engine's thread something else to do.
+         */
+        void Interrupt();
+
+        /**
+         * The threads libuv's pool gets (file system, DNS, crypto and zlib work of every runtime) on a machine with
+         * `hardwareThreads` of them, 0 when that is unknown: twice as many, between 8 and 64. Init() sets
+         * UV_THREADPOOL_SIZE to it unless the variable is already in the environment, whatever its value.
+         * The variable it sets is the process's: scripts see it as process.env.UV_THREADPOOL_SIZE and child processes
+         * inherit it.
+         */
+        static int IoThreadsFor(unsigned hardwareThreads) noexcept;
 
         /**
          * Pending uncaught error from process.on('uncaughtException') or
@@ -198,6 +219,11 @@ namespace Framework::Scripting {
          * @return The runtime, or null with the reason in `error`.
          */
         std::unique_ptr<NodeRuntime> CreateRuntime(std::string &error) const;
+
+        // Where the process's environments come from, for tests. After the first Init() in the process.
+        NodeSetupSource &GetSetupSource() const {
+            return *_setupSource;
+        }
 
         /**
          * Get the Node.js environment.
@@ -322,6 +348,8 @@ namespace Framework::Scripting {
 
         static std::unique_ptr<node::MultiIsolatePlatform> _platform;
         static std::shared_ptr<node::InitializationResult> _initResult;
+        // What every environment in the process is made from, the engine's own first: they all start the same way.
+        static std::unique_ptr<NodeSetupSource> _setupSource;
         static bool _platformInitialized;
 
         // Before the runtimes, which report to it until they are destroyed.
@@ -352,9 +380,12 @@ namespace Framework::Scripting {
 
         // One runtime per running resource, and the isolate each one owns.
         std::map<std::string, std::unique_ptr<ResourceRuntime>, std::less<>> _resourceRuntimes;
-        // Changed where resources start and stop, and asked by every thread that opens a scope on the engine
-        // (GetIsolate, GetContext): under this mutex, held for the table only.
-        mutable std::shared_mutex _runtimeByIsolateMutex;
+        // The resource runtime an isolate is, kept in the isolate: asked by every thread that opens a scope on the
+        // engine (GetIsolate, GetContext) about the isolate it is inside. Null for another engine's.
+        ResourceRuntime *EnteredRuntime(v8::Isolate *isolate) const;
+        static IsolateLocal<ResourceRuntime> &RuntimesByIsolate();
+        // The same by address, for an isolate the asker is not inside and that may have gone.
+        mutable std::mutex _runtimeByIsolateMutex;
         std::unordered_map<v8::Isolate *, ResourceRuntime *> _runtimeByIsolate;
 
         // Runtimes stopped while script was running; destroyed at the next tick.
@@ -377,6 +408,14 @@ namespace Framework::Scripting {
         // The loops this tick's poll found I/O ready in.
         std::vector<NodeRuntime *> _ioReady;
 #endif
+
+        // Set by Interrupt(), taken by the RunUntil() it ends.
+        std::atomic<bool> _interrupted {false};
+        // The runtime Interrupt() wakes: the engine's own, from when it can run until it is taken down.
+        std::mutex _wakeMutex;
+        NodeRuntime *_wakeTarget = nullptr;
+        // Signalled by Interrupt(), for a wait that is on no loop (SleepUntil).
+        std::condition_variable _wakeSignal;
 
         RunGate *_runGate = nullptr;
         // The gate turned the engine away during a wait or between runtimes: it no longer has the world.

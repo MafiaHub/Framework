@@ -80,6 +80,8 @@ namespace ReplicationTest {
     };
 } // namespace ReplicationTest
 
+#ifndef FW_REPLICATION_RIGS_ONLY
+
 MODULE(replication, {
     IT("admits a viewer by its filter: only, except and the followed player", {
         const MafiaNet::PeerGuid a = MafiaNet::ToPeerGuid(MafiaNet::RakNetGUID(1));
@@ -116,6 +118,19 @@ MODULE(replication, {
         EQUALS(followed.Admits(a), true);
         EQUALS(followed == followed, true);
         EQUALS(followed == open, false);
+    });
+
+    IT("runs a server system a mod put in MafiaNet's send phase", {
+        int ran = 0;
+        TestWorld::Server server(false);
+        server.manager->RegisterProtocol([&ran](flecs::world &world) {
+            world.system("Test::InTheSendPhase").kind<MafiaNet::ecs::SendPhase>().run([&ran](flecs::iter &) {
+                ++ran;
+            });
+        });
+        server.manager->Start();
+        server.manager->Update();
+        EQUALS(ran, 1);
     });
 
     IT("interpolates a transform along the short arc, and keeps going past the ends", {
@@ -526,3 +541,5 @@ MODULE(replication, {
         EQUALS(admitted, true);
     });
 });
+
+#endif // FW_REPLICATION_RIGS_ONLY

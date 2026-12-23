@@ -28,10 +28,11 @@
 
 namespace Framework::Scripting::Builtins {
     namespace {
-        // Pull the optional { author, color } out of an options object argument.
-        void ReadOptions(v8::Isolate *isolate, v8::Local<v8::Value> value, std::string &author, uint32_t &color) {
+        // Pull the optional { author, color } out of an options object argument. False when it threw: a Color with
+        // a component that is no number.
+        bool ReadOptions(v8::Isolate *isolate, v8::Local<v8::Value> value, std::string &author, uint32_t &color) {
             if (value.IsEmpty() || !value->IsObject()) {
-                return;
+                return true;
             }
             auto ctx                   = isolate->GetCurrentContext();
             v8::Local<v8::Object> opts = value.As<v8::Object>();
@@ -44,11 +45,16 @@ namespace Framework::Scripting::Builtins {
                 if (c->IsNumber()) {
                     color = c->Uint32Value(ctx).FromMaybe(0u);
                 }
-                else if (auto *col = v8pp::class_<Color>::unwrap_object(isolate, c)) {
+                else if (ValueClasses::IsInstance(isolate, c, ValueClasses::Kind::Color)) {
+                    double components[ValueClasses::kMaxComponents];
+                    if (!ValueClasses::Read(isolate, c, ValueClasses::Kind::Color, components)) {
+                        return false;
+                    }
                     // Pack a Color into Chat's 0xRRGGBBAA layout.
-                    color = col->toRGBA();
+                    color = Color::FromComponents(components).toRGBA();
                 }
             }
+            return true;
         }
 
         // Returns false when the network peer is unavailable so the caller can throw a state error.
@@ -111,7 +117,9 @@ namespace Framework::Scripting::Builtins {
         std::string author;
         uint32_t color = 0;
         if (info.Length() >= 2) {
-            ReadOptions(isolate, info[1], author, color);
+            if (!ReadOptions(isolate, info[1], author, color)) {
+                return;
+            }
         }
         if (!Send(v8pp::from_v8<std::string>(isolate, info[0]), author, color, MafiaNet::UNASSIGNED_RAKNET_GUID, true)) {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "Chat.sendToAll: network peer unavailable")));
@@ -139,7 +147,9 @@ namespace Framework::Scripting::Builtins {
         std::string author;
         uint32_t color = 0;
         if (info.Length() >= 3) {
-            ReadOptions(isolate, info[2], author, color);
+            if (!ReadOptions(isolate, info[2], author, color)) {
+                return;
+            }
         }
         if (!Send(v8pp::from_v8<std::string>(isolate, info[1]), author, color, MafiaNet::ToGuid(owner), false)) {
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, "Chat.sendToPlayer: network peer unavailable")));

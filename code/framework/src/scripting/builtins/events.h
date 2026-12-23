@@ -13,12 +13,14 @@
 
 #include "../value_transfer.h"
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +51,43 @@ namespace Framework::Scripting::Builtins {
         v8::Isolate *isolate = nullptr;
 
         explicit CollectedHandler(const EventHandler &handler): callback(handler.isolate, handler.callback), resourceName(handler.resourceName), isolate(handler.isolate) {}
+    };
+
+    // The handlers picked for one emission, in the order they are called: the first few on the emitter's stack,
+    // since most events have one or two.
+    class CollectedHandlers final {
+      public:
+        CollectedHandlers()                                     = default;
+        CollectedHandlers(const CollectedHandlers &)            = delete;
+        CollectedHandlers &operator=(const CollectedHandlers &) = delete;
+
+        void Add(const EventHandler &handler) {
+            if (_count < kInline) {
+                _fixed[_count].emplace(handler);
+            }
+            else {
+                _more.emplace_back(handler);
+            }
+            ++_count;
+        }
+
+        size_t size() const {
+            return _count;
+        }
+
+        bool empty() const {
+            return _count == 0;
+        }
+
+        CollectedHandler &operator[](size_t index) {
+            return index < kInline ? *_fixed[index] : _more[index - kInline];
+        }
+
+      private:
+        static constexpr size_t kInline = 4;
+        std::array<std::optional<CollectedHandler>, kInline> _fixed;
+        std::vector<CollectedHandler> _more;
+        size_t _count = 0;
     };
 
     /**
@@ -205,28 +244,28 @@ namespace Framework::Scripting::Builtins {
 
         // Snapshot (callback, resourceName) pairs for an event, consuming once handlers, so
         // dispatch runs outside the table lock.
-        std::vector<CollectedHandler> CollectHandlers(const std::string &eventName, const std::string &targetResource, HandlerScope scope);
+        void CollectHandlers(const std::string &eventName, const std::string &targetResource, HandlerScope scope, CollectedHandlers &handlersToCall);
 
         // Internal registration helper
         void RegisterHandler(v8::Isolate *isolate, ResourceManager *manager, std::string_view eventName, v8::Local<v8::Function> handler, bool once, HandlerScope scope);
 
         // Internal emit helper - returns Promise
-        v8::Local<v8::Promise> EmitInternal(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &eventName, const std::vector<v8::Local<v8::Value>> &args, const std::string &targetResource = "", HandlerScope scope = HandlerScope::Global);
+        v8::Local<v8::Promise> EmitInternal(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &eventName, std::span<const v8::Local<v8::Value>> args, const std::string &targetResource = "", HandlerScope scope = HandlerScope::Global);
         // An emit from a thread that is not the script thread (a server's tick thread raising an event from an RPC
         // handler). Handlers never run there: the arguments are copied out of the caller's isolate and the emit
         // itself runs on the script thread. `sync` waits for it and returns whether no handler vetoed, and false when the
         // event could not be raised at all; without it the call returns at once (true) and nothing of the handlers
         // comes back.
-        bool EmitFromOtherThread(v8::Isolate *isolate, const std::string &eventName, const std::vector<v8::Local<v8::Value>> &args, const std::string &targetResource, HandlerScope scope, bool sync);
+        bool EmitFromOtherThread(v8::Isolate *isolate, const std::string &eventName, std::span<const v8::Local<v8::Value>> args, const std::string &targetResource, HandlerScope scope, bool sync);
 
         // Calls every handler and settles `resolver` once they all have: rejected with an AggregateError of the failures
         // in handler order, else resolved. Each failure is logged under its handler's resource as it happens.
-        void DispatchHandlers(v8::Isolate *isolate, v8::Local<v8::Context> context, std::vector<CollectedHandler> &handlers, const std::vector<v8::Local<v8::Value>> &args, const std::string &eventName, v8::Local<v8::Promise::Resolver> resolver, const char *aggregateErrorMessage);
+        void DispatchHandlers(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandlers &handlers, std::span<const v8::Local<v8::Value>> args, const std::string &eventName, v8::Local<v8::Promise::Resolver> resolver, const char *aggregateErrorMessage);
 
         // Calls one handler and returns what it returned, or empty with the exception caught by the caller's TryCatch.
         // `copied` holds the arguments copied out of the emitter, made on the first handler in another isolate. A
         // handler running past the resource monitor's threshold is reported under `eventName`.
-        v8::MaybeLocal<v8::Value> InvokeHandler(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandler &handler, const std::vector<v8::Local<v8::Value>> &args, std::optional<std::vector<TransferredValue>> &copied, std::string_view eventName);
+        v8::MaybeLocal<v8::Value> InvokeHandler(v8::Isolate *isolate, v8::Local<v8::Context> context, CollectedHandler &handler, std::span<const v8::Local<v8::Value>> args, std::optional<std::vector<TransferredValue>> &copied, std::string_view eventName);
 
         // An emission's handlers that have not settled yet, and what they failed with so far.
         struct PendingEmission;

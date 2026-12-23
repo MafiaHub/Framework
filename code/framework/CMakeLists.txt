@@ -14,6 +14,7 @@ set(FRAMEWORK_SRC
     src/utils/task_scheduler.cpp
     src/utils/thread_budget.cpp
     src/utils/world_lock.cpp
+    src/utils/stack_thread.cpp
     src/utils/command_listener.cpp
     src/utils/command_processor.cpp
     src/utils/crypto.cpp
@@ -43,11 +44,14 @@ set(FRAMEWORK_SRC
     # JavaScript scripting engine base and builtins (used by both client and server)
     # Note: node_engine.cpp and v8_engine.cpp are in OBJECT libraries due to special compile flags
     src/scripting/engine.cpp
+    src/scripting/isolate_data.cpp
     src/scripting/script_gate.cpp
     src/scripting/value_transfer.cpp
     src/scripting/function_references.cpp
     src/scripting/resource_monitor.cpp
     src/scripting/builtins/builtins.cpp
+    src/scripting/builtins/wrapper_cache.cpp
+    src/scripting/builtins/value_classes.cpp
     src/scripting/builtins/vector2.cpp
     src/scripting/builtins/vector3.cpp
     src/scripting/builtins/vector4.cpp
@@ -133,7 +137,14 @@ set(FRAMEWORK_CLIENT_SRC
 
     src/voice/client/mixer.cpp
     src/voice/client/audio_device.cpp
+    src/voice/client/audio_thread_priority.cpp
+    src/voice/client/frame_signal.cpp
     src/voice/client/noise_suppressor.cpp
+    src/voice/client/spatial_mix.cpp
+    src/voice/client/speaker_stream.cpp
+    src/voice/client/voice_streams.cpp
+    src/voice/client/voice_transport.cpp
+    src/voice/client/voice_uplink.cpp
     src/voice/client/voice_client.cpp
 )
 
@@ -267,6 +278,14 @@ endif()
 # Custom defines
 target_compile_definitions(Framework PUBLIC MG_ENABLE_LOG=0)
 
+# The Framework's major version, for wire changes that must not ship before a major bump (the
+# build token compares only the major; see NetworkPeer::BuildToken).
+string(REGEX MATCH "^[0-9]+" FW_VERSION_MAJOR "${FW_VERSION}")
+if(NOT FW_VERSION_MAJOR)
+    message(FATAL_ERROR "VERSION '${FW_VERSION}' does not start with a major version number")
+endif()
+target_compile_definitions(Framework PUBLIC FW_VERSION_MAJOR=${FW_VERSION_MAJOR})
+
 # The headers need C++23, so the requirement travels with the targets: a consumer that sets
 # CXX_STANDARD lower on one of its own targets is raised to C++23 instead of slipping past
 # fw_sdk_check_abi(), which only sees the directory-wide CMAKE_CXX_STANDARD.
@@ -328,7 +347,7 @@ option(FW_NODE_INSPECTOR "Enable Node.js inspector for script debugging" OFF)
 if(LIBNODE_AVAILABLE)
     # This is separate because it needs NODE_WANT_INTERNALS and libuv headers which
     # cause Windows SDK errno conflicts (EINVAL/ERANGE undefined) when applied to PCH.
-    add_library(FrameworkNodeEngine OBJECT src/scripting/node_engine.cpp src/scripting/node_runtime.cpp)
+    add_library(FrameworkNodeEngine OBJECT src/scripting/node_engine.cpp src/scripting/node_runtime.cpp src/scripting/node_setup.cpp)
 
     # Apply the same shared dependencies as Framework
     target_include_directories(FrameworkNodeEngine PUBLIC
@@ -442,6 +461,11 @@ if(WIN32)
     # Voice capture/playback. PUBLIC on the miniaudio side, so the feature-trimming defines
     # and the include directory reach anything that pulls in the voice client.
     target_link_libraries(FrameworkClient miniaudio)
+    # The voice capture thread's MMCSS registration (voice/client/audio_thread_priority.cpp).
+    target_link_libraries(FrameworkClient avrt)
+    # What voice is coded and played through: Opus as MafiaNet builds it, and speexdsp's jitter
+    # buffer (voice/client/speaker_stream.h).
+    target_link_libraries(FrameworkClient MafiaNet::opus SpeexDSP::SpeexDSP)
 
     # FrameworkClient-specific includes (Windows graphics, hooking, external services)
     target_include_directories(FrameworkClient PRIVATE
@@ -558,6 +582,14 @@ if(WIN32)
         target_link_options(FrameworkServer INTERFACE "/DEF:$<TARGET_PROPERTY:FrameworkServer,FW_NODE_API_DEF>")
         set_property(TARGET FrameworkServer APPEND PROPERTY INTERFACE_LINK_DEPENDS "$<BUILD_INTERFACE:${LIBNODE_NODE_API_DEF}>")
         install(FILES "${LIBNODE_NODE_API_DEF}" DESTINATION "${FW_SDK_SHARE_ARCH_DIR}")
+    endif()
+
+    # A server's tick thread is its main thread, and script runs there too, in that thread's own runtime. V8 lets a
+    # script go 984 KB down its thread's stack, and the linker gives the main thread 1 MB: every executable linking
+    # FrameworkServer reserves what the script threads are given instead (Utils::StackThread::kScriptStackBytes).
+    # Reserved, not committed, and also what a thread created without a size reserves.
+    if(TARGET FrameworkServer AND MSVC)
+        target_link_options(FrameworkServer INTERFACE "/STACK:4194304")
     endif()
 endif()
 

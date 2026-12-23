@@ -29,7 +29,8 @@
 // NetworkClient: the identity a client sends in its connection request, the server's request callback,
 // and each way a request ends -- refused with a reason, kept waiting with status then accepted, left by
 // the client, accepted by default. The build token rides the same request and is checked first: all of
-// it happens before the connection exists, which is the point.
+// it happens before the connection exists, which is the point. A binary that only needs the rig leaves the module
+// out (FW_REPLICATION_RIGS_ONLY), here and in replication_ut.h.
 class ConnectionAdmissionRig {
   public:
     struct Observed {
@@ -143,6 +144,8 @@ class ConnectionAdmissionRig {
         server->Shutdown();
     }
 };
+
+#ifndef FW_REPLICATION_RIGS_ONLY
 
 MODULE(connection_admission, {
     using Rig = ConnectionAdmissionRig;
@@ -337,3 +340,5 @@ MODULE(connection_admission, {
         EQUALS(rig.seen.requests.size(), 1u);
     });
 });
+
+#endif // FW_REPLICATION_RIGS_ONLY

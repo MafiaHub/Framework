@@ -35,9 +35,22 @@ namespace {
     // Script started this close to the next tick could run into it.
     constexpr auto kRunMargin = std::chrono::milliseconds(1);
 
+    // RunUntil's wait over the loops: longer than the first, it stops the second short of its time.
+    constexpr int64_t kCoarseWaitMs  = 4;
+    constexpr int64_t kPreciseWaitMs = 2;
+
     // The off-thread runtime of a thread that bound none.
     constexpr std::string_view kDefaultOffThreadRuntime = "tick";
     constexpr size_t kOffThreadRuntimesReserved         = 8;
+
+    // What every runtime but the engine's own is made with. The engine's own environment holds the inspector and the
+    // process state. File descriptors opened through fs.open() are tracked so freeing the environment closes them, as
+    // it does every other handle.
+    constexpr auto kRuntimeFlags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
+
+    // Engines that are initialised: the setup source they share keeps its spare environment while there is one.
+    // Engines are initialised and shut down on one thread, so neither this nor StopSpare() is reached by two at once.
+    size_t gInitializedEngines = 0;
 
     // Which off-thread runtime this thread bound, and in which engine's set: an engine that went away, or shut down,
     // leaves a set no later one has, so what is left here of it names nothing.
@@ -114,6 +127,7 @@ namespace Framework::Scripting {
 
     std::unique_ptr<node::MultiIsolatePlatform> NodeEngine::_platform   = nullptr;
     std::shared_ptr<node::InitializationResult> NodeEngine::_initResult = nullptr;
+    std::unique_ptr<NodeSetupSource> NodeEngine::_setupSource           = nullptr;
     bool NodeEngine::_platformInitialized                               = false;
 
     NodeEngine::NodeEngine(const NodeEngineOptions &options): _options(options) {}
@@ -148,6 +162,14 @@ namespace Framework::Scripting {
             return ScriptingError::SCRIPTING_ENGINE_INIT_FAILED;
         }
 
+        // From the first resource on, each runtime's environment is made while the one before it runs.
+        _setupSource->KeepSpare(kRuntimeFlags);
+        ++gInitializedEngines;
+
+        {
+            std::lock_guard lock(_wakeMutex);
+            _wakeTarget = _runtime.get();
+        }
         _initialized = true;
         return ScriptingError::SCRIPTING_NONE;
     }
@@ -214,15 +236,40 @@ namespace Framework::Scripting {
             ResourceMonitor::SetCurrent(nullptr);
         }
 
+        {
+            std::lock_guard lock(_wakeMutex);
+            _wakeTarget = nullptr;
+        }
         // Stops the environment with no V8 scope held, then disposes the isolate (embedtest.cc order).
         _runtime.reset();
 
+        // While V8 is certain to be there: nothing of the process tears it down before its last engine is gone.
+        if (--gInitializedEngines == 0) {
+            _setupSource->StopSpare();
+        }
+
         _initialized = false;
+    }
+
+    int NodeEngine::IoThreadsFor(unsigned hardwareThreads) noexcept {
+        const unsigned known = hardwareThreads == 0 ? 4U : hardwareThreads;
+        return static_cast<int>(std::clamp(known * 2U, 8U, 64U));
     }
 
     bool NodeEngine::InitializeNode() {
         if (_platformInitialized) {
             return true;
+        }
+
+        // Before anything of Node runs: libuv reads the variable when its pool is first used, and never again. One the
+        // operator set stays as it is, empty or invalid included: UV_ENOBUFS is a value too long for the buffer.
+        // Sized from what the process may use: its affinity and, on Linux, its cgroup's CPU quota.
+        char ioThreads[16];
+        size_t ioThreadsSize = sizeof(ioThreads);
+        if (uv_os_getenv("UV_THREADPOOL_SIZE", ioThreads, &ioThreadsSize) == UV_ENOENT) {
+            if (uv_os_setenv("UV_THREADPOOL_SIZE", std::to_string(IoThreadsFor(uv_available_parallelism())).c_str()) != 0) {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("The size of libuv's thread pool could not be set; it keeps libuv's default of 4 threads");
+            }
         }
 
         // Build args from options
@@ -252,6 +299,7 @@ namespace Framework::Scripting {
         _platform = node::MultiIsolatePlatform::Create(std::max(_options.platformThreads, 1));
         v8::V8::InitializePlatform(_platform.get());
         v8::V8::Initialize();
+        _setupSource = std::make_unique<NodeSetupSource>(_platform.get(), _initResult->args(), _initResult->exec_args());
 
         _platformInitialized = true;
 
@@ -269,14 +317,11 @@ namespace Framework::Scripting {
             error = "Node.js platform not initialized";
             return nullptr;
         }
-        // The engine's own environment holds the inspector and the process state. File descriptors opened through
-        // fs.open() are tracked so freeing the environment closes them, as it does every other handle.
-        const auto flags = static_cast<node::EnvironmentFlags::Flags>(node::EnvironmentFlags::kNoCreateInspector | node::EnvironmentFlags::kTrackUnmanagedFds);
-        return NodeRuntime::Create(_platform.get(), _initResult->args(), _initResult->exec_args(), flags, kRuntimeBootstrap, error);
+        return NodeRuntime::Create(*_setupSource, _platform.get(), kRuntimeFlags, kRuntimeBootstrap, error);
     }
 
     bool NodeEngine::CreateEnvironment() {
-        _runtime = NodeRuntime::Create(_platform.get(), _initResult->args(), _initResult->exec_args(), node::EnvironmentFlags::kDefaultFlags, kRuntimeBootstrap, _lastError);
+        _runtime = NodeRuntime::Create(*_setupSource, _platform.get(), node::EnvironmentFlags::kDefaultFlags, kRuntimeBootstrap, _lastError);
         if (!_runtime) {
             return false;
         }
@@ -342,7 +387,7 @@ namespace Framework::Scripting {
             v8::HandleScope handleScope(isolate);
             v8::Local<v8::Context> context = _runtime->GetContext();
             v8::Context::Scope contextScope(context);
-            const auto callbackScope = OpenCallbackScope(isolate);
+            const Framework::Scripting::CallbackScopeGuard callbackScope(isolate);
             _interruptDrainFn.Get(isolate)->Call(context, v8::Undefined(isolate), 0, nullptr).FromMaybe(v8::Local<v8::Value>());
         }
 #endif
@@ -473,15 +518,38 @@ namespace Framework::Scripting {
         }
     }
 
-    void NodeEngine::RunUntil(std::chrono::steady_clock::time_point deadline) {
+    void NodeEngine::Interrupt() {
+        _interrupted.store(true, std::memory_order_release);
+        // The engine's own loop gets something to run, which is what the wait over the loops is for.
+        std::lock_guard lock(_wakeMutex);
+        if (_wakeTarget != nullptr) {
+            _wakeTarget->Wake();
+        }
+        _wakeSignal.notify_all();
+    }
+
+    void NodeEngine::RunUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice) {
         using Clock       = std::chrono::steady_clock;
         _gateLost         = false;
         const auto stopAt = deadline - kRunMargin;
+        // Until when runtimes are started; a wait with nothing to run goes on to stopAt.
+        const auto entered = Clock::now();
+        const auto workEnd = slice < stopAt - entered ? entered + slice : stopAt;
+        // Interrupted, or out of its slice: the caller is not kept for the rest of the deadline.
+        bool cutShort = false;
+        // An interrupt means "do not wait", not "do not run": the pass it is found on still runs what is ready
+        // within the slice, and is the last. A caller that is interrupted before every call (a task posted while
+        // it ran the last one) would otherwise run its runtimes only in its rounds.
+        bool lastPass = false;
         // Which runtimes have work now: a completion on their loop, or a timer, immediate or callback due. Kept across
         // rounds.
         std::vector<ResourceRuntime *> due;
 #ifdef _WIN32
         while (_initialized && _runtime && _pendingErrors.empty() && !_gateLost) {
+            if (_interrupted.exchange(false, std::memory_order_acq_rel)) {
+                lastPass = true;
+                cutShort = true;
+            }
             const auto now = Clock::now();
             if (now >= stopAt) {
                 break;
@@ -492,20 +560,36 @@ namespace Framework::Scripting {
             // Each loop's watcher signals the schedule when a completion reaches the loop's port, so the wait is for
             // that or the next timer. What woke it is found on the next round.
             if (due.empty()) {
+                if (lastPass) {
+                    break;
+                }
                 WaitForWork(next);
                 continue;
             }
-            RunReady(due, generation, stopAt);
+            if (now >= workEnd) {
+                cutShort = true;
+                break;
+            }
+            RunReady(due, generation, workEnd);
+            if (lastPass) {
+                break;
+            }
         }
 #else
         // Every loop's backend fd, readable while the loop has I/O to run.
         std::vector<ResourceRuntime *> watched;
         std::vector<pollfd> fds;
         while (_initialized && _runtime && _pendingErrors.empty() && !_gateLost && Clock::now() < stopAt) {
+            if (_interrupted.exchange(false, std::memory_order_acq_rel)) {
+                lastPass = true;
+                cutShort = true;
+            }
             const uint64_t generation = _runtimesGeneration;
             const auto now            = Clock::now();
             // How long until the next runtime has something due, if nothing has now.
             int64_t waitMs = std::max<int64_t>(0, std::chrono::ceil<std::chrono::milliseconds>(stopAt - now).count());
+            // Whether the wait ends at a script's timer rather than at the deadline.
+            bool waitsOnTimer = false;
             due.clear();
             watched.clear();
             fds.clear();
@@ -521,7 +605,11 @@ namespace Framework::Scripting {
                     return;
                 }
                 if (dueAt != Clock::time_point::max()) {
-                    waitMs = std::min<int64_t>(waitMs, std::chrono::ceil<std::chrono::milliseconds>(dueAt - now).count());
+                    const int64_t untilDue = std::chrono::ceil<std::chrono::milliseconds>(dueAt - now).count();
+                    if (untilDue < waitMs) {
+                        waitMs       = untilDue;
+                        waitsOnTimer = true;
+                    }
                 }
                 watched.push_back(entry);
                 fds.push_back({runtime.GetBackendFd(), POLLIN, 0});
@@ -534,7 +622,11 @@ namespace Framework::Scripting {
             }
 
             // Wait only while nothing is ready; I/O is still picked up between rounds of a runtime that stays busy.
-            const bool idle = due.empty();
+            const bool idle = due.empty() && !lastPass;
+            if (!due.empty() && now >= workEnd) {
+                cutShort = true;
+                break;
+            }
             // A loop's backend fd is readable while the loop has I/O to run, and polling it consumes nothing. With no
             // fd to wait on, sleep instead: some macOS releases return from poll() at once for zero fds.
             if (fds.empty()) {
@@ -543,6 +635,13 @@ namespace Framework::Scripting {
                 }
             }
             else {
+                // A long timeout is honoured late, in proportion to its length: poll() for 10 ms returned 0.9 ms late
+                // on macOS and 1.7 ms late on Linux in a virtual machine (not measured on Linux hardware), and
+                // 0.2 and 0.8 ms late with the wait split here. For a timer, then, all but the end of a long wait
+                // first, and the end on the next round: one more wake-up for each such wait.
+                if (idle && waitsOnTimer && waitMs > kCoarseWaitMs) {
+                    waitMs -= kPreciseWaitMs;
+                }
                 // Only a wait gives the world up: a poll that returns at once is not worth the handoff.
                 const bool waits = idle && waitMs > 0;
                 if (waits) {
@@ -576,11 +675,16 @@ namespace Framework::Scripting {
                     }
                 }
             }
-            RunReady(due, generation, stopAt);
+            RunReady(due, generation, workEnd);
+            if (lastPass) {
+                break;
+            }
         }
 #endif
-        if (_pendingErrors.empty() && !_gateLost) {
+        if (_pendingErrors.empty() && !_gateLost && !cutShort) {
             SleepUntil(deadline);
+            // The interrupt that ended this sleep, or came too late to, has ended the call.
+            _interrupted.store(false, std::memory_order_release);
         }
     }
 
@@ -641,8 +745,14 @@ namespace Framework::Scripting {
                 break;
             }
         }
-#endif
         std::this_thread::sleep_until(until);
+#else
+        // Interrupt() ends this wait as it ends the one over the loops; the flag is left for the caller.
+        std::unique_lock lock(_wakeMutex);
+        _wakeSignal.wait_until(lock, until, [this] {
+            return _interrupted.load(std::memory_order_acquire);
+        });
+#endif
     }
 
 #ifdef _WIN32
@@ -678,12 +788,11 @@ namespace Framework::Scripting {
         for (NodeRuntime *runtime : _ready) {
             ResourceRuntime *entry = nullptr;
             if (runtime != _runtime.get()) {
-                const std::shared_lock guard(_runtimeByIsolateMutex);
-                const auto it = _runtimeByIsolate.find(runtime->GetIsolate());
-                if (it == _runtimeByIsolate.end() || it->second->exited || it->second->retired) {
+                // Not entered, but the runtime is this thread's to free: its isolate is there to be read.
+                entry = EnteredRuntime(runtime->GetIsolate());
+                if (entry == nullptr || entry->exited || entry->retired) {
                     continue;
                 }
-                entry = it->second;
             }
             // One executing further up the stack cannot run its loop, and is not waited on either.
             if (!runtime->GetIsolate()->IsInUse()) {
@@ -855,11 +964,8 @@ namespace Framework::Scripting {
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         // A resource's runtime the caller is inside comes first, on any thread: one started from the tick thread
         // is set up there.
-        if (current != nullptr) {
-            const std::shared_lock guard(_runtimeByIsolateMutex);
-            if (_runtimeByIsolate.contains(current)) {
-                return current;
-            }
+        if (current != nullptr && EnteredRuntime(current) != nullptr) {
+            return current;
         }
         if (NodeRuntime *offThread = OffThreadRuntimeFor(current)) {
             return offThread->GetIsolate();
@@ -873,14 +979,8 @@ namespace Framework::Scripting {
         }
         v8::Isolate *current = v8::Isolate::TryGetCurrent();
         if (current != nullptr) {
-            // The caller is inside that runtime, so it is not freed under it once the table is let go.
-            ResourceRuntime *entered = nullptr;
-            {
-                const std::shared_lock guard(_runtimeByIsolateMutex);
-                const auto it = _runtimeByIsolate.find(current);
-                entered       = it != _runtimeByIsolate.end() ? it->second : nullptr;
-            }
-            if (entered != nullptr) {
+            // The caller is inside that runtime, so it is not freed under it.
+            if (const ResourceRuntime *entered = EnteredRuntime(current)) {
                 return entered->runtime->GetContext();
             }
         }
@@ -934,8 +1034,9 @@ namespace Framework::Scripting {
             node::Stop(env);
         });
 
+        RuntimesByIsolate().Set(isolate, runtime);
         {
-            const std::unique_lock guard(_runtimeByIsolateMutex);
+            const std::lock_guard lock(_runtimeByIsolateMutex);
             _runtimeByIsolate[isolate] = runtime;
         }
         _resourceRuntimes[resourceName] = std::move(entry);
@@ -997,8 +1098,9 @@ namespace Framework::Scripting {
         }
         Builtins::UnregisterAll(isolate);
         ClearScriptingCatalog(isolate);
+        RuntimesByIsolate().Erase(isolate);
         {
-            const std::unique_lock guard(_runtimeByIsolateMutex);
+            const std::lock_guard lock(_runtimeByIsolateMutex);
             _runtimeByIsolate.erase(isolate);
         }
         _monitor.Untrack(isolate);
@@ -1041,9 +1143,24 @@ namespace Framework::Scripting {
     }
 
     std::string NodeEngine::GetResourceForIsolate(v8::Isolate *isolate) const {
-        const std::shared_lock guard(_runtimeByIsolateMutex);
+        // The caller is inside `isolate`, or on the thread that destroys runtimes: nothing else keeps the entry alive.
+        if (isolate == v8::Isolate::TryGetCurrent()) {
+            const ResourceRuntime *runtime = EnteredRuntime(isolate);
+            return runtime != nullptr ? runtime->resourceName : std::string();
+        }
+        const std::lock_guard lock(_runtimeByIsolateMutex);
         const auto it = _runtimeByIsolate.find(isolate);
         return it != _runtimeByIsolate.end() ? it->second->resourceName : std::string();
+    }
+
+    IsolateLocal<NodeEngine::ResourceRuntime> &NodeEngine::RuntimesByIsolate() {
+        static IsolateLocal<ResourceRuntime> runtimes;
+        return runtimes;
+    }
+
+    NodeEngine::ResourceRuntime *NodeEngine::EnteredRuntime(v8::Isolate *isolate) const {
+        ResourceRuntime *runtime = RuntimesByIsolate().Find(isolate);
+        return runtime != nullptr && runtime->engine == this ? runtime : nullptr;
     }
 
     NodeRuntime *NodeEngine::GetResourceRuntime(const std::string &resourceName) const {

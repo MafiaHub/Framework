@@ -3,6 +3,28 @@ name: Test Build
 on:
     push:
          branches: [ 'develop' ]
+         # The same list as for pull requests below. A push that cannot change the build tests
+         # nothing: a release commit only moves VERSION, and what it tags was tested in its PR.
+         paths:
+           - '**'
+           - '!**.md'
+           - '!docs/**'
+           - '!types/**'
+           - '!.github/**'
+           - '.github/workflows/build-test.yml'
+           - '!.claude/**'
+           - '!.cursor/**'
+           - '!.idea/**'
+           - '!.cursorignore'
+           - '!.clang-format'
+           - '!.clang-tidy'
+           - '!.editorconfig'
+           - '!Folder.DotSettings'
+           - '!CMakeSettings.json'
+           - '!LICENSE.txt'
+           - '!NOTICE.txt'
+           - '!VERSION'
+           - '!mise.toml'
     pull_request:
          branches: [ 'develop' ]
          # Skip PRs that cannot change the build. This is a denylist on purpose: a file nobody
@@ -167,12 +189,12 @@ jobs:
     env:
       # The MafiaNet release whose ThreadSanitizer archive is used, and that archive's SHA-256. They
       # follow MAFIANET_PIN_VERSION in cmake/MafiaNetPin.cmake: raise them together.
-      MAFIANET_VERSION: 1.1.1
-      MAFIANET_TSAN_SHA256: eb2a5baf9229955723756a48ae3f3ad1e56a1589926e07fe109d1eeb4f75bb5d
+      MAFIANET_VERSION: 1.2.0
+      MAFIANET_TSAN_SHA256: 6ab1c5a0e47d2d261b09d6ff2f65b1b45ef958a5728d65de4925a9ecae338fa2
       # Modules that start V8 (server_*, resource*, node_*, engine and the rest of scripting) are
       # left out: libnode is not instrumented. A term selects every module whose name contains it,
       # so each one here is also a module's whole name, which the run step checks.
-      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions
+      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions,voice_capture
       NO_COLOR: 1
     steps:
       - name: Checkout repository

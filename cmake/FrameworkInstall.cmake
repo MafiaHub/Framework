@@ -245,6 +245,7 @@ include(\"\${_fw_sdk_arch_config}\")
         "${_gen_dir}/entry/FrameworkConfig.cmake"
         "${_gen_dir}/FrameworkConfigVersion.cmake"
         "${_cmake_dir}/FrameworkAbi.cmake"
+        "${_cmake_dir}/FindSpeexDSP.cmake"
         "${_cmake_dir}/FrameworkRuntime.cmake"
         "${_cmake_dir}/FrameworkSetup.cmake"
         "${_cmake_dir}/FrameworkBinaryIdentity.cmake"

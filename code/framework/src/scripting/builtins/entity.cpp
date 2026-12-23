@@ -131,8 +131,7 @@ namespace Framework::Scripting::Builtins {
                 auto rotationGetter = v8::FunctionTemplate::New(isolate, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
                     auto *self = v8pp::class_<Entity>::unwrap_object(info.GetIsolate(), info.This());
                     if (self) {
-                        auto &quatCls = Quaternion::GetClass(info.GetIsolate());
-                        info.GetReturnValue().Set(quatCls.import_external(info.GetIsolate(), new Quaternion(self->GetRotation())));
+                        info.GetReturnValue().Set(Quaternion::NewInstance(info.GetIsolate(), self->GetRotation().quat()));
                     }
                 });
                 auto rotationSetter = v8::FunctionTemplate::New(isolate, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
@@ -140,14 +139,18 @@ namespace Framework::Scripting::Builtins {
                     if (!self || info.Length() < 1)
                         return;
 
-                    auto *vec = v8pp::class_<Vector3>::unwrap_object(info.GetIsolate(), info[0]);
-                    if (vec) {
-                        self->SetRotationFromEuler(*vec);
+                    // A vector or quaternion with a component that is no number is refused by Read's own TypeError.
+                    double components[ValueClasses::kMaxComponents];
+                    if (ValueClasses::IsInstance(info.GetIsolate(), info[0], ValueClasses::Kind::Vector3)) {
+                        if (ValueClasses::Read(info.GetIsolate(), info[0], ValueClasses::Kind::Vector3, components)) {
+                            self->SetRotationFromEuler(Vector3::FromComponents(components));
+                        }
                         return;
                     }
-                    auto *quat = v8pp::class_<Quaternion>::unwrap_object(info.GetIsolate(), info[0]);
-                    if (quat) {
-                        self->SetRotationFromQuaternion(*quat);
+                    if (ValueClasses::IsInstance(info.GetIsolate(), info[0], ValueClasses::Kind::Quaternion)) {
+                        if (ValueClasses::Read(info.GetIsolate(), info[0], ValueClasses::Kind::Quaternion, components)) {
+                            self->SetRotationFromQuaternion(Quaternion::FromComponents(components));
+                        }
                         return;
                     }
                     ThrowTypeError(info.GetIsolate(), "rotation must be a Vector3 (euler degrees) or Quaternion");
@@ -225,6 +228,93 @@ namespace Framework::Scripting::Builtins {
             return std::nullopt;
         }
         return replication->GetWorld().Incarnation(networkId);
+    }
+
+    bool Entity::IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId) {
+        return IsWrapperOf(isolate, object, networkId, IncarnationOf(networkId));
+    }
+
+    bool Entity::IsWrapperOf(v8::Isolate *isolate, v8::Local<v8::Object> object, uint64_t networkId, std::optional<uint64_t> incarnation) {
+        GetClass(isolate);
+        const Entity *handle = v8pp::class_<Entity>::unwrap_object(isolate, object);
+        return handle != nullptr && handle->GetId() == networkId && handle->GetIncarnation() == incarnation;
+    }
+
+    v8::Local<v8::Value> Entity::WrapWith(v8::Isolate *isolate, uint64_t networkId, fu2::function_view<v8::Local<v8::Value>()> make) {
+        std::optional<uint64_t> incarnation;
+        if (!NamesEntity(networkId, incarnation)) {
+            return make();
+        }
+        // Any Entity handle will do, which is a request of its own.
+        static char anyEntity = 0;
+        return GetCached(
+            isolate, WrapperCache::Family::Entity, networkId, {&anyEntity, incarnation},
+            [&](v8::Local<v8::Object> cached) {
+                return IsWrapperOf(isolate, cached, networkId, incarnation);
+            },
+            make);
+    }
+
+    bool Entity::NamesEntity(uint64_t networkId, std::optional<uint64_t> &incarnation) {
+        incarnation.reset();
+        auto *replication = CoreModules::GetReplication();
+        if (replication == nullptr) {
+            return false;
+        }
+        const flecs::entity_t named = replication->GetWorld().Incarnation(networkId);
+        if (replication->IsServer()) {
+            incarnation = named;
+        }
+        return named != 0;
+    }
+
+    v8::Local<v8::Value> Entity::GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
+        return GetCached(isolate, family, networkId, WrapperCache::Request {}, fits, make);
+    }
+
+    v8::Local<v8::Value> Entity::GetCached(v8::Isolate *isolate, WrapperCache::Family family, uint64_t networkId, const WrapperCache::Request &request, fu2::function_view<bool(v8::Local<v8::Object>)> fits, fu2::function_view<v8::Local<v8::Value>()> make) {
+        bool made                        = false;
+        const v8::Local<v8::Value> given = WrapperCache::Get(isolate, family, networkId, request, fits, [&]() {
+            made = true;
+            return make();
+        });
+        std::optional<uint64_t> incarnation;
+        if (made && !NamesEntity(networkId, incarnation)) {
+            WrapperCache::Forget(networkId);
+        }
+        return given;
+    }
+
+    void Entity::ForgetDestroyed(flecs::world &world) {
+        static constexpr const char *kDestroyed = "fw::Scripting::WrapperDestroyed";
+        if (world.lookup(kDestroyed)) {
+            return;
+        }
+        // An observer of its own, as the world's is: the callback a game sets (SetOnEntityDestroyed) is the game's.
+        world.observer<const Networking::Replication::EntityType>(kDestroyed).event(flecs::OnRemove).each([](flecs::entity entity, const Networking::Replication::EntityType &) {
+            if (const uint64_t id = Networking::Replication::IdOf(entity)) {
+                WrapperCache::Forget(id);
+            }
+        });
+    }
+
+    void Entity::ForgetStreamedOut(flecs::world &world) {
+        static constexpr const char *kGone = "fw::Scripting::WrapperGone";
+        if (world.lookup(kGone)) {
+            return;
+        }
+        // Out of view is out for a script (World::Find no longer answers), though the entity is drawn a
+        // little longer; one deleted without that step (a disconnect) goes by its Remote.
+        world.observer<const MafiaNet::ecs::Remote>("fw::Scripting::WrapperLeaving").with<MafiaNet::ecs::Despawning>().event(flecs::OnAdd).each([](flecs::entity, const MafiaNet::ecs::Remote &remote) {
+            WrapperCache::Forget(remote.networkId);
+        });
+        world.observer<const MafiaNet::ecs::Remote>(kGone).event(flecs::OnRemove).each([](flecs::entity entity, const MafiaNet::ecs::Remote &remote) {
+            // A despawning one was forgotten as it left, and nothing has been kept for it since. The entity may
+            // be back in view by now, as a new one with the same id, and what is kept under that id is its.
+            if (!entity.has<MafiaNet::ecs::Despawning>()) {
+                WrapperCache::Forget(remote.networkId);
+            }
+        });
     }
 
     Entity::Held Entity::Resolve() const {
