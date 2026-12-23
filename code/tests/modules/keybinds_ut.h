@@ -24,13 +24,15 @@
 #include <initializer_list>
 
 namespace KeybindTests {
+    inline int heldKey = 0;
+
     class FocusedInput final: public Framework::Input::WindowInput {
       protected:
         bool HasFocus() const override {
             return true;
         }
-        bool ReadKeyDown(int) const override {
-            return false;
+        bool ReadKeyDown(int key) const override {
+            return key == heldKey;
         }
     };
 
@@ -50,7 +52,9 @@ namespace KeybindTests {
                                  "globalThis.bindBoth = () => { Key.bind('wheelup', 'both', rec); Key.bind('wheeldown', 'both', rec); };"
                                  "globalThis.bindSelfUnbind = () => { const h = (k, s) => { rec(k, s); Key.unbind('wheeldown', h); }; Key.bind('wheeldown', 'both', h); };"
                                  "globalThis.bindRebind = () => { const h = (k, s) => { rec(k, s); Key.unbind('wheeldown', h); Key.bind('wheeldown', h); }; Key.bind('wheeldown', h); };"
-                                 "globalThis.bindGate = () => Key.bind('wheelup', (k, s) => { rec(k, s); closeGate(); });";
+                                 "globalThis.bindGate = () => Key.bind('wheelup', (k, s) => { rec(k, s); closeGate(); });"
+                                 "globalThis.bindAliases = () => { Key.bind('-', 'both', rec); Key.bind('Minus', 'both', rec); };"
+                                 "globalThis.unbindAliases = () => { if (Key.unbind('minus') !== true || Key.unbind('-') !== false) throw Error('unbind missed an alias'); };";
 } // namespace KeybindTests
 
 MODULE(keybinds, {
@@ -119,6 +123,14 @@ MODULE(keybinds, {
             input.ProcessEvent(nullptr, WM_SETFOCUS, 0, 0);
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
             EQUALS(engine.Execute("expect('wheelup:down'); reset();"), true);
+
+            // Aliases are one key: each handler hears the name it was bound with, and either name unbinds both.
+            EQUALS(engine.Execute("bindAliases();"), true);
+            KeybindTests::heldKey = FW_KEY_OEM_MINUS;
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            KeybindTests::heldKey = 0;
+            Framework::Integrations::Client::Scripting::Builtins::Keybinds::Update();
+            EQUALS(engine.Execute("expect('-:down,minus:down,-:up,minus:up'); unbindAliases();"), true);
 
             Framework::Integrations::Client::Scripting::Builtins::Keybinds::Shutdown();
             manager.StopAll();

@@ -25,8 +25,9 @@ Key.getLabel(key) -> string
   second argument (`bind(key, handler)`) defaults the state to `"down"`.
 - **`unbind(key, state?, handler?)`** — removes binds for `key`. With no
   filters it removes every handler on that key. Pass `state` and/or the exact
-  `handler` function to narrow what is removed. Returns `true` if anything was
-  removed.
+  `handler` function to narrow what is removed. Aliases name the same key, so
+  `unbind("minus")` removes a bind made with `"-"`. Returns `true` if anything
+  was removed.
 - **`isDown(key)`** — the live physical state of a key, for polling inside your
   own loop. Returns `false` whenever binds are suppressed (see *When binds
   fire* below).
