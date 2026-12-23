@@ -55,7 +55,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             std::string resourceName;
             State state;
             uint32_t boundNotch = 0;     // wheel notches up to this one predate the bind
-            bool boundHeld      = false; // so does the press in progress, which the bucket has yet to see
+            bool boundHeld      = false; // so does the press in progress, until the key is seen up
         };
 
         struct Bucket {

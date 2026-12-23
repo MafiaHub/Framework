@@ -224,7 +224,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             entry.resourceName = resourceName;
             entry.state        = state;
             entry.boundNotch   = _dispatchNotch ? *_dispatchNotch : GetLastWheelNotch();
-            entry.boundHeld    = !bucket.prevDown && IsKeyDown(vk);
+            // prevDown too: Update() may have queued a press for this tick that is already over.
+            entry.boundHeld = bucket.prevDown || IsKeyDown(vk);
             bucket.handlers.push_back(std::move(entry));
         }
 
