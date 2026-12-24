@@ -79,7 +79,9 @@ namespace Framework::GUI::CEF {
         commandLine->AppendSwitch("disable-pdf-extension");
         commandLine->AppendSwitch("disable-spell-checking");
         commandLine->AppendSwitch("disable-component-update");
-        AppendFeatures(commandLine, "disable-features", "WebUSB,WebHID");
+        // HardwareMediaKeyHandling makes a page that plays media over 5 s a player in the system's media
+        // controls, with the media keys. Under CrossOver that registration faults, and the pump with it.
+        AppendFeatures(commandLine, "disable-features", "WebUSB,WebHID,HardwareMediaKeyHandling");
         // The network service runs in this process. Out of process it is the one
         // unsandboxed child Chromium puts in a kill-on-close job, and the one
         // helper that opens sockets, which is what job policies and security
