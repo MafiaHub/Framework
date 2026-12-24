@@ -1294,7 +1294,7 @@ namespace Framework::Launcher {
             return false;
         }
 
-        auto gameExeHandle = std::ifstream(Utils::StringUtils::WideToNormal(_gamePath), std::ios::binary | std::ios::ate);
+        auto gameExeHandle = std::ifstream(std::filesystem::path(_gamePath), std::ios::binary | std::ios::ate);
         if (!gameExeHandle.good()) {
             MessageBoxA(nullptr, "Failed to find the game executable", _config.name.c_str(), MB_ICONERROR);
             return false;
