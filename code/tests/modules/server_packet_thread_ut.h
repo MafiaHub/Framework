@@ -38,6 +38,7 @@
 #include <v8pp/convert.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -46,6 +47,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -144,6 +146,8 @@ namespace ServerPacketThreadTest {
         double eventLimits[4] = {-1.0, -1.0, -1.0, -1.0};
         // Set before Start to replace the byte limit on script events: rate, burst.
         double eventByteLimits[2] = {-1.0, -1.0};
+        // Set before Start to replace the limit on every message a client sends: rate, burst, flood rate.
+        std::optional<std::array<uint32_t, 3>> messageLimits;
         // Connection requests one address may make at once; high, since every test client shares one.
         double attemptBurst = 1000.0;
         // Client script events that got past the limit to where scripts handle them.
@@ -430,6 +434,11 @@ namespace ServerPacketThreadTest {
                 opts.clientEventBurst      = eventLimits[1];
                 opts.clientEventFloodRate  = eventLimits[2];
                 opts.clientEventFloodBurst = eventLimits[3];
+            }
+            if (messageLimits) {
+                opts.messageRate      = (*messageLimits)[0];
+                opts.messageBurst     = (*messageLimits)[1];
+                opts.messageFloodRate = (*messageLimits)[2];
             }
             if (eventByteLimits[0] >= 0.0) {
                 opts.clientEventByteRate  = eventByteLimits[0];
@@ -1268,7 +1277,9 @@ MODULE(server_packet_thread, {
 
     IT("runs one connection's handlers in the order they were sent", {
         ServerPacketThreadTest::Server server;
-        const bool up = server.Start("fw_packet_thread_order");
+        // The burst below is far past what a client may send; what is looked at is the order.
+        server.messageLimits = {0u, 0u, 0u};
+        const bool up        = server.Start("fw_packet_thread_order");
         EQUALS(up, true);
         if (!up) {
             break;
@@ -1667,6 +1678,39 @@ MODULE(server_packet_thread, {
         LESSEREQ(server.clientEvents.load(), 24);
         // Nobody else pays for it.
         bystander.Emit("poke");
+        bystander.Send<ServerPacketThreadTest::Ping>(3);
+        EQUALS(Pump(server, {&bystander}, [&] {
+            return !bystander.pongs.empty();
+        }),
+            true);
+        EQUALS(bystander.disconnected, false);
+        server.Stop();
+    });
+
+    IT("drops a client that floods RPCs, and leaves the others alone", {
+        ServerPacketThreadTest::Server server;
+        server.messageLimits = {50u, 100u, 300u};
+        const bool up        = server.Start("fw_packet_thread_rpc_flood");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client flooder;
+        ServerPacketThreadTest::Client bystander;
+        const bool in = Join(server, flooder) && Join(server, bystander, {&flooder});
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        for (uint32_t i = 0; i < 2000; ++i) {
+            flooder.Send<ServerPacketThreadTest::Note>(i);
+        }
+        EQUALS(Pump(server, {&flooder, &bystander}, [&] {
+            return flooder.disconnected;
+        }),
+            true);
+        STREQUALS(flooder.disconnectReason.c_str(), "Too many messages sent to the server.");
+        GREATER(server.Net()->RPCsRateLimited(), uint64_t {0});
         bystander.Send<ServerPacketThreadTest::Ping>(3);
         EQUALS(Pump(server, {&bystander}, [&] {
             return !bystander.pongs.empty();

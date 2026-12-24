@@ -18,6 +18,8 @@
 #include <mafianet/guid_util.h>
 #include <mafianet/message_identifiers.h>
 
+#include <mafianet/get_time.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -31,6 +33,9 @@ namespace Framework::Networking {
         // How long Shutdown() blocks to flush the disconnection notification to connected peers, in
         // ms. Larger than the client's because the server broadcasts to every connection.
         constexpr unsigned int kShutdownBlockDurationMs = 1000;
+
+        // What a client dropped for flooding is told.
+        constexpr const char *kMessageFloodReason = "Too many messages sent to the server.";
     } // namespace
 
     uint64_t Sender::Avatar() const {
@@ -60,6 +65,9 @@ namespace Framework::Networking {
             if (DrainStopped()) {
                 return;
             }
+            if (!AdmitRPC(identifier, packet->guid)) {
+                return;
+            }
             const auto start = std::chrono::steady_clock::now();
             // A handler that throws loses its own packet and nothing else: left to unwind through
             // RakPeer::Receive it would end the packet thread, and the process with it. Its handles
@@ -75,6 +83,57 @@ namespace Framework::Networking {
             }
             NoteHandlerTime(identifier, std::chrono::steady_clock::now() - start);
         });
+    }
+
+    void NetworkServer::SetMessageLimit(uint32_t rate, uint32_t burst, uint32_t floodRate) {
+        MafiaNet::InboundRateLimit limit;
+        limit.messages_per_second = rate;
+        // A burst without a rate to refill it is not a valid limit.
+        limit.burst            = rate != 0 ? burst : 0;
+        limit.flood_per_second = floodRate;
+        limit.flood_action     = MafiaNet::FloodAction::Disconnect;
+        // MafiaNet sends the reason as it is given: encoded as KickPlayer does, the client reads it as a kick.
+        DisconnectPayload payload;
+        payload.reason       = static_cast<uint32_t>(DisconnectionReason::KICKED_CUSTOM);
+        payload.customReason = kMessageFloodReason;
+        MafiaNet::BitStream reason;
+        payload.Serialize(&reason, true);
+        limit.flood_reason.assign(reinterpret_cast<const char *>(reason.GetData()), reason.GetNumberOfBytesUsed());
+
+        _messageLimit = limit;
+        _peer->SetInboundRateLimit(limit);
+        _replicationManager->ConfigureServer([&limit](MafiaNet::ecs::ServerConfig &config) {
+            config.messageRateLimit = limit;
+        });
+    }
+
+    bool NetworkServer::AdmitRPC(RPC::Identifier identifier, MafiaNet::RakNetGUID guid) {
+        if (!_messageLimit.enabled()) {
+            return true;
+        }
+        MessageBudget &budget = _messageBudgets[guid.g];
+        if (budget.closing) {
+            return false;
+        }
+        const auto verdict = budget.limiter.OnMessage(_messageLimit, MafiaNet::GetTimeUS());
+        if (verdict == MafiaNet::InboundRateLimiter::Verdict::Accept) {
+            return true;
+        }
+        _rpcsRateLimited.fetch_add(1, std::memory_order_relaxed);
+        if (verdict == MafiaNet::InboundRateLimiter::Verdict::Flood) {
+            budget.closing = true;
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Dropping {}: it sent more than {} RPCs within a second, last one RPC {:016x}", MafiaNet::to_string(guid), _messageLimit.flood_per_second, identifier.digest);
+            _peer->CloseConnectionForFlood(guid, _messageLimit.flood_reason);
+            return false;
+        }
+        ++_rpcsRateLimitedSinceWarning;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= _nextRateLimitWarning) {
+            Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Dropped {} RPC(s) over the message limit, last one RPC {:016x} from {}", _rpcsRateLimitedSinceWarning, identifier.digest, guid.g);
+            _rpcsRateLimitedSinceWarning = 0;
+            _nextRateLimitWarning        = now + std::chrono::seconds(1);
+        }
+        return false;
     }
 
     void NetworkServer::NoteHandlerTime(RPC::Identifier identifier, std::chrono::steady_clock::duration elapsed) {
@@ -315,6 +374,7 @@ namespace Framework::Networking {
     }
 
     void NetworkServer::ClearClientState(MafiaNet::RakNetGUID guid) {
+        _messageBudgets.erase(guid.g);
         const std::lock_guard guard(_clientsMutex);
         _peerIdentities.erase(guid.g);
     }

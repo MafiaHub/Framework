@@ -100,6 +100,15 @@ namespace Framework::Integrations::Server {
         // (server.json "slow-packet-handler-ms"; 0 turns the warnings off). It delays the packets behind it.
         int32_t slowPacketHandlerWarnMs = 10;
 
+        // Messages one client may send, whatever they are (chat, script events, the mod's own RPCs): `messageRate`
+        // a second, with bursts of up to `messageBurst`. One over that is dropped before it is decoded. More than
+        // `messageFloodRate` within a second, dropped ones included, closes the connection. Replication and
+        // voice do not count. Well above what a game sends: a mod whose client sends an RPC every frame raises
+        // them. A rate of 0 turns that limit off. See NetworkServer::SetMessageLimit.
+        uint32_t messageRate      = 250;
+        uint32_t messageBurst     = 500;
+        uint32_t messageFloodRate = 1000;
+
         // Script events a client may raise on the server (Events.emitServer): `clientEventRate` a
         // second, with bursts of up to `clientEventBurst`. An event over that is dropped and counted.
         // Each one dropped also counts against the flood limit (`clientEventFloodRate` a second,

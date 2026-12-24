@@ -335,6 +335,52 @@ MODULE(network_packets, {
         EQUALS(slowWarnings(), 1);
     });
 
+    IT("drops the RPCs a client sends over the message limit, and lets it carry on once it slows down", {
+        NetworkPacketsTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        // Twenty at once, and a refill of five a second. The flood threshold is out of reach.
+        net.server.SetMessageLimit(5, 20, 10000);
+
+        int calls = 0;
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+            ++calls;
+        });
+        Framework::Networking::RPC::ChatMessage message {};
+        message.text = "Lumos";
+        for (int i = 0; i < 100; ++i) {
+            net.client.BroadcastRPC(message);
+        }
+        EQUALS(net.rig.PumpUntil([&] { return static_cast<uint64_t>(calls) + net.server.RPCsRateLimited() == 100u; }), true);
+        GREATEREQ(calls, 20);
+        // Plus what a slow runner's seconds refill.
+        LESSER(calls, 60);
+        EQUALS(net.server.GetPlayerCount(), 1u);
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const int before = calls;
+        net.client.BroadcastRPC(message);
+        EQUALS(net.rig.PumpUntil([&] { return calls == before + 1; }), true);
+    });
+
+    IT("closes the connection of a client that floods RPCs, and tells it why", {
+        NetworkPacketsTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        net.server.SetMessageLimit(10, 10, 50);
+
+        int calls = 0;
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+            ++calls;
+        });
+        Framework::Networking::RPC::ChatMessage message {};
+        message.text = "Lumos";
+        for (int i = 0; i < 500; ++i) {
+            net.client.BroadcastRPC(message);
+        }
+        EQUALS(net.rig.PumpUntil([&] { return net.server.GetPlayerCount() == 0u && net.rig.seen.reason == Framework::Networking::DisconnectionReason::KICKED_CUSTOM; }), true);
+        STREQUALS(net.rig.seen.customReason.c_str(), "Too many messages sent to the server.");
+        LESSER(calls, 50);
+    });
+
     IT("tells a payload whose read ran past what was sent from one that was all there", {
         Framework::Networking::RPC::ChatMessage sent {};
         sent.text   = "Lumos";

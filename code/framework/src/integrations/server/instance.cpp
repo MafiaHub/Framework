@@ -760,6 +760,7 @@ namespace Framework::Integrations::Server {
         const auto net = _networkingEngine->GetNetworkServer();
         net->SetIdentifierSalt(_opts.rpcIdentifierSalt);
         net->SetSlowHandlerWarnMs(_opts.slowPacketHandlerWarnMs);
+        net->SetMessageLimit(_opts.messageRate, _opts.messageBurst, _opts.messageFloodRate);
         // Build gate: NetworkServer refuses a session request whose token does not match before it
         // reaches OnSessionRequest; the client reads the refusal as WRONG_VERSION.
         if (_opts.verifyBuildToken) {
