@@ -268,12 +268,12 @@ namespace Framework::Scripting::Builtins {
         peer->BroadcastRPC(ev);
     }
 
-    void Events::RegisterHandler(v8::Isolate *isolate, ResourceManager *manager, std::string_view eventName, v8::Local<v8::Function> handler, bool once, HandlerScope scope) {
+    std::uint64_t Events::RegisterHandler(v8::Isolate *isolate, ResourceManager *manager, std::string_view eventName, v8::Local<v8::Function> handler, bool once, HandlerScope scope) {
         std::string resourceName = GetResourceContextWithFallback(isolate, manager, handler);
         if (resourceName.empty()) {
             std::string methodName = std::string("Events.") + EventApiName(scope == HandlerScope::Client, once ? "once" : "on");
             isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, methodName + ": must be called from within a resource")));
-            return;
+            return 0;
         }
 
         EventHandler entry;
@@ -283,7 +283,10 @@ namespace Framework::Scripting::Builtins {
         entry.isolate      = isolate;
 
         std::scoped_lock lock(_handlersMutex);
+        // A callback may be registered more than once, or again after its old handle was saved.
+        entry.subscription = ++_nextSubscription;
         HandlerTable(scope)[std::string(eventName)].push_back(std::move(entry));
+        return _nextSubscription;
     }
 
     void Events::OnCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -326,20 +329,15 @@ namespace Framework::Scripting::Builtins {
 
         std::string eventName           = v8pp::from_v8<std::string>(isolate, args[0]);
         v8::Local<v8::Function> handler = args[1].As<v8::Function>();
-        std::string resourceName        = GetResourceContextWithFallback(isolate, manager, handler);
-
-        if (resourceName.empty()) {
-            isolate->ThrowException(v8::Exception::Error(v8pp::to_v8(isolate, std::string("Events.") + api + ": must be called from within a resource")));
+        const auto subscription         = events->RegisterHandler(isolate, manager, eventName, handler, false, scope);
+        if (!subscription) {
             return;
         }
-
-        events->RegisterHandler(isolate, manager, eventName, handler, false, scope);
 
         // Return unsubscribe function - use CallbackContext for lifetime safety
         v8::Local<v8::Object> data = v8::Object::New(isolate);
         data->Set(context, v8pp::to_v8(isolate, "eventName"), args[0]).Check();
-        data->Set(context, v8pp::to_v8(isolate, "handler"), args[1]).Check();
-        data->Set(context, v8pp::to_v8(isolate, "resourceName"), v8pp::to_v8(isolate, resourceName)).Check();
+        data->Set(context, v8pp::to_v8(isolate, "subscription"), v8::BigInt::NewFromUnsigned(isolate, subscription)).Check();
         data->Set(context, v8pp::to_v8(isolate, "context"), v8::External::New(isolate, ctx)).Check();
         data->Set(context, v8pp::to_v8(isolate, "scope"), v8::Integer::New(isolate, static_cast<int>(scope))).Check();
 
@@ -364,14 +362,11 @@ namespace Framework::Scripting::Builtins {
                 }
 
                 v8::Local<v8::Value> evtVal   = d->Get(localCtx, v8pp::to_v8(iso, "eventName")).ToLocalChecked();
-                v8::Local<v8::Value> hndVal   = d->Get(localCtx, v8pp::to_v8(iso, "handler")).ToLocalChecked();
-                v8::Local<v8::Value> resVal   = d->Get(localCtx, v8pp::to_v8(iso, "resourceName")).ToLocalChecked();
+                const auto id                 = d->Get(localCtx, v8pp::to_v8(iso, "subscription")).ToLocalChecked().As<v8::BigInt>()->Uint64Value();
                 v8::Local<v8::Value> scopeVal = d->Get(localCtx, v8pp::to_v8(iso, "scope")).ToLocalChecked();
 
-                std::string evt             = v8pp::from_v8<std::string>(iso, evtVal);
-                v8::Local<v8::Function> hnd = hndVal.As<v8::Function>();
-                std::string resName         = v8pp::from_v8<std::string>(iso, resVal);
-                HandlerScope scope          = static_cast<HandlerScope>(scopeVal->Int32Value(localCtx).FromMaybe(0));
+                std::string evt    = v8pp::from_v8<std::string>(iso, evtVal);
+                HandlerScope scope = static_cast<HandlerScope>(scopeVal->Int32Value(localCtx).FromMaybe(0));
 
                 std::scoped_lock lock(eventsInst->_handlersMutex);
                 auto &table = eventsInst->HandlerTable(scope);
@@ -379,7 +374,7 @@ namespace Framework::Scripting::Builtins {
                 if (it != table.end()) {
                     auto &handlers = it->second;
                     std::erase_if(handlers, [&](const EventHandler &h) {
-                        return h.resourceName == resName && h.isolate == iso && h.callback.Get(iso)->StrictEquals(hnd);
+                        return h.subscription == id;
                     });
                 }
             },

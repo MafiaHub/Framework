@@ -15,6 +15,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,6 +39,7 @@ namespace Framework::Scripting::Builtins {
         v8::Global<v8::Function> callback;
         std::string resourceName;
         bool once;
+        std::uint64_t subscription = 0;
 
         // The isolate the callback lives in. A handler in another isolate than the emitter's is called through the
         // engine's function references, with the arguments copied across.
@@ -247,7 +249,7 @@ namespace Framework::Scripting::Builtins {
         void CollectHandlers(const std::string &eventName, const std::string &targetResource, HandlerScope scope, CollectedHandlers &handlersToCall);
 
         // Internal registration helper
-        void RegisterHandler(v8::Isolate *isolate, ResourceManager *manager, std::string_view eventName, v8::Local<v8::Function> handler, bool once, HandlerScope scope);
+        std::uint64_t RegisterHandler(v8::Isolate *isolate, ResourceManager *manager, std::string_view eventName, v8::Local<v8::Function> handler, bool once, HandlerScope scope);
 
         // Internal emit helper - returns Promise
         v8::Local<v8::Promise> EmitInternal(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &eventName, std::span<const v8::Local<v8::Value>> args, const std::string &targetResource = "", HandlerScope scope = HandlerScope::Global);
@@ -293,6 +295,7 @@ namespace Framework::Scripting::Builtins {
         std::map<std::string, std::map<std::string, std::vector<EventHandler>, std::less<>>, std::less<>> _localHandlers;
 
         mutable std::mutex _handlersMutex;
+        std::uint64_t _nextSubscription = 0;
 
         // Callback context passed to V8 via Externals. Allocated once and reused, never
         // reallocated — its address outlives individual Register() calls. See Events::Register.
