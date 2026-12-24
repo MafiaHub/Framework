@@ -739,8 +739,6 @@ namespace Framework::Scripting::Builtins {
     }
 
     void Events::CollectHandlers(const std::string &eventName, const std::string &targetResource, HandlerScope scope, CollectedHandlers &handlersToCall) {
-        std::vector<size_t> indicesToRemove;
-
         std::scoped_lock lock(_handlersMutex);
         auto &table = HandlerTable(scope);
         auto it     = table.find(eventName);
@@ -748,25 +746,22 @@ namespace Framework::Scripting::Builtins {
             return;
         }
 
-        for (size_t idx = 0; idx < it->second.size(); ++idx) {
-            const auto &handler = it->second[idx];
-
-            // Filter by target resource if specified
-            if (!targetResource.empty() && handler.resourceName != targetResource) {
-                continue;
-            }
-
-            // Copy the callback for calling outside the lock, in the isolate it belongs to
-            handlersToCall.Add(handler);
-
-            if (handler.once) {
-                indicesToRemove.push_back(idx);
+        const auto matches = [&targetResource](const EventHandler &handler) {
+            return targetResource.empty() || handler.resourceName == targetResource;
+        };
+        bool consume = false;
+        for (const auto &handler : it->second) {
+            if (matches(handler)) {
+                handlersToCall.Add(handler);
+                consume = consume || handler.once;
             }
         }
 
-        // Remove once handlers (in reverse order to preserve indices)
-        for (auto rit = indicesToRemove.rbegin(); rit != indicesToRemove.rend(); ++rit) {
-            it->second.erase(it->second.begin() + static_cast<std::ptrdiff_t>(*rit));
+        // Finish the snapshot before consuming one-shot handlers. Compact once, in registration order.
+        if (consume) {
+            std::erase_if(it->second, [&matches](const EventHandler &handler) {
+                return handler.once && matches(handler);
+            });
         }
     }
 
