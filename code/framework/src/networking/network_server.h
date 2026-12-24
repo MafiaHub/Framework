@@ -158,14 +158,17 @@ namespace Framework::Networking {
         // once a packet thread has started logs critical and aborts.
         template <RPC::Payload T>
         void RegisterRPC(fu2::function<void(const T &payload, Sender sender, Replication::World &world) const> handler) {
-            RegisterRawRPC(T::kIdentifier, [this, cb = std::move(handler)](MafiaNet::BitStream *bs, Sender sender, Replication::World &world) {
-                T payload {};
-                if (!RPC::ReadChecked(bs, payload)) {
-                    NoteShortPayload(T::kIdentifier, sender.Connection());
-                    return;
-                }
-                cb(payload, sender, world);
-            }, RPC::kKeptOverRate<T>);
+            RegisterRawRPC(
+                T::kIdentifier,
+                [this, cb = std::move(handler)](MafiaNet::BitStream *bs, Sender sender, Replication::World &world) {
+                    T payload {};
+                    if (!RPC::ReadChecked(bs, payload)) {
+                        NoteShortPayload(T::kIdentifier, sender.Connection());
+                        return;
+                    }
+                    cb(payload, sender, world);
+                },
+                RPC::kKeptOverRate<T>);
         }
 
         // Raw variant for handlers that decode the bitstream themselves, and so answer for what a short
