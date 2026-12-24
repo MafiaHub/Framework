@@ -19,6 +19,7 @@
 #include "networking/rpc/chat_message.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
+#include "networking/rpc/client_spawn_ready.h"
 #include "networking/rpc/rpc_identifier.h"
 #include "networking/rpc/server_resources.h"
 #include "networking/sender.h"
@@ -362,6 +363,42 @@ MODULE(network_packets, {
         EQUALS(net.rig.PumpUntil([&] { return calls == before + 1; }), true);
     });
 
+    IT("never loses the first of a connection's join messages to the message limit, which the client does not repeat", {
+        NetworkPacketsTest::Loopback net;
+        EQUALS(net.Connect(), true);
+        // One message, and the next a second later.
+        net.server.SetMessageLimit(1, 1, 0);
+
+        int chats  = 0;
+        int joins  = 0;
+        int readys = 0;
+        net.server.RegisterRPC<Framework::Networking::RPC::ChatMessage>([&](const Framework::Networking::RPC::ChatMessage &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+            ++chats;
+        });
+        net.server.RegisterRPC<Framework::Networking::RPC::ClientJoin>([&](const Framework::Networking::RPC::ClientJoin &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+            ++joins;
+        });
+        net.server.RegisterRPC<Framework::Networking::RPC::ClientSpawnReady>([&](const Framework::Networking::RPC::ClientSpawnReady &, Framework::Networking::Sender, Framework::Networking::Replication::World &) {
+            ++readys;
+        });
+        Framework::Networking::RPC::ChatMessage message {};
+        message.text = "Lumos";
+        Framework::Networking::RPC::ClientJoin join;
+        Framework::Networking::RPC::ClientSpawnReady ready;
+        net.client.BroadcastRPC(message);
+        // Only the first of each is let through: a client cannot use them to get around the limit.
+        for (int i = 0; i < 20; ++i) {
+            net.client.BroadcastRPC(join);
+            net.client.BroadcastRPC(ready);
+        }
+        EQUALS(net.rig.PumpUntil([&] { return static_cast<uint64_t>(chats + joins + readys) + net.server.RPCsRateLimited() == 41u; }), true);
+        EQUALS(chats, 1);
+        GREATEREQ(joins, 1);
+        GREATEREQ(readys, 1);
+        // Plus what a slow runner's seconds refill.
+        LESSER(joins + readys, 20);
+    });
+
     IT("closes the connection of a client that floods RPCs, and tells it why", {
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
@@ -376,9 +413,13 @@ MODULE(network_packets, {
         for (int i = 0; i < 500; ++i) {
             net.client.BroadcastRPC(message);
         }
+        // Received by the peer before any is handled, so that what follows the flood is in the queue already.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
         EQUALS(net.rig.PumpUntil([&] { return net.server.GetPlayerCount() == 0u && net.rig.seen.reason == Framework::Networking::DisconnectionReason::KICKED_CUSTOM; }), true);
         STREQUALS(net.rig.seen.customReason.c_str(), "Too many messages sent to the server.");
         LESSER(calls, 50);
+        // Those queued behind the one that ended it were dropped too, and are counted.
+        GREATER(net.server.RPCsRateLimited(), uint64_t {100});
     });
 
     IT("tells a payload whose read ran past what was sent from one that was all there", {

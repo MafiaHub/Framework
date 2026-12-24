@@ -11,14 +11,15 @@
 #include "channels.h"
 #include "replication/replication_manager.h"
 #include "replication/world.h"
+#include "rpc/client_join.h"
+#include "rpc/client_spawn_ready.h"
 
 #include <logging/logger.h>
 #include <mafianet/bit_stream.h>
 #include <mafianet/defines.h>
+#include <mafianet/get_time.h>
 #include <mafianet/guid_util.h>
 #include <mafianet/message_identifiers.h>
-
-#include <mafianet/get_time.h>
 
 #include <algorithm>
 #include <chrono>
@@ -113,10 +114,15 @@ namespace Framework::Networking {
         }
         MessageBudget &budget = _messageBudgets[guid.g];
         if (budget.closing) {
+            _rpcsRateLimited.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
         const auto verdict = budget.limiter.OnMessage(_messageLimit, MafiaNet::GetTimeUS());
-        if (verdict == MafiaNet::InboundRateLimiter::Verdict::Accept) {
+        // The client sends these once and does not ask again: one lost to the rate would leave it joining for
+        // good. The first of each passes, a flood aside; more of them are messages like any other.
+        const bool firstJoin       = identifier == RPC::ClientJoin::kIdentifier && !std::exchange(budget.joinSeen, true);
+        const bool firstSpawnReady = identifier == RPC::ClientSpawnReady::kIdentifier && !std::exchange(budget.spawnReadySeen, true);
+        if (verdict == MafiaNet::InboundRateLimiter::Verdict::Accept || (verdict == MafiaNet::InboundRateLimiter::Verdict::Drop && (firstJoin || firstSpawnReady))) {
             return true;
         }
         _rpcsRateLimited.fetch_add(1, std::memory_order_relaxed);

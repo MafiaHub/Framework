@@ -99,6 +99,9 @@ namespace Framework::Networking {
             MafiaNet::InboundRateLimiter limiter;
             // Being closed for a flood: what it had already sent is still in the queue, and gets nowhere.
             bool closing = false;
+            // The first of each has been let through (see AdmitRPC).
+            bool joinSeen       = false;
+            bool spawnReadySeen = false;
         };
         MafiaNet::InboundRateLimit _messageLimit;
         std::unordered_map<uint64_t, MessageBudget> _messageBudgets;
@@ -130,7 +133,8 @@ namespace Framework::Networking {
         // more than `floodRate` within a second, dropped ones included, closes the connection. Over the rate a
         // message is dropped before it is decoded, without a word to the client. A rate of 0 turns that part
         // off. Applied to RPCs here and, by MafiaNet, to ecs::Message messages and to raw application packets,
-        // each counted on its own. Replication and voice are not counted. After Init, before packets are drained; off
+        // each counted on its own. The first ClientJoin and ClientSpawnReady of a connection are never dropped for
+        // the rate: a client sends each once, and could not finish joining without it. Replication and voice are not counted. After Init, before packets are drained; off
         // until called.
         void SetMessageLimit(uint32_t rate, uint32_t burst, uint32_t floodRate);
 
