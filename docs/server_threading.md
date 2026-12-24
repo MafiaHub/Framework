@@ -639,9 +639,17 @@ before it is decoded: 250 a second with bursts of 500 for each connection
 (`InstanceOptions::messageRate`, `messageBurst`). An RPC over that is
 dropped and counted (`NetworkServer::RPCsRateLimited()`). More than
 `messageFloodRate` (1000) within a second closes the connection. The limit
-is MafiaNet's `InboundRateLimit`: MafiaNet applies it to `ecs::Message`
-messages and raw application packets, and `NetworkServer` to RPCs, which
-MafiaNet does not count. Replication and voice are not counted. A mod
+is MafiaNet's `InboundRateLimit`, with three separate counts: MafiaNet
+keeps one for `ecs::Message` messages and one for raw application packets,
+and `NetworkServer` one for RPCs, which MafiaNet does not count. A client
+that uses all three may send up to the limit of each. Replication and voice
+are not counted.
+
+A message the client sends once and takes as received must not be lost to
+the rate. Its payload declares `static constexpr bool kKeepOverRate = true;`
+and only the flood threshold applies to it, so its handler has to be cheap.
+The Framework's own are `ClientJoin`, `ClientSpawnReady`,
+`VoiceTierRequest` and `VoicePreference`. A mod
 whose client sends RPCs every frame should raise it; a rate of 0 turns
 that limit off.
 

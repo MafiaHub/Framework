@@ -11,8 +11,6 @@
 #include "channels.h"
 #include "replication/replication_manager.h"
 #include "replication/world.h"
-#include "rpc/client_join.h"
-#include "rpc/client_spawn_ready.h"
 
 #include <logging/logger.h>
 #include <mafianet/bit_stream.h>
@@ -52,7 +50,7 @@ namespace Framework::Networking {
         _registrationsClosed.store(true, std::memory_order_release);
     }
 
-    void NetworkServer::RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, Sender, Replication::World &)> handler) {
+    void NetworkServer::RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, Sender, Replication::World &)> handler, bool keepOverRate) {
         if (_registrationsClosed.load(std::memory_order_acquire)) {
             // The packet thread is reading the table this would change. Fatal like other misuse: the
             // alternative is a handler that is sometimes there.
@@ -61,12 +59,12 @@ namespace Framework::Networking {
             logger->flush();
             std::abort();
         }
-        NetworkPeer::RegisterRawRPC(identifier, [this, identifier, cb = std::move(handler)](MafiaNet::BitStream *bs, MafiaNet::Packet *packet) mutable {
+        NetworkPeer::RegisterRawRPC(identifier, [this, identifier, keepOverRate, cb = std::move(handler)](MafiaNet::BitStream *bs, MafiaNet::Packet *packet) mutable {
             // Shutting down: no handler starts once the drain was told to stop.
             if (DrainStopped()) {
                 return;
             }
-            if (!AdmitRPC(identifier, packet->guid)) {
+            if (!AdmitRPC(identifier, packet->guid, keepOverRate)) {
                 return;
             }
             const auto start = std::chrono::steady_clock::now();
@@ -108,7 +106,7 @@ namespace Framework::Networking {
         });
     }
 
-    bool NetworkServer::AdmitRPC(RPC::Identifier identifier, MafiaNet::RakNetGUID guid) {
+    bool NetworkServer::AdmitRPC(RPC::Identifier identifier, MafiaNet::RakNetGUID guid, bool keepOverRate) {
         if (!_messageLimit.enabled()) {
             return true;
         }
@@ -118,11 +116,7 @@ namespace Framework::Networking {
             return false;
         }
         const auto verdict = budget.limiter.OnMessage(_messageLimit, MafiaNet::GetTimeUS());
-        // The client sends these once and does not ask again: one lost to the rate would leave it joining for
-        // good. The first of each passes, a flood aside; more of them are messages like any other.
-        const bool firstJoin       = identifier == RPC::ClientJoin::kIdentifier && !std::exchange(budget.joinSeen, true);
-        const bool firstSpawnReady = identifier == RPC::ClientSpawnReady::kIdentifier && !std::exchange(budget.spawnReadySeen, true);
-        if (verdict == MafiaNet::InboundRateLimiter::Verdict::Accept || (verdict == MafiaNet::InboundRateLimiter::Verdict::Drop && (firstJoin || firstSpawnReady))) {
+        if (verdict == MafiaNet::InboundRateLimiter::Verdict::Accept || (verdict == MafiaNet::InboundRateLimiter::Verdict::Drop && keepOverRate)) {
             return true;
         }
         _rpcsRateLimited.fetch_add(1, std::memory_order_relaxed);

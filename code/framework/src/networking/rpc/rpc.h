@@ -25,6 +25,14 @@ namespace Framework::Networking::RPC {
         payload.Serialize(bs, true);
     };
 
+    // Whether a server keeps this payload when its client is over the message rate
+    // (NetworkServer::SetMessageLimit): a payload says so with `static constexpr bool kKeepOverRate = true;`.
+    // For what the client sends once and takes as received, where one dropped would leave the two sides
+    // disagreeing for good. Its handler must be cheap however often it is called: only the flood
+    // threshold bounds it.
+    template <typename T>
+    inline constexpr bool kKeptOverRate = requires { requires T::kKeepOverRate; };
+
     // An RPC is a payload struct that provides:
     //   static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("Mod::Name"); // unique on both peers
     //   void Serialize(MafiaNet::BitStream *bs, bool write); // symmetric read/write
