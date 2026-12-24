@@ -334,8 +334,8 @@ namespace Framework::Scripting::Builtins {
             return;
         }
 
-        // Return unsubscribe function - use CallbackContext for lifetime safety
-        v8::Local<v8::Object> data = v8::Object::New(isolate);
+        // Keep unsubscribe metadata independent of the resource's Object.prototype.
+        v8::Local<v8::Object> data = v8::Object::New(isolate, v8::Null(isolate), nullptr, nullptr, 0);
         data->Set(context, v8pp::to_v8(isolate, "eventName"), args[0]).Check();
         data->Set(context, v8pp::to_v8(isolate, "subscription"), v8::BigInt::NewFromUnsigned(isolate, subscription)).Check();
         data->Set(context, v8pp::to_v8(isolate, "context"), v8::External::New(isolate, ctx)).Check();
