@@ -647,11 +647,12 @@ that limit off.
 
 **Client script events have a limit of their own** on the packet thread, before they
 reach scripts: 50 a second with bursts of 200 for each connection
-(`InstanceOptions::clientEventRate`, `clientEventBurst`). An event over
-that is dropped and counted (`Instance::ClientEventsDropped()`). A client
-that keeps at it past the flood limit (`clientEventFloodRate` 75,
-`clientEventFloodBurst` 300) is dropped with "Reliable network event
-overflow.". A rate of 0 turns a limit off.
+(`InstanceOptions::clientEventRate`, `clientEventBurst`), and 1 MiB a
+second with bursts of 4 MiB (`clientEventByteRate`,
+`clientEventByteBurst`). An event over either is dropped and counted
+(`Instance::ClientEventsDropped()`). A rate of 0 turns a limit off. They
+never close a connection: `messageFloodRate` does, for events as for any
+other message.
 
 **A handler does not capture a mod object by pointer and use it bare.**
 What it touches is an entity, registered state, or something that guards

@@ -109,19 +109,16 @@ namespace Framework::Integrations::Server {
         uint32_t messageBurst     = 500;
         uint32_t messageFloodRate = 1000;
 
-        // Script events a client may raise on the server (Events.emitServer): `clientEventRate` a
-        // second, with bursts of up to `clientEventBurst`. An event over that is dropped and counted.
-        // Each one dropped also counts against the flood limit (`clientEventFloodRate` a second,
-        // bursts of `clientEventFloodBurst`); a client past that is dropped from the server. The
-        // defaults are FiveM's for its network events. A rate of 0 turns that limit off.
-        double clientEventRate       = 50.0;
-        double clientEventBurst      = 200.0;
-        double clientEventFloodRate  = 75.0;
-        double clientEventFloodBurst = 300.0;
+        // Script events a client may raise on the server (Events.emitServer), within the limit above:
+        // `clientEventRate` a second, with bursts of up to `clientEventBurst`. An event over that is
+        // dropped and counted. The defaults are FiveM's for its network events. A rate of 0 turns that
+        // limit off.
+        double clientEventRate  = 50.0;
+        double clientEventBurst = 200.0;
         // The bytes those events may carry, names and payloads together: `clientEventByteRate` a second,
         // bursts of up to `clientEventByteBurst`. Parsing them is the script thread's time. An event over
-        // it is dropped and counts against the flood limit like one over the event rate. Keep the burst
-        // at least EmitScriptEvent::kMaxPayloadBytes, or the largest events never get through.
+        // it is dropped and counted like one over the event rate. Keep the burst at least
+        // EmitScriptEvent::kMaxPayloadBytes, or the largest events never get through.
         double clientEventByteRate  = 1024.0 * 1024.0;
         double clientEventByteBurst = 4.0 * 1024.0 * 1024.0;
 
@@ -304,17 +301,14 @@ namespace Framework::Integrations::Server {
         struct ClientEventLimit {
             Utils::TokenBucket events;
             Utils::TokenBucket bytes;
-            Utils::TokenBucket flood;
-            // Dropped for flooding: what it had already sent is still in the queue, and gets nowhere.
-            bool dropped = false;
         };
         std::unordered_map<uint64_t, ClientEventLimit> _clientEventLimits;
         std::atomic<uint64_t> _clientEventsDropped {0};
         uint64_t _clientEventsDroppedSinceWarning = 0;
         std::chrono::steady_clock::time_point _nextClientEventWarning {};
-        // Whether this event of that connection may go on to the scripts; drops the connection when
-        // it floods.
-        bool AllowClientEvent(Framework::Networking::Sender sender, size_t bytes);
+        // Whether this event of that connection may go on to the scripts. A client that floods is NetworkServer's to
+        // drop (SetMessageLimit).
+        bool AllowClientEvent(uint64_t guid, size_t bytes);
 
         // Holds each authenticated connection until the playerConnecting handlers answer.
         ConnectionGate _connectionGate;
