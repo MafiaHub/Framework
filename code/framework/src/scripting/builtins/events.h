@@ -274,10 +274,12 @@ namespace Framework::Scripting::Builtins {
         void WatchHandler(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::shared_ptr<PendingEmission> &emission, uint64_t &key, size_t handler, const std::string &resourceName, const std::string &eventName, v8::Local<v8::Promise> promise);
         static void OnHandlerFulfilled(const v8::FunctionCallbackInfo<v8::Value> &info);
         static void OnHandlerRejected(const v8::FunctionCallbackInfo<v8::Value> &info);
+        // Null once the manager that raised the emission is gone.
+        const ResourceManager *Manager() const;
         static void OnHandlerSettled(const v8::FunctionCallbackInfo<v8::Value> &info, bool rejected);
         // Counts one handler (or the dispatch itself) settled, and settles the emission after the last one.
         static void ReleaseEmission(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::shared_ptr<PendingEmission> &emission, uint64_t key);
-        static void LogHandlerRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &resourceName, const std::string &eventName, v8::Local<v8::Value> reason);
+        static void LogHandlerRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, const ResourceManager *manager, const std::string &resourceName, const std::string &eventName, v8::Local<v8::Value> reason);
 
         void RemovePendingCallback(PendingEmission *data);
         void CancelPendingCallbacks();
