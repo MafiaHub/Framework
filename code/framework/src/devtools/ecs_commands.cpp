@@ -35,6 +35,7 @@ namespace Framework::Devtools {
     namespace {
         constexpr int32_t kDefaultQueryLimit = 100;
         constexpr int32_t kMaxQueryLimit     = 1000;
+        constexpr int64_t kDefaultComponentLimit = 30;
 
         // flecs says why it refused an expression or a value through its log function alone. While a FlecsErrors
         // lives, what this thread's calls log is its text instead; other threads log as ever.
@@ -136,11 +137,16 @@ namespace Framework::Devtools {
             return component;
         }
 
-        void AddNetworkId(flecs::world &world, nlohmann::json &result, const char *idKey) {
-            if (result.contains(idKey) && result[idKey].is_number_unsigned()) {
-                if (const uint64_t id = Networking::Replication::IdOf(world.entity(result[idKey].get<uint64_t>()))) {
-                    result["networkId"] = id;
-                }
+        // flecs writes an id without its generation, which is how a recycled index is told from the entity before it.
+        void NameEntity(flecs::world &world, nlohmann::json &result) {
+            if (!result.contains("id") || !result["id"].is_number_unsigned()) {
+                return;
+            }
+            const flecs::entity entity = world.entity(ecs_get_alive(world, result["id"].get<uint32_t>()));
+            result["id"]               = entity.id();
+            result.erase("version");
+            if (const uint64_t id = Networking::Replication::IdOf(entity)) {
+                result["networkId"] = id;
             }
         }
 
@@ -278,7 +284,7 @@ namespace Framework::Devtools {
                 returned                        = static_cast<int64_t>(results.size());
             }
             for (nlohmann::json &result : results) {
-                AddNetworkId(world, result, "id");
+                NameEntity(world, result);
             }
             return {{"results", std::move(results)}, {"total", total}, {"offset", offset}, {"truncated", offset + returned < total}};
         }
@@ -291,8 +297,7 @@ namespace Framework::Devtools {
             ecs_entity_to_json_desc_t description = ECS_ENTITY_TO_JSON_INIT;
             description.serialize_entity_id       = true;
             nlohmann::json result                 = ParseOwned(ecs_entity_to_json(world, entity, &description), errors, "the entity");
-            result["id"]                          = entity.id();
-            AddNetworkId(world, result, "id");
+            NameEntity(world, result);
             // Listed apart: flecs leaves out of `components` those it cannot write.
             nlohmann::json opaque = nlohmann::json::array();
             entity.each([&](flecs::id id) {
@@ -315,41 +320,24 @@ namespace Framework::Devtools {
             return ParseOwned(ecs_ptr_to_json(world, component, value), errors, "the component");
         }
 
-        // A value of a component type, made, copied and destroyed as flecs would.
+        // A value of a component type of its own, which flecs makes and destroys.
         class ComponentValue final {
           public:
-            explicit ComponentValue(const ecs_type_info_t &type): _type(type), _storage(static_cast<size_t>(type.size) + static_cast<size_t>(type.alignment)) {
-                void *start  = _storage.data();
-                size_t space = _storage.size();
-                _value       = std::align(static_cast<size_t>(type.alignment), static_cast<size_t>(type.size), start, space);
-                if (type.hooks.ctor != nullptr) {
-                    type.hooks.ctor(_value, 1, &type);
-                }
-            }
+            // A copy of `from`, or what a new component starts as when that is null.
+            ComponentValue(flecs::world &world, ecs_entity_t type, const void *from): _world(world), _value(from != nullptr ? ecs_value_init(world, type, from) : ecs_value_new(world, type)) {}
             ~ComponentValue() {
-                if (_type.hooks.dtor != nullptr) {
-                    _type.hooks.dtor(_value, 1, &_type);
-                }
+                ecs_value_fini(_world, &_value);
             }
             ComponentValue(const ComponentValue &)            = delete;
             ComponentValue &operator=(const ComponentValue &) = delete;
 
             void *Get() const {
-                return _value;
-            }
-            static void Copy(const ecs_type_info_t &type, void *to, const void *from) {
-                if (type.hooks.copy != nullptr) {
-                    type.hooks.copy(to, from, 1, &type);
-                }
-                else {
-                    std::memcpy(to, from, static_cast<size_t>(type.size));
-                }
+                return _value.ptr;
             }
 
           private:
-            const ecs_type_info_t &_type;
-            std::vector<std::byte> _storage;
-            void *_value = nullptr;
+            flecs::world &_world;
+            ecs_value_t _value;
         };
 
         nlohmann::json WriteComponent(Networking::Replication::ReplicationManager &manager, flecs::world &world, const nlohmann::json &params) {
@@ -367,10 +355,7 @@ namespace Framework::Devtools {
 
             // Read into a copy: a value that is refused halfway changes nothing.
             const FlecsErrors errors;
-            const ComponentValue edited(*type);
-            if (const void *current = ecs_get_id(world, entity, component)) {
-                ComponentValue::Copy(*type, edited.Get(), current);
-            }
+            const ComponentValue edited(world, component, ecs_get_id(world, entity, component));
             const std::string text = params.at("value").dump();
             ecs_from_json_desc_t description {};
             description.strict = true;
@@ -392,10 +377,16 @@ namespace Framework::Devtools {
 
         nlohmann::json ListComponents(flecs::world &world, const nlohmann::json &params) {
             const std::string contains = params.value("contains", std::string());
+            const int64_t limit        = params.value("limit", kDefaultComponentLimit);
+            const int64_t offset       = params.value("offset", int64_t {0});
+            int64_t total              = 0;
             nlohmann::json components  = nlohmann::json::array();
             world.each<flecs::Component>([&](flecs::entity component, const flecs::Component &layout) {
                 const std::string path = PathOf(component);
                 if (path.find(contains) == std::string::npos) {
+                    return;
+                }
+                if (const int64_t index = total++; index < offset || index >= offset + limit) {
                     return;
                 }
                 nlohmann::json members = nlohmann::json::array();
@@ -411,7 +402,7 @@ namespace Framework::Devtools {
                 }
                 components.push_back({{"name", path}, {"size", layout.size}, {"reflection", component.has<flecs::Type>()}, {"replicatedFrom", std::move(writer)}, {"members", std::move(members)}});
             });
-            return {{"components", std::move(components)}};
+            return {{"components", std::move(components)}, {"total", total}, {"offset", offset}, {"truncated", offset + limit < total}};
         }
 
         nlohmann::json ListTypes(Networking::Replication::ReplicationManager &manager) {
@@ -543,8 +534,8 @@ namespace Framework::Devtools {
                     return WriteComponent(manager, world, params);
                 });
             }});
-        registry.Add({"ecs.components", "The world's component types whose path contains `contains`: `reflection` (ecs.get and ecs.set need it), `members`, and `replicatedFrom`: who writes it, \"server\" or \"owner\", null when it is not replicated.",
-            ObjectSchema({{"contains", {{"type", "string"}}}}), Affinity::Tick, Effect::Reads, [source](const nlohmann::json &params) {
+        registry.Add({"ecs.components", "The world's component types whose path contains `contains`: `reflection` (ecs.get and ecs.set need it), `members`, and `replicatedFrom`: who writes it, \"server\" or \"owner\", null when it is not replicated. One page: `limit` 1 to 1000 (default 30) from `offset`, of `total`.",
+            ObjectSchema({{"contains", {{"type", "string"}}}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", kMaxQueryLimit}}}, {"offset", {{"type", "integer"}, {"minimum", 0}, {"maximum", std::numeric_limits<int32_t>::max()}}}}), Affinity::Tick, Effect::Reads, [source](const nlohmann::json &params) {
                 return WithWorld(source, [&](auto &, flecs::world &world) {
                     return ListComponents(world, params);
                 });
