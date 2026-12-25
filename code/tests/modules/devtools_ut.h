@@ -21,6 +21,7 @@
 #include "devtools/world_probe.h"
 #include "integrations/server/devtools/tick_control.h"
 #include "logging/logger.h"
+#include "utils/owner_only_file.h"
 
 #include <httplib.h>
 #ifdef _WIN32
@@ -216,6 +217,17 @@ MODULE(devtools, {
 
     IT("pages the event log by kind and sequence", {
         Framework::Devtools::EventLog log;
+    IT("writes a file its owner alone can open, and never over another", {
+        const DevtoolsTest::PrivateDirectory directory;
+        const auto path = std::filesystem::path(std::getenv("FW_DEV_DIR")) / "secret";
+        EQUALS(Framework::Utils::WriteOwnerOnlyFile(path, "first"), true);
+        EQUALS(DevtoolsTest::ClosedToOthers(path), true);
+        EQUALS(Framework::Utils::WriteOwnerOnlyFile(path, "second"), false);
+        std::string text;
+        std::getline(std::ifstream(path) >> std::ws, text);
+        STREQUALS(text.c_str(), "first");
+    });
+
         for (int i = 0; i < 10; ++i) {
             log.SetTick(static_cast<uint64_t>(i));
             log.Record({.kind = i % 2 == 0 ? "player.join" : "script.error", .player = 7});
