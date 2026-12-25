@@ -6,6 +6,7 @@
         "strict": true,
         "outDir": "dist",
         "rootDir": "src",
+        "noEmitOnError": true,
         "declaration": false,
         "sourceMap": true,
         "skipLibCheck": true,

@@ -90,6 +90,7 @@ export class Gateway {
     private live = new Map<number, Live>(); // by pid
     private tools = new Map<string, ToolEntry>(); // tools/list order = insertion order
     private timer: NodeJS.Timeout | undefined;
+    private started = false;
     private running: Promise<void> | undefined;
     private readonly intervalMs: number;
     private readonly refreshMs: number;
@@ -138,19 +139,24 @@ export class Gateway {
     }
 
     start(): void {
+        this.started = true;
         const tick = () => {
             this.reconcile()
                 .catch((e: unknown) => {
                     console.error(`fwdev-mcp: reconcile failed: ${e instanceof Error ? e.stack : String(e)}`);
                 })
                 .finally(() => {
-                    this.timer = setTimeout(tick, this.intervalMs);
+                    // stop() may have come while the pass was in flight.
+                    if (this.started) {
+                        this.timer = setTimeout(tick, this.intervalMs);
+                    }
                 });
         };
         tick();
     }
 
     stop(): void {
+        this.started = false;
         if (this.timer) {
             clearTimeout(this.timer);
         }

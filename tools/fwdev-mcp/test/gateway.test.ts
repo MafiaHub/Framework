@@ -485,6 +485,20 @@ describe("fwdev gateway resources", () => {
         await c.close();
     });
 
+    it("does not start again when stopped during a pass", async () => {
+        const g = new Gateway(new McpLowServer({ name: "fwdev", version: "0.0.0" }), { dir, intervalMs: 1 });
+        let passes = 0;
+        const pass = g.reconcile.bind(g);
+        g.reconcile = () => {
+            passes++;
+            return pass();
+        };
+        g.start();
+        g.stop(); // the first pass is still in flight
+        await new Promise((r) => setTimeout(r, 50));
+        expect(passes).toBe(1);
+    });
+
     it("leaves an instance whose name cannot be encoded out of the lists and keeps the others", async () => {
         const other = await startFake();
         const named = await startFake();

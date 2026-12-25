@@ -2,6 +2,8 @@
 // Runs only when FW_DEVTOOLS_HOST points at a built FrameworkDevtoolsHost (CI sets it after the C++ build).
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { createSocket } from "node:dgram";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,14 +27,30 @@ async function waitFor(fn: () => Promise<boolean>, timeoutMs: number, what: stri
     }
 }
 
-function freePort(): Promise<number> {
-    return new Promise((resolve, reject) => {
-        const probe = createServer().once("error", reject);
-        probe.listen(0, "127.0.0.1", () => {
-            const { port } = probe.address() as { port: number };
-            probe.close(() => resolve(port));
-        });
-    });
+/** A port free for both the game (UDP) and the server's HTTP (TCP): the host uses one number for the two. */
+async function freePort(): Promise<number> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+        const tcp = createServer();
+        const udp = createSocket("udp4");
+        try {
+            tcp.listen(0, "127.0.0.1");
+            await once(tcp, "listening");
+            const { port } = tcp.address() as { port: number };
+            udp.bind(port, "127.0.0.1");
+            await once(udp, "listening"); // rejects when the bind fails
+            return port;
+        } catch {
+            // another program has the UDP port
+        } finally {
+            await new Promise((r) => tcp.close(r));
+            try {
+                udp.close();
+            } catch {
+                // never bound
+            }
+        }
+    }
+    throw new Error("no port is free for both TCP and UDP");
 }
 
 describe.skipIf(!BIN)("e2e: a Framework server through the gateway", () => {
