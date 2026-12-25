@@ -88,10 +88,7 @@ namespace Framework::Utils {
         PathCanonicalizeW(final_buf, buf);
         return final_buf;
 #else
-        // On Linux/Mac, use the ASCII version and convert
-        std::string relativeA(relative.begin(), relative.end());
-        std::string resultA = GetAbsolutePathA(relativeA);
-        return std::wstring(resultA.begin(), resultA.end());
+        return PathFromUtf8(GetAbsolutePathA(PathToUtf8(relative))).wstring();
 #endif
     }
 
