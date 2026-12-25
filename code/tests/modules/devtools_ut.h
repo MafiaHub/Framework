@@ -30,6 +30,7 @@
 #include <mafianet/ecs.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -75,7 +76,23 @@ namespace DevtoolsTest {
         }
         SECURITY_DESCRIPTOR_CONTROL control = 0;
         DWORD revision                      = 0;
-        const bool closed                   = ::GetSecurityDescriptorControl(descriptor, &control, &revision) && (control & SE_DACL_PROTECTED) != 0 && rules != nullptr && rules->AceCount == 2;
+        alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+        HANDLE token = nullptr;
+        DWORD size   = 0;
+        bool closed  = ::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token) != 0;
+        if (closed) {
+            closed = ::GetTokenInformation(token, TokenUser, user, sizeof(user), &size) != 0;
+            ::CloseHandle(token);
+        }
+        closed = closed && ::GetSecurityDescriptorControl(descriptor, &control, &revision) && (control & SE_DACL_PROTECTED) != 0 && rules != nullptr;
+        for (DWORD i = 0; closed && i < rules->AceCount; ++i) {
+            void *entry = nullptr;
+            closed      = ::GetAce(rules, i, &entry) != 0 && static_cast<const ACE_HEADER *>(entry)->AceType == ACCESS_ALLOWED_ACE_TYPE;
+            if (closed) {
+                PSID who = &static_cast<ACCESS_ALLOWED_ACE *>(entry)->SidStart;
+                closed   = ::IsWellKnownSid(who, WinLocalSystemSid) || ::EqualSid(who, reinterpret_cast<const TOKEN_USER *>(user)->User.Sid);
+            }
+        }
         ::LocalFree(descriptor);
         return closed;
 #else
@@ -226,6 +243,18 @@ MODULE(devtools, {
         std::string text;
         std::getline(std::ifstream(path) >> std::ws, text);
         STREQUALS(text.c_str(), "first");
+    });
+
+    IT("closes no directory through a link to it", {
+        const DevtoolsTest::PrivateDirectory directory;
+        const auto root = std::filesystem::path(std::getenv("FW_DEV_DIR"));
+        std::filesystem::create_directory(root / "real");
+        EQUALS(!Framework::Utils::MakeDirectoryOwnerOnly(root / "real") && DevtoolsTest::ClosedToOthers(root / "real"), true);
+        std::error_code unsupported; // Windows lets few accounts make one
+        std::filesystem::create_directory_symlink(root / "real", root / "link", unsupported);
+        if (!unsupported) {
+            EQUALS(Framework::Utils::MakeDirectoryOwnerOnly(root / "link") == std::errc::not_a_directory, true);
+        }
     });
 
     IT("pages the event log by kind and sequence", {

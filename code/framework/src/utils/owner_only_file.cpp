@@ -35,20 +35,45 @@ namespace Framework::Utils {
         };
         using Descriptor = std::unique_ptr<void, LocalMemory>;
 
+        struct User {
+            alignas(TOKEN_USER) std::byte data[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+
+            PSID Sid() {
+                return reinterpret_cast<TOKEN_USER *>(data)->User.Sid;
+            }
+        };
+
+        bool ReadCurrentUser(User &user) {
+            HANDLE token = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+                return false;
+            }
+            DWORD size      = 0;
+            const bool read = ::GetTokenInformation(token, TokenUser, user.data, sizeof(user.data), &size) != 0;
+            ::CloseHandle(token);
+            return read;
+        }
+
+        // An owner can always change who else has access. Administrators own what an elevated run of this user made.
+        DWORD CheckOwner(std::wstring name) {
+            PSID owner       = nullptr;
+            void *descriptor = nullptr;
+            if (const DWORD error = ::GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &descriptor); error != ERROR_SUCCESS) {
+                return error;
+            }
+            const Descriptor held(descriptor);
+            User user;
+            const bool ours = owner != nullptr && ReadCurrentUser(user) && (::EqualSid(owner, user.Sid()) || ::IsWellKnownSid(owner, WinBuiltinAdministratorsSid) || ::IsWellKnownSid(owner, WinLocalSystemSid));
+            return ours ? ERROR_SUCCESS : ERROR_INVALID_OWNER;
+        }
+
         // Full access for this user and the system, for nobody else, and nothing inherited from the directory above.
         // The user by SID rather than as the file's owner: an elevated run makes Administrators the owner, and the
         // same user's next, unelevated run could not read what it wrote. Null when Windows refuses to say who we are.
         Descriptor OwnerOnly() {
-            HANDLE token = nullptr;
-            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
-                return nullptr;
-            }
-            alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-            DWORD size       = 0;
-            const bool known = ::GetTokenInformation(token, TokenUser, user, sizeof(user), &size) != 0;
-            ::CloseHandle(token);
+            User user;
             wchar_t *text = nullptr;
-            if (!known || !::ConvertSidToStringSidW(reinterpret_cast<const TOKEN_USER *>(user)->User.Sid, &text)) {
+            if (!ReadCurrentUser(user) || !::ConvertSidToStringSidW(user.Sid(), &text)) {
                 return nullptr;
             }
             const std::unique_ptr<wchar_t, LocalMemory> sid(text);
@@ -77,6 +102,16 @@ namespace Framework::Utils {
     }
 
     std::error_code MakeDirectoryOwnerOnly(const std::filesystem::path &directory) {
+        const DWORD attributes = ::GetFileAttributesW(directory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            return {static_cast<int>(::GetLastError()), std::system_category()};
+        }
+        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return std::make_error_code(std::errc::not_a_directory);
+        }
+        if (const DWORD error = CheckOwner(directory.wstring()); error != ERROR_SUCCESS) {
+            return {static_cast<int>(error), std::system_category()};
+        }
         const Descriptor descriptor = OwnerOnly();
         BOOL present                = FALSE;
         BOOL defaulted              = FALSE;
