@@ -39,8 +39,6 @@ namespace Framework::Voice {
         // hitch and is dropped: audio that late is better lost than played behind.
         constexpr int64_t kMaxCatchUpFrames = 10;
 
-        constexpr int64_t kFrameMs = (kFrameSamples * 1000) / kSampleRate;
-
         // Full-scale RMS, so levels compare across speakers rather than microphone gains.
         float FrameLevel(const int16_t *mono, uint32_t samples) {
             if (mono == nullptr || samples == 0) {

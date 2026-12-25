@@ -20,6 +20,7 @@ namespace Framework::Voice {
     constexpr uint32_t kSampleRate   = 48000;
     constexpr uint32_t kChannels     = 1;
     constexpr uint32_t kFrameSamples = 960; // 20ms at 48kHz
+    constexpr int64_t kFrameMs       = (kFrameSamples * 1000) / kSampleRate;
     constexpr uint32_t kFrameBytes   = kFrameSamples * sizeof(int16_t);
 
     // Target Opus bitrate. Opus' reference for a mono stream is 64kbps; 24kbps was
