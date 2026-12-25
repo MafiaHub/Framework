@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cstdint>
 #include <random>
+#include <string>
+#include <vector>
 
 namespace Framework::Integrations::Client {
     // Makes a client talk with no microphone: stands in for its source, with a signal like speech, one frame every
@@ -41,6 +43,16 @@ namespace Framework::Integrations::Client {
             return _running;
         }
         bool ReadFrame(int16_t *out) override;
+        // The microphone's, chosen here and given to it once it is back.
+        std::vector<std::string> ListDevices() const override {
+            return _previousSource != nullptr ? _previousSource->ListDevices() : std::vector<std::string> {};
+        }
+        void SelectDevice(const std::string &name) override {
+            _device = name;
+        }
+        std::string GetSelectedDevice() const override {
+            return _device;
+        }
 
       private:
         // `source` in our place, unless the game already put one there.
@@ -51,6 +63,7 @@ namespace Framework::Integrations::Client {
         Framework::Voice::IVoiceSource *_previousSource  = nullptr;
         Framework::Voice::TransmitMode _previousMode     = Framework::Voice::TransmitMode::PushToTalk;
         float _previousThreshold                         = 0.0f;
+        std::string _device;
         std::chrono::steady_clock::time_point _restoreAt = {};
 
         std::atomic<bool> _running {false};

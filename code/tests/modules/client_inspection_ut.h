@@ -146,10 +146,13 @@ MODULE(client_inspection, {
         // What a script sets meanwhile is what the player is left with.
         EQUALS(rig.Call("voice.audio.speak", {{"seconds", 0.1}})["ok"].get<bool>(), true);
         talker.voice.SetVoiceActivationThreshold(0.5f);
+        talker.voice.SetCaptureDevice("headset");
         EQUALS(run([&] {
             return talker.voice.GetSource() == &talker.microphone;
         }), true);
         EQUALS(talker.voice.GetVoiceActivationThreshold(), 0.5f);
+        STREQUALS(talker.voice.GetCaptureDevice().c_str(), "headset");
+        EQUALS(talker.microphone.IsRunning(), true);
         EQUALS(talker.voice.GetTransmitMode() == Framework::Voice::TransmitMode::PushToTalk, true);
 
         // Gone in the middle of a sentence: the voice client is left with no source of ours.

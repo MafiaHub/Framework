@@ -54,8 +54,16 @@ namespace VoiceClientTest {
             return true;
         }
 
+        void SelectDevice(const std::string &name) override {
+            _device = name;
+        }
+        std::string GetSelectedDevice() const override {
+            return _device;
+        }
+
       private:
         bool _running = false;
+        std::string _device;
         std::chrono::steady_clock::time_point _start;
         int64_t _read = 0;
     };

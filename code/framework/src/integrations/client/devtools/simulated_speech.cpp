@@ -29,6 +29,8 @@ namespace Framework::Integrations::Client {
     }
 
     bool SimulatedSpeech::Speak(uint32_t frames) {
+        // Not a frame between the open gate and the new source: it would be of the player's microphone.
+        const Framework::Voice::VoiceClient::CapturePause pause(_voice);
         Restore(_previousSource);
         // Voice chat that never came up, or was shut down, has no source to stand in for.
         if (_voice.GetSource() == nullptr) {
@@ -37,6 +39,7 @@ namespace Framework::Integrations::Client {
         _previousSource    = _voice.GetSource();
         _previousMode      = _voice.GetTransmitMode();
         _previousThreshold = _voice.GetVoiceActivationThreshold();
+        _device            = _previousSource->GetSelectedDevice();
         _total             = frames;
         _read              = 0;
         _phase             = 0.0;
@@ -76,13 +79,17 @@ namespace Framework::Integrations::Client {
         if (_voice.GetVoiceActivationThreshold() == kThreshold) {
             _voice.SetVoiceActivationThreshold(_previousThreshold);
         }
+        if (source != nullptr && source->GetSelectedDevice() != _device) {
+            source->SelectDevice(_device);
+        }
         if (_voice.GetSource() == this) {
             _voice.SetSource(source);
         }
     }
 
     bool SimulatedSpeech::Start() {
-        _startedAt = std::chrono::steady_clock::now();
+        // Goes on where it was: choosing a microphone starts the source again.
+        _startedAt = std::chrono::steady_clock::now() - _read.load() * kFrame;
         _running   = true;
         return true;
     }
