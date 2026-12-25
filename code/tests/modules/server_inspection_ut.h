@@ -439,6 +439,7 @@ MODULE(server_inspection, {
         ServerInspectionTest::Server server;
         server.devtools = true;
         EQUALS(server.Start("fw_devtools_shutdown", ServerInspectionTest::kScript), true);
+        EQUALS(call("voice.players")["result"]["players"].empty(), true);
         if (!server.started) {
             break;
         }

@@ -34,10 +34,13 @@ namespace Framework::Integrations::Server {
             }});
         registry.Add({"voice.players", "Each connection as voice routes it: talking now, tier, range, muted by the server, deaf, voice turned off by the player, and `heardBy`: who the relay sends it to, or would if it spoke.", Framework::Devtools::ObjectSchema(), Affinity::Tick,
             Effect::Reads, [voice, source = sources.replication](const nlohmann::json &) {
-                return Framework::Devtools::WithWorld(source, [voice](auto &, flecs::world &world) -> nlohmann::json {
+                return Framework::Devtools::WithWorld(source, [voice](auto &manager, flecs::world &world) -> nlohmann::json {
                     std::vector<uint64_t> guids;
-                    world.each([&guids](const MafiaNet::ecs::ConnectedClient &client) {
-                        guids.push_back(static_cast<uint64_t>(client.guid));
+                    world.each([&](flecs::entity entity, const MafiaNet::ecs::ConnectedClient &client) {
+                        // As net.clients: one that closed keeps its entity until the next replication pass.
+                        if (manager.FindClient(client.guid) == entity) {
+                            guids.push_back(static_cast<uint64_t>(client.guid));
+                        }
                     });
                     nlohmann::json players = nlohmann::json::array();
                     for (const uint64_t guid : guids) {
