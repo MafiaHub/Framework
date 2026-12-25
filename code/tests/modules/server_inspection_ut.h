@@ -98,6 +98,10 @@ MODULE(server_inspection, {
             waiting = ServerInspectionTest::Call(server, "admission.list", nlohmann::json::object(), {&client})["result"]["requests"];
             return waiting.size() == 1 && waiting[0]["status"] == "in the queue";
         }), true);
+        // A mod may write its options while the server runs.
+        server.GetOptions().worldConfig.tickInterval = 0.01f;
+        const auto set                               = ServerInspectionTest::Call(server, "host.info")["result"].value("tickRateHz", 0.0);
+        EQUALS(set > 99.0 && set < 101.0, true);
         if (waiting.size() != 1) {
             break;
         }

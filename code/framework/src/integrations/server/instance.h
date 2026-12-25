@@ -294,8 +294,9 @@ namespace Framework::Integrations::Server {
         TickControl _ticks;
         AdmissionStats _admissionStats;
         ChatStats _chatStats;
-        // Seconds. Read on every thread; changed only by the devtools (tick.setRate).
-        std::atomic<double> _tickInterval {1.0 / 60.0};
+        // Seconds, what the devtools set (tick.setRate); 0: WorldConfig::tickInterval holds. Read on every thread.
+        std::atomic<double> _tickIntervalOverride {0.0};
+        double GetTickInterval() const;
         void SetTickInterval(double seconds);
         void InitDevtools();
 

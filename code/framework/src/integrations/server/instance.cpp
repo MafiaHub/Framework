@@ -263,8 +263,7 @@ namespace Framework::Integrations::Server {
 
         // From here to the end of Init() this thread has the world, as a tick has: what Init() sets up is
         // not seen half-made by a script that is already running.
-        _tickInterval = _opts.worldConfig.tickInterval;
-        _scriptThread = std::make_unique<ScriptThread>(_tickInterval);
+        _scriptThread = std::make_unique<ScriptThread>(_opts.worldConfig.tickInterval);
         _scriptThread->LockWorld();
         _worldHeld = true;
 
@@ -438,7 +437,7 @@ namespace Framework::Integrations::Server {
                 },
             .tickInterval =
                 [this] {
-                    return _tickInterval.load();
+                    return GetTickInterval();
                 },
             .setTickInterval =
                 [this](double seconds) {
@@ -460,8 +459,13 @@ namespace Framework::Integrations::Server {
         _devtools = _opts.devtoolsFactory(sources);
     }
 
+    double Instance::GetTickInterval() const {
+        const double set = _tickIntervalOverride;
+        return set > 0.0 ? set : _opts.worldConfig.tickInterval;
+    }
+
     void Instance::SetTickInterval(double seconds) {
-        _tickInterval = seconds;
+        _tickIntervalOverride = seconds;
         CoreModules::SetTickInterval(seconds);
         _scriptThread->SetTickInterval(seconds);
     }
@@ -879,7 +883,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Connection up for player guid {}, sending resource list", guid.g);
 
             Framework::Networking::RPC::ServerResources resources;
-            resources.tickRate = static_cast<float>(_tickInterval.load());
+            resources.tickRate = static_cast<float>(GetTickInterval());
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
             resources.downloadToken = _assetFileServer.Grant(guid.g);
             resources.downloadUrl   = _opts.assetDownloadUrl;
@@ -2168,7 +2172,7 @@ namespace Framework::Integrations::Server {
 
             // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
             const auto endTick = [this, start] {
-                _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_tickInterval));
+                _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(GetTickInterval()));
                 // The world is the scripts' again until the next tick.
                 _worldHeld = false;
                 _scriptThread->UnlockWorld();
@@ -2256,13 +2260,13 @@ namespace Framework::Integrations::Server {
             if (tickMs >= kTickHitchWarnMs) {
                 ++_suppressedHitches;
                 if (std::chrono::duration<double, std::milli>(end - _lastHitchWarnAt).count() >= kTickHitchWarnIntervalMs) {
-                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server tick took {:.0f} ms against a {:.0f} ms budget ({} slow tick(s) since the last warning): {}", tickMs, Utils::Time::SecondsToMs(_tickInterval.load()), _suppressedHitches, tick.Describe());
+                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server tick took {:.0f} ms against a {:.0f} ms budget ({} slow tick(s) since the last warning): {}", tickMs, Utils::Time::SecondsToMs(GetTickInterval()), _suppressedHitches, tick.Describe());
                     _lastHitchWarnAt   = end;
                     _suppressedHitches = 0;
                 }
             }
 
-            const double budgetMs = Utils::Time::SecondsToMs(_tickInterval.load());
+            const double budgetMs = Utils::Time::SecondsToMs(GetTickInterval());
             if (tickMs > budgetMs) {
                 if (_overrunTicks++ == 0) {
                     _overrunSince = start;
