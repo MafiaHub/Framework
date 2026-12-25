@@ -72,6 +72,11 @@ namespace Framework::Devtools {
             TimeLimit(const TimeLimit &)            = delete;
             TimeLimit &operator=(const TimeLimit &) = delete;
 
+            bool Expired() {
+                const std::lock_guard lock(_mutex);
+                return _expired;
+            }
+
             // Ends the watch; true when it had to stop the script. The isolate runs script again afterwards.
             bool Finish() {
                 if (_thread.joinable()) {
@@ -164,11 +169,12 @@ namespace Framework::Devtools {
             } const restore {manager, previous};
 
             const v8::TryCatch outer(isolate); // a script stopped while the scope below closes
-            v8::Local<v8::Value> value;
+            nlohmann::json converted;
             std::string failure;
             bool expired = false;
             {
                 TimeLimit limit(isolate);
+                v8::Local<v8::Value> value;
                 {
                     // Closing it runs what the source queued (promise continuations), still under the limit.
                     const Scripting::CallbackScopeGuard callbacks(isolate);
@@ -180,6 +186,15 @@ namespace Framework::Devtools {
                         failure = Scripting::FormatV8Exception(isolate, caught, "the source failed");
                     }
                 }
+                // Script too, for a value with a toJSON, a getter or a toString of its own.
+                if (failure.empty() && !limit.Expired()) {
+                    try {
+                        converted = ValueToJson(isolate, context, value);
+                    }
+                    catch (const CommandError &error) {
+                        failure = error.what();
+                    }
+                }
                 expired = limit.Finish();
             }
             if (expired) {
@@ -188,7 +203,7 @@ namespace Framework::Devtools {
             if (!failure.empty()) {
                 throw CommandError(failure);
             }
-            return {{"name", name}, {"value", ValueToJson(isolate, context, value)}};
+            return {{"name", name}, {"value", std::move(converted)}};
         }
 
         nlohmann::json Emit(Scripting::ResourceManager &manager, const std::string &event, const nlohmann::json &values) {

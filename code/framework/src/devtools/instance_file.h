@@ -24,6 +24,7 @@ namespace Framework::Devtools {
     int64_t ProcessId();
 
     // $FW_DEV_DIR/fwdev/instances, else <temporary directory>/fwdev/instances. The gateway looks in the same place.
+    // Empty when there is neither.
     std::filesystem::path InstancesDirectory();
 
     // <directory>/<pid>.json while it lives. The file holds the token, so where other users could reach it

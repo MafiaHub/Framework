@@ -22,7 +22,7 @@ namespace Framework::Integrations::Server {
         TickControl *ticks = &sources.ticks;
 
         registry.Add({"tick.stats",
-            "How the server's ticks go: `ticks` run, `overruns` (over `budgetUs`), whether they are paused, and, in microseconds over the last `window` (300) ticks, the whole tick (`total`) and each phase of it: `waitForScripts` (taking the world from a running script), `replication`, `network`, `game` (the mod's "
+            "How the server's ticks go: `ticks` run, `overruns` (over `budgetUs`), whether they are `paused` and the `stepsLeft` of tick.step, and, in microseconds over the last `window` (300) ticks, the whole tick (`total`) and each phase of it: `waitForScripts` (taking the world from a running script), `replication`, `network`, `game` (the mod's "
             "PostUpdate), `other`. `scriptsWaited`, not part of the tick: the longest the scripts waited for the world.",
             Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [ticks, tickInterval = sources.tickInterval](const nlohmann::json &) -> nlohmann::json {
                 const auto stats = [](const Framework::Devtools::SampleWindow &window) -> nlohmann::json {
@@ -31,8 +31,9 @@ namespace Framework::Integrations::Server {
                 };
                 const TickControl::Windows &phases = ticks->Phases();
                 const double interval              = tickInterval();
-                return {{"ticks", ticks->Count()}, {"overruns", ticks->Overruns()}, {"paused", ticks->Paused()}, {"rateHz", 1.0 / interval}, {"budgetUs", interval * 1e6}, {"window", Framework::Devtools::SampleWindow::kSize}, {"total", stats(phases.total)},
-                    {"phases", {{"waitForScripts", stats(phases.waitForScripts)}, {"replication", stats(phases.replication)}, {"network", stats(phases.network)}, {"game", stats(phases.game)}, {"other", stats(phases.other)}}}, {"scriptsWaited", stats(phases.scriptsWaited)}};
+                return {{"ticks", ticks->Count()}, {"overruns", ticks->Overruns()}, {"paused", ticks->Paused()}, {"stepsLeft", ticks->StepsLeft()}, {"rateHz", 1.0 / interval}, {"budgetUs", interval * 1e6}, {"window", Framework::Devtools::SampleWindow::kSize},
+                    {"total", stats(phases.total)}, {"phases", {{"waitForScripts", stats(phases.waitForScripts)}, {"replication", stats(phases.replication)}, {"network", stats(phases.network)}, {"game", stats(phases.game)}, {"other", stats(phases.other)}}},
+                    {"scriptsWaited", stats(phases.scriptsWaited)}};
             }});
         registry.Add({"tick.pause", "Stop ticking: no replication and no game update, so the world holds still to be read. Scripts, packets and these commands go on; resume before long, since clients receive nothing meanwhile.", Framework::Devtools::ObjectSchema(),
             Affinity::Tick, Effect::Changes, [ticks](const nlohmann::json &) -> nlohmann::json {
@@ -43,7 +44,7 @@ namespace Framework::Integrations::Server {
                           ticks->SetPaused(false);
                           return {{"paused", false}, {"ticks", ticks->Count()}};
                       }});
-        registry.Add({"tick.step", "While paused, run `count` ticks (1 to 10000) at the usual rate, then hold again. Answers at once; tick.stats says when `ticks` got there.",
+        registry.Add({"tick.step", "While paused, run `count` ticks (1 to 10000) at the usual rate, then hold again. Answers at once; tick.stats says when `stepsLeft` is 0. Steps asked for twice add up; only tick.resume cancels them.",
             Framework::Devtools::ObjectSchema({{"count", {{"type", "integer"}, {"minimum", 1}, {"maximum", 10000}}}}, {"count"}), Affinity::Tick, Effect::Changes, [ticks](const nlohmann::json &params) -> nlohmann::json {
                 if (!ticks->Paused()) {
                     throw Framework::Devtools::CommandError("the server is not paused; call tick.pause first");

@@ -23,6 +23,9 @@
 #include "logging/logger.h"
 
 #include <httplib.h>
+#ifdef _WIN32
+#include <aclapi.h>
+#endif
 #include <mafianet/ecs.h>
 
 #include <chrono>
@@ -60,10 +63,20 @@ namespace DevtoolsTest {
         std::filesystem::path _root;
     };
 
-    // Not asked on Windows, where the file is in the user's own temporary directory.
+    // On Windows: rules of its own, inherited from nowhere, for this user and the system.
     inline bool ClosedToOthers(const std::filesystem::path &path) {
 #ifdef _WIN32
-        return std::filesystem::exists(path);
+        std::wstring name               = path.wstring();
+        PACL rules                      = nullptr;
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        if (::GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &rules, nullptr, &descriptor) != ERROR_SUCCESS) {
+            return false;
+        }
+        SECURITY_DESCRIPTOR_CONTROL control = 0;
+        DWORD revision                      = 0;
+        const bool closed                   = ::GetSecurityDescriptorControl(descriptor, &control, &revision) && (control & SE_DACL_PROTECTED) != 0 && rules != nullptr && rules->AceCount == 2;
+        ::LocalFree(descriptor);
+        return closed;
 #else
         return (std::filesystem::status(path).permissions() & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) == std::filesystem::perms::none;
 #endif
@@ -148,7 +161,9 @@ MODULE(devtools, {
         auto waiting   = registry.Submit("test.tick", {{"n", 1}});
         auto cancelled = registry.Submit("test.tick", {{"n", 1}});
         EQUALS(cancelled.Cancel(), true);
+        registry.Add(DevtoolsTest::Echo("test.any", Framework::Devtools::Affinity::Any));
         registry.Close();
+        EQUALS(registry.Submit("test.any", {{"n", 1}}).result.get()["ok"].get<bool>(), false);
         EQUALS(waiting.result.get()["ok"].get<bool>(), false);
         EQUALS(registry.Submit("test.tick", {{"n", 1}}).result.get()["ok"].get<bool>(), false);
     });
@@ -176,6 +191,7 @@ MODULE(devtools, {
         EQUALS(file.is_object(), true);
         EQUALS(file.value("name", std::string()) == "unit" && file.value("port", 0) == server.Port(), true);
         EQUALS(DevtoolsTest::ClosedToOthers(path), true);
+        EQUALS(DevtoolsTest::ClosedToOthers(path.parent_path()), true);
 
         httplib::Client client("127.0.0.1", server.Port());
         auto refused = client.Get("/commands");
@@ -275,6 +291,9 @@ MODULE(devtools, {
         ticks.SetPaused(true);
         EQUALS(ticks.Take(), false);
         ticks.Step(2);
+        // Somebody else pausing again takes nothing from whoever asked for the steps.
+        ticks.SetPaused(true);
+        EQUALS(ticks.StepsLeft(), uint32_t {2});
         EQUALS(ticks.Take() && ticks.Take(), true);
         EQUALS(ticks.Take(), false);
         ticks.SetPaused(false);
@@ -358,7 +377,12 @@ MODULE(devtools, {
         EQUALS(fails("ecs.query", {{"expr", "((("}}), true);
         EQUALS(fails("ecs.get", {{"networkId", id + 1000}, {"component", "Transform"}}), true);
         EQUALS(fails("ecs.set", {{"networkId", id}, {"component", "Transform"}, {"value", {{"position", {{"x", 9.0}}}, {"nonsense", 1}}}}), true);
+        // What the replication manager keeps in step with something else.
+        EQUALS(fails("ecs.set", {{"networkId", id}, {"component", "Ownership"}, {"value", {{"owner", 7}}}}), true);
+        EQUALS(fails("ecs.set", {{"networkId", id}, {"component", "Avatar"}, {"value", {{"player", 7}}}}), true);
+        EQUALS(fails("ecs.set", {{"networkId", id}, {"component", "EntityType"}, {"value", {{"id", 7}}}}), true);
         const auto entity = rig.server.world.Read<TestWorld::Plain>(id);
+        EQUALS(entity.Get<Framework::Networking::Replication::Ownership>()->owner == MafiaNet::UNASSIGNED_PEER_GUID, true);
         EQUALS(entity.Get<Framework::Networking::Replication::Transform>()->position.x, 0.0f);
     });
 

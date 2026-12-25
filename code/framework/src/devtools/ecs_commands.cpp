@@ -359,6 +359,11 @@ namespace Framework::Devtools {
             if (type == nullptr || type->size == 0) {
                 throw CommandError("component '" + PathOf(component) + "' holds no data");
             }
+            // On the server these only show what the replication manager keeps elsewhere: written here, the two
+            // would disagree.
+            if (manager.IsServer() && (component == world.id<Networking::Replication::EntityType>() || component == world.id<Networking::Replication::Ownership>() || component == world.id<Networking::Replication::Avatar>())) {
+                throw CommandError("'" + PathOf(component) + "' is not written directly on a server: an entity's type never changes, and its owner and player are the game's to set (ReplicationManager::SetOwner, SetViewer)");
+            }
 
             // Read into a copy: a value that is refused halfway changes nothing.
             const FlecsErrors errors;
@@ -532,7 +537,7 @@ namespace Framework::Devtools {
                       }});
         registry.Add({"ecs.set",
             "Write a component of an entity: the members in `value` are changed, the others kept; a component it lacks is added. On a server a replicated component is sent to the clients, and one its owner writes "
-            "(`Transform`) is forced on the owner (`forcedOnOwner`).",
+            "(`Transform`) is forced on the owner (`forcedOnOwner`). An entity's `EntityType`, `Ownership` and `Avatar` are refused on a server.",
             ObjectSchema(With(With(EntityProperties(), component), {{"value", nlohmann::json::object()}}), {"component", "value"}), Affinity::Tick, Effect::Changes, [source](const nlohmann::json &params) {
                 return WithWorld(source, [&](Networking::Replication::ReplicationManager &manager, flecs::world &world) {
                     return WriteComponent(manager, world, params);

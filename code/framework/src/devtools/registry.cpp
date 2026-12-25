@@ -122,14 +122,14 @@ namespace Framework::Devtools {
             return refused("invalid params: " + violations.Text());
         }
 
-        if (entry.command->affinity == Affinity::Any) {
-            promise.set_value(Run(*entry.command, params));
-            return ticket;
-        }
-
-        const std::lock_guard lock(_queuesMutex);
+        std::unique_lock lock(_queuesMutex);
         if (_closed) {
             return refused("the process is shutting down");
+        }
+        if (entry.command->affinity == Affinity::Any) {
+            lock.unlock();
+            promise.set_value(Run(*entry.command, params));
+            return ticket;
         }
         std::deque<Pending> &queue = QueueOf(entry.command->affinity);
         if (queue.size() >= kMaxPending) {

@@ -23,15 +23,22 @@ namespace Framework::Integrations::Server {
         bool Take();
         void Record(const TickBreakdown &tick, double budgetMs);
 
+        // Pausing what is paused leaves the steps asked for; resuming makes them pointless.
         void SetPaused(bool paused) {
             _paused = paused;
-            _steps  = 0;
+            if (!paused) {
+                _steps = 0;
+            }
         }
         bool Paused() const {
             return _paused;
         }
         void Step(uint32_t count) {
             _steps += count;
+        }
+
+        uint32_t StepsLeft() const {
+            return _steps;
         }
 
         // Ticks run since the server started.

@@ -49,6 +49,10 @@ namespace Framework::Integrations::Server {
         nlohmann::json Clients(Framework::Networking::NetworkServer &network, Framework::Networking::Replication::ReplicationManager &manager, flecs::world &world) {
             nlohmann::json clients = nlohmann::json::array();
             world.each([&](flecs::entity entity, const MafiaNet::ecs::ConnectedClient &client) {
+                // One that closed keeps its entity until the next replication pass, which a paused server does not run.
+                if (manager.FindClient(client.guid) != entity) {
+                    return;
+                }
                 const MafiaNet::RakNetGUID guid = network.GetPeer()->GetGuidFromSystemAddress(client.address);
                 const auto identity             = network.GetPeerIdentity(guid);
                 const auto avatar               = manager.GetViewerId(client.guid);
@@ -100,6 +104,15 @@ namespace Framework::Integrations::Server {
             const double size    = options.worldConfig.streamCellSize;
             const double minimum = options.worldConfig.streamWorldMin;
             const double maximum = options.worldConfig.streamWorldMax;
+            const auto *grid     = MafiaNet::ecs::GetInterestGrid(world);
+            if (grid == nullptr || size <= 0.0) {
+                return {{"enabled", false}, {"cellSize", size}, {"worldMin", minimum}, {"worldMax", maximum}};
+            }
+            // The outer edge belongs to the last cell.
+            const auto last   = static_cast<int64_t>(std::ceil((maximum - minimum) / size)) - 1;
+            const auto cellAt = [&](double coordinate) {
+                return std::min(static_cast<int64_t>(std::floor((coordinate - minimum) / size)), last);
+            };
             std::map<std::pair<int64_t, int64_t>, Cell> cells;
             uint64_t outside = 0;
             const auto count = [&](const MafiaNet::SpatialPoint &point, uint32_t Cell::*what) {
@@ -108,7 +121,7 @@ namespace Framework::Integrations::Server {
                     ++outside;
                     return;
                 }
-                ++(cells[{static_cast<int64_t>(std::floor((point.x - minimum) / size)), static_cast<int64_t>(std::floor((point.y - minimum) / size))}].*what);
+                ++(cells[{cellAt(point.x), cellAt(point.y)}].*what);
             };
             world.each([&](const MafiaNet::ecs::Spatial &spatial) {
                 count(spatial.position, &Cell::entities);
@@ -126,12 +139,9 @@ namespace Framework::Integrations::Server {
             for (const auto &[at, cell] : densest) {
                 list.push_back({{"cell", {at.first, at.second}}, {"from", {minimum + static_cast<double>(at.first) * size, minimum + static_cast<double>(at.second) * size}}, {"entities", cell.entities}, {"observers", cell.observers}});
             }
-            nlohmann::json result {{"cellSize", size}, {"worldMin", minimum}, {"worldMax", maximum}, {"occupiedCells", cells.size()}, {"offGrid", outside}, {"densest", std::move(list)}};
-            if (const auto *grid = MafiaNet::ecs::GetInterestGrid(world)) {
-                const auto stats = grid->GetStatistics();
-                result["stats"]  = {{"observersRebuilt", stats.observersRebuilt}, {"observersDeferred", stats.observersDeferred}, {"cellsVisited", stats.cellsVisited}, {"candidatesInspected", stats.candidatesInspected}, {"categoryCapped", stats.categoryCapped}};
-            }
-            return result;
+            const auto stats = grid->GetStatistics();
+            return {{"enabled", true}, {"cellSize", size}, {"worldMin", minimum}, {"worldMax", maximum}, {"occupiedCells", cells.size()}, {"offGrid", outside}, {"densest", std::move(list)},
+                {"stats", {{"observersRebuilt", stats.observersRebuilt}, {"observersDeferred", stats.observersDeferred}, {"cellsVisited", stats.cellsVisited}, {"candidatesInspected", stats.candidatesInspected}, {"categoryCapped", stats.categoryCapped}}}};
         }
     } // namespace
 
@@ -178,7 +188,8 @@ namespace Framework::Integrations::Server {
                     return PlayerInterest(manager, world, PlayerParam(params));
                 });
             }});
-        registry.Add({"net.interest.grid", "The interest grid: its cells' size and bounds, the `limit` (default 20) cells with the most entities and observers, how many are `offGrid` (outside the bounds: nobody is sent those), and what rebuilding it has cost.",
+        registry.Add({"net.interest.grid",
+            "The interest grid, when it is `enabled`: its cells' size and bounds, the `limit` (default 20) cells with the most entities and observers, how many are `offGrid` (outside the bounds: nobody is sent those), and what rebuilding it has cost.",
             Framework::Devtools::ObjectSchema({{"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 200}}}}), Affinity::Tick, Effect::Reads, [options, source](const nlohmann::json &params) {
                 return Framework::Devtools::WithWorld(source, [&](Manager &, flecs::world &world) {
                     return Grid(*options, world, params.value("limit", size_t {20}));

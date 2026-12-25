@@ -186,7 +186,7 @@ MODULE(server_inspection, {
         if (!server.started) {
             break;
         }
-        for (const char *code : {"while (true) {}", "Promise.resolve().then(() => { while (true) {} }); 1"}) {
+        for (const char *code : {"while (true) {}", "Promise.resolve().then(() => { while (true) {} }); 1", "({ toJSON() { while (true) {} } })"}) {
             const auto stopped = ServerInspectionTest::Call(server, "script.eval", {{"name", "demo"}, {"code", code}});
             EQUALS(stopped["ok"].get<bool>(), false);
             EQUALS(stopped.value("error", std::string()).starts_with("stopped"), true);
@@ -244,6 +244,13 @@ MODULE(server_inspection, {
         EQUALS(interest.value("visibleCount", 0), 1);
         EQUALS(!interest["visible"].empty() && interest["visible"][0] == avatar, true);
         EQUALS(call("net.interest.grid")["result"].value("occupiedCells", 0), 1);
+        // The far edge of the world is in the last cell, with what stands just inside it.
+        EQUALS(call("ecs.set", {{"networkId", avatar}, {"component", DevtoolsTest::kTransform}, {"value", {{"position", {{"x", 10000.0}}}}}})["ok"].get<bool>(), true);
+        nlohmann::json edge;
+        EQUALS(ServerPacketThreadTest::Pump(server, {&client}, [&] {
+            edge = call("net.interest.grid")["result"]["densest"];
+            return !edge.empty() && edge[0]["cell"][0] == 199;
+        }), true);
         const auto entity = call("net.replication.entity", {{"networkId", avatar}})["result"];
         EQUALS(entity["owner"] == guid && entity["avatarOf"] == guid && entity["visibleTo"].size() == 1, true);
         EQUALS(call("net.replication.stats", {{"player", guid}})["result"]["stats"].value("spawns", 0) > 0, true);
@@ -282,10 +289,13 @@ MODULE(server_inspection, {
             return own && own.get<Framework::Networking::Replication::Transform>().position.x == 25.0f;
         }), true);
 
+        // Paused, so that no replication pass clears the connection away behind it.
+        EQUALS(call("tick.pause")["ok"].get<bool>(), true);
         EQUALS(call("net.kick", {{"player", guid}, {"reason", "bye"}})["ok"].get<bool>(), true);
         EQUALS(ServerPacketThreadTest::Pump(server, {&client}, [&] {
             return client.disconnected && server.disconnects.load() == 1;
         }), true);
+        EQUALS(call("net.clients")["result"]["clients"].empty(), true);
         const auto log = call("events.query", {{"kinds", {"player."}}, {"player", guid}})["result"]["events"];
         std::string kinds;
         for (const auto &event : log) {
