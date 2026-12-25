@@ -76,7 +76,7 @@ namespace Framework::Integrations::Server {
             std::optional<size_t> queuePosition; // its place in line, when it was refused and still asks
         };
         // Every peer that may download.
-        std::vector<Peer> GetPeers();
+        std::vector<Peer> GetPeers(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
         // Peers with a transfer open now, and peers refused and still asking.
         size_t GetActiveClients();
         size_t GetQueuedClients();
