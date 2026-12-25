@@ -10,12 +10,12 @@
 #include "../ui/nametag_notes.h"
 #include "client_commands.h"
 
+#include <devtools/dev_server.h>
 #include <external/imgui/widgets/nametag.h>
 #include <gui/manager.h>
 #include <gui/view.h>
 
 #include <algorithm>
-#include <random>
 #include <utility>
 #include <vector>
 
@@ -60,8 +60,7 @@ namespace Framework::Integrations::Client {
         using Framework::Devtools::Effect;
 
         if (auto *web = instance.GetWebManager()) {
-            std::random_device random;
-            web->SetRemoteDebuggingPort(std::uniform_int_distribution<int>(20000, 60000)(random));
+            web->SetRemoteDebuggingPort(Framework::Devtools::FreeLocalPort());
         }
 
         registry.Add(

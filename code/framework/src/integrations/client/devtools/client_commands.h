@@ -55,8 +55,8 @@ namespace Framework::Integrations::Client {
         std::function<void(const std::string &)> sendChat;
     };
 
-    // host.info, net.status, net.replication.entities, delivery.status, chat.log, chat.say, voice.status,
-    // voice.audio.status, voice.audio.set, voice.audio.speak
+    // host.info, net.status, net.replication.entities, delivery.status, chat.say, voice.status,
+    // voice.audio.inputs, voice.audio.set, voice.audio.speak
     void RegisterClientCommands(Framework::Devtools::Devtools &devtools, const ClientCommandSources &sources);
 
     // overlay.state, overlay.set, overlay.cef.views, overlay.cef.view.set, overlay.cef.devtools, nametag.state, nametag.set.

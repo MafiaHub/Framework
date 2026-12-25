@@ -69,8 +69,13 @@ namespace Framework::Integrations::Client {
             return;
         }
         _installed = false;
-        _voice.SetTransmitMode(_previousMode);
-        _voice.SetVoiceActivationThreshold(_previousThreshold);
+        // What the game set meanwhile is newer than what was put aside, and stays.
+        if (_voice.GetTransmitMode() == Framework::Voice::TransmitMode::VoiceActivity) {
+            _voice.SetTransmitMode(_previousMode);
+        }
+        if (_voice.GetVoiceActivationThreshold() == kThreshold) {
+            _voice.SetVoiceActivationThreshold(_previousThreshold);
+        }
         if (_voice.GetSource() == this) {
             _voice.SetSource(source);
         }

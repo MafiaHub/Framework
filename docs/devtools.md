@@ -67,13 +67,12 @@ warning. Never turn them on where players connect.
   users, and nothing is written into a directory that cannot be.
 - Any process of the same user can read that file.
 - A client with its devtools on also has Chromium answer its own DevTools
-  protocol, on a random port of 127.0.0.1 and **with no token**: any program on
+  protocol, on a free port of 127.0.0.1 and **with no token**: any program on
   the machine that finds the port controls the web views' pages.
 
 ## Commands
 
-Each tool's description and schema say the rest. **R**: only reads, so it is also
-an MCP resource (`fwdev://server/tick.stats`).
+Each tool's description and schema say the rest. **R**: only reads.
 
 | Command | | What it does |
 | --- | --- | --- |
@@ -109,7 +108,7 @@ Servers also have:
 | `admission.list`, `admission.stats` | R | who `playerConnecting` handlers still decide on; how requests ended |
 | `admission.refuse` | | refuse one that waits |
 | `delivery.offer`, `delivery.peers` | R | what clients are told to download; how each one's download goes |
-| `delivery.refresh` | | package the resources again, and have clients reload what changed |
+| `delivery.refresh` | | package the resources again, and have clients reload what changed; says what failed |
 | `chat.status` | R | lines and commands received |
 | `chat.broadcast` | | show everyone a line |
 | `voice.players` | R | who is heard by whom |
@@ -121,10 +120,9 @@ Clients also have:
 | --- | --- | --- |
 | `net.replication.entities` | R | the entities this client was sent |
 | `delivery.status` | R | the download of the server's resources |
-| `chat.log` | R | the lines received |
 | `chat.say` | | say one as this player |
-| `voice.audio.status` | R | microphone, sound card, transmit mode, volume |
-| `voice.audio.set` | | change them |
+| `voice.audio.inputs` | R | the microphones there are |
+| `voice.audio.set` | | transmit mode, microphone, volume, tier |
 | `voice.audio.speak` | | talk for some seconds with no microphone |
 | `overlay.state` | R | who has the input, what covers the game |
 | `overlay.set` | | show the chat box, type in it |
@@ -150,8 +148,9 @@ Both: `entity.spawn`, `entity.despawn`, `entity.owner`, `script.state`,
 `script.error`, `voice.talking`. Servers: `player.join`, `player.ready`,
 `player.leave`, `admission.request`, `admission.decision`, `chat.said`,
 `voice.tier`. Clients: `net.connection` (each phase of joining),
-`delivery.finished`, `chat.received`. The log keeps the last 10000. A
-resource that fails in a loop records at most 32 `script.error` per second.
+`delivery.finished`, `chat.received`. The log keeps the last 10000
+events, and 256 bytes of a chat line. A resource that fails in a loop records at
+most 32 `script.error` per second.
 
 ## Adding to them
 

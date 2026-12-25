@@ -14,7 +14,6 @@
 #include <devtools/text.h>
 #include <networking/network_client.h>
 #include <networking/replication/components.h>
-#include <networking/replication/entity_registry.h>
 #include <voice/client/voice_client.h>
 
 #include <mafianet/ecs.h>
@@ -50,10 +49,8 @@ namespace Framework::Integrations::Client {
             });
             nlohmann::json entities = nlohmann::json::array();
             for (size_t i = offset; i < copies.size() && entities.size() < limit; ++i) {
-                const auto *type       = copies[i].try_get<Framework::Networking::Replication::EntityType>();
-                const auto *registered = type != nullptr ? Framework::Networking::Replication::EntityRegistry::Get().Find(type->id) : nullptr;
                 entities.push_back(
-                    {{"networkId", Framework::Networking::Replication::IdOf(copies[i])}, {"entity", copies[i].id()}, {"type", registered != nullptr ? nlohmann::json(registered->name) : nlohmann::json(nullptr)}, {"controlled", copies[i].has<MafiaNet::ecs::Controlled>()}});
+                    {{"networkId", Framework::Networking::Replication::IdOf(copies[i])}, {"entity", copies[i].id()}, {"type", Framework::Devtools::TypeNameOf(copies[i])}, {"controlled", copies[i].has<MafiaNet::ecs::Controlled>()}});
             }
             return {{"entities", std::move(entities)}, {"total", copies.size()}, {"offset", offset}};
         }
@@ -62,10 +59,17 @@ namespace Framework::Integrations::Client {
             return mode == Framework::Voice::TransmitMode::PushToTalk ? "pushToTalk" : "voiceActivation";
         }
 
-        nlohmann::json Audio(const Framework::Voice::VoiceClient &voice, const SimulatedSpeech &speech) {
-            return {{"enabled", voice.IsEnabled()}, {"microphone", voice.HasMicrophone()}, {"playbackDevice", voice.HasPlaybackDevice()}, {"input", voice.GetCaptureDevice()}, {"inputs", voice.ListCaptureDevices()}, {"mode", Name(voice.GetTransmitMode())},
-                {"threshold", voice.GetVoiceActivationThreshold()}, {"holdMs", voice.GetVoiceActivationHold()}, {"pushToTalkReleaseMs", voice.GetPushToTalkReleaseDelay()}, {"noiseSuppression", voice.IsNoiseSuppressionEnabled()}, {"volume", voice.GetMasterVolume()},
-                {"hearingRange", voice.GetHearingRange()}, {"inputLevel", voice.GetInputLevel()}, {"transmitting", voice.IsTransmitting()}, {"simulatedFramesLeft", speech.RemainingFrames()}};
+        nlohmann::json VoiceStatus(const Framework::Voice::VoiceClient &voice, const SimulatedSpeech &speech) {
+            return {{"enabled", voice.IsEnabled()}, {"microphone", voice.HasMicrophone()}, {"playbackDevice", voice.HasPlaybackDevice()}, {"input", voice.GetCaptureDevice()}, {"mode", Name(voice.GetTransmitMode())}, {"threshold", voice.GetVoiceActivationThreshold()},
+                {"holdMs", voice.GetVoiceActivationHold()}, {"pushToTalkHeld", voice.IsPushToTalkHeld()}, {"pushToTalkReleaseMs", voice.GetPushToTalkReleaseDelay()}, {"noiseSuppression", voice.IsNoiseSuppressionEnabled()}, {"volume", voice.GetMasterVolume()},
+                {"tier", Framework::Voice::TierName(voice.GetTier())}, {"hearingRange", voice.GetHearingRange()}, {"inputLevel", voice.GetInputLevel()}, {"sentLevel", voice.GetLocalLevel()}, {"transmitting", voice.IsTransmitting()}, {"talking", voice.IsLocalTalking()},
+                {"simulatedFramesLeft", speech.RemainingFrames()}};
+        }
+
+        void RequireConnection(const Framework::Networking::NetworkClient &network) {
+            if (network.GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
+                throw Framework::Devtools::CommandError("not connected");
+            }
         }
     } // namespace
 
@@ -100,49 +104,29 @@ namespace Framework::Integrations::Client {
                 return {{"phase", PhaseName(now.phase)}, {"join", Download(now.download)}, {"deferred", Download(now.deferred)}, {"consentBytes", now.consentBytes}};
             }});
 
-        registry.Add({"chat.log", "The last chat lines this client received, oldest first: author (empty: a notice), text, color (0xRRGGBBAA, 0: the default) and who said it (`entity`, a networkId).",
-            Framework::Devtools::ObjectSchema({{"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}}}}), Affinity::Any, Effect::Reads, [events = &devtools.Events()](const nlohmann::json &params) -> nlohmann::json {
-                Framework::Devtools::EventLog::Filter filter;
-                filter.kinds         = {"chat.received"};
-                filter.limit         = params.value("limit", filter.limit);
-                const auto page      = events->Query(filter);
-                nlohmann::json lines = nlohmann::json::array();
-                for (const Framework::Devtools::Event &event : page.events) {
-                    nlohmann::json line = event.data;
-                    line["entity"]      = event.entity != 0 ? nlohmann::json(event.entity) : nlohmann::json(nullptr);
-                    line["time"]        = Framework::Devtools::UtcText(event.time);
-                    lines.push_back(std::move(line));
-                }
-                return {{"lines", std::move(lines)}, {"truncated", page.truncated}};
-            }});
         registry.Add({"chat.say", "Send a chat line as this player; one that begins with '/' is a command.", Framework::Devtools::ObjectSchema({{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", 255}}}}, {"text"}), Affinity::Tick, Effect::Changes,
             [network, send = sources.sendChat](const nlohmann::json &params) -> nlohmann::json {
-                if (network->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
-                    throw Framework::Devtools::CommandError("not connected");
-                }
+                RequireConnection(*network);
                 send(params.at("text").get<std::string>());
                 return {{"text", params.at("text")}};
             }});
-
-        registry.Add(
-            {"voice.status", "This client's voice chat: whether it is on, the microphone and whether it is sent now, tier, ranges and levels (0 to 1).", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
-                 return {{"enabled", voice->IsEnabled()}, {"microphone", voice->HasMicrophone()}, {"captureDevice", voice->GetCaptureDevice()}, {"pushToTalkHeld", voice->IsPushToTalkHeld()}, {"transmitting", voice->IsTransmitting()}, {"talking", voice->IsLocalTalking()},
-                     {"tier", Framework::Voice::TierName(voice->GetTier())}, {"hearingRange", voice->GetHearingRange()}, {"inputLevel", voice->GetInputLevel()}, {"sentLevel", voice->GetLocalLevel()}, {"masterVolume", voice->GetMasterVolume()},
-                     {"noiseSuppression", voice->IsNoiseSuppressionEnabled()}};
-             }});
 
         const auto speech = std::make_shared<SimulatedSpeech>(*voice);
         devtools.EveryTick([speech] {
             speech->Step();
         });
-        registry.Add({"voice.audio.status",
-            "This client's audio: whether a microphone and the built-in sound card are open (an engine that plays voice itself leaves `playbackDevice` false), the input chosen and those there are, how the microphone is opened (`mode`), volume, and `simulatedFramesLeft` of voice.audio.speak.",
+        registry.Add({"voice.status",
+            "This client's voice chat: whether it is on, whether a microphone and the built-in sound card are open (an engine that plays voice itself leaves `playbackDevice` false), the `input` chosen (empty: the default), how the microphone is opened (`mode`) and whether it is sent now, tier, "
+            "range, volume, levels (0 to 1), and `simulatedFramesLeft` of voice.audio.speak.",
             Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice, speech](const nlohmann::json &) {
-                return Audio(*voice, *speech);
+                return VoiceStatus(*voice, *speech);
             }});
+        registry.Add({"voice.audio.inputs", "The microphones this client can use, by the name voice.audio.set takes. Asks the system for them, which can hold a frame up.", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
+                          return {{"inputs", voice->ListCaptureDevices()}};
+                      }});
         registry.Add({"voice.audio.set",
-            "Change this client's audio settings; what is left out stays. `enabled`: voice chat at all. `mode`: pushToTalk or voiceActivation, which opens at `threshold` (0 to 1, as `inputLevel` reports). `input`: a name of voice.audio.status's `inputs`, empty for the default. `volume`: 0 to 4. "
-            "`tier`: whisper, normal or shout. `hearingRange`: world units, 0 for no limit of its own. Answers like voice.audio.status.",
+            "Change this client's audio settings; what is left out stays. `enabled`: voice chat at all. `mode`: pushToTalk or voiceActivation, which opens at `threshold` (0 to 1, as `inputLevel` reports). `input`: a name voice.audio.inputs lists, empty for the default. `volume`: 0 to 4. "
+            "`tier`: whisper, normal or shout. `hearingRange`: world units, 0 for no limit of its own. Answers like voice.status.",
             Framework::Devtools::ObjectSchema({{"enabled", {{"type", "boolean"}}}, {"mode", {{"enum", {"pushToTalk", "voiceActivation"}}}}, {"threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}}, {"input", {{"type", "string"}, {"maxLength", 256}}},
                 {"volume", {{"type", "number"}, {"minimum", 0}, {"maximum", 4}}}, {"noiseSuppression", {{"type", "boolean"}}}, {"tier", {{"enum", Framework::Voice::kVoiceTierNames}}}, {"hearingRange", {{"type", "number"}, {"minimum", 0}, {"maximum", 1000000}}}}),
             Affinity::Tick, Effect::Changes, [voice, speech](const nlohmann::json &params) {
@@ -174,13 +158,14 @@ namespace Framework::Integrations::Client {
                 if (params.contains("enabled")) {
                     voice->SetEnabled(params.at("enabled").get<bool>());
                 }
-                return Audio(*voice, *speech);
+                return VoiceStatus(*voice, *speech);
             }});
-        registry.Add({"voice.audio.speak", "Make this client talk for `seconds` (0.1 to 10) with a signal like speech in place of its microphone, sent by voice activation whatever the mode; both are put back after. Answers at once. voice.players on the server shows it talking.",
-            Framework::Devtools::ObjectSchema({{"seconds", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 10}}}}, {"seconds"}), Affinity::Tick, Effect::Changes, [speech](const nlohmann::json &params) -> nlohmann::json {
+        registry.Add({"voice.audio.speak", "Make this client talk for `seconds` (0.1 to 10) with a signal like speech in place of its microphone, sent by voice activation whatever the mode; both are put back after, but for what the game changes meanwhile. Answers at once. voice.players on the server shows it talking.",
+            Framework::Devtools::ObjectSchema({{"seconds", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 10}}}}, {"seconds"}), Affinity::Tick, Effect::Changes, [network, speech](const nlohmann::json &params) -> nlohmann::json {
+                RequireConnection(*network);
                 const auto frames = static_cast<uint32_t>(std::lround(params.at("seconds").get<double>() * 50.0));
                 if (!speech->Speak(frames)) {
-                    throw Framework::Devtools::CommandError("no voice session: the client is not connected, or its voice chat is off");
+                    throw Framework::Devtools::CommandError("no voice session: voice chat is off");
                 }
                 return {{"frames", frames}};
             }});

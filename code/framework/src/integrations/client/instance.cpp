@@ -52,6 +52,7 @@
 #include "utils/profiler.h"
 #include "utils/streamed_assets/pak_archive.h"
 #include "utils/streamed_assets/transfer.h"
+#include "utils/string_utils.h"
 #include "utils/time.h"
 #include "utils/version.h"
 #include "utils/vfs.h"
@@ -190,7 +191,11 @@ namespace Framework::Integrations::Client {
 
     void Instance::DispatchReceivedChat(const Framework::Networking::RPC::ChatMessage &msg) {
         if (_devtools) {
-            _devtools->Events().Record({.kind = "chat.received", .entity = msg.senderNetworkId, .data = {{"author", msg.author}, {"text", msg.text}, {"color", msg.color}}});
+            std::string author = msg.author;
+            std::string text   = msg.text;
+            Utils::StringUtils::TruncateUtf8(author, Framework::Devtools::EventLog::kMaxPlayerText);
+            Utils::StringUtils::TruncateUtf8(text, Framework::Devtools::EventLog::kMaxPlayerText);
+            _devtools->Events().Record({.kind = "chat.received", .entity = msg.senderNetworkId, .data = {{"author", std::move(author)}, {"text", std::move(text)}, {"color", msg.color}}});
         }
         EmitChatMessageEvent(msg);
         if (_chatBox.IsVisible()) {
@@ -1572,7 +1577,11 @@ namespace Framework::Integrations::Client {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Ignoring duplicate initial asset completion while generation {} is deferred", _deferredInitialAssetProcessingGeneration);
             return false;
         }
-        if (_devtools) {
+        if (!success && _downloadStatus.failure.empty()) {
+            _downloadStatus.failure = "The server's files could not be downloaded.";
+        }
+        // Resumed after the mod deferred it, this is the same download, recorded then: only failing is news.
+        if (_devtools && (!_resumingDeferredInitialAssetProcessing || !success)) {
             _devtools->Events().Record({.kind = "delivery.finished", .data = {{"success", success}, {"failure", _downloadStatus.failure}}});
         }
 
@@ -1731,9 +1740,6 @@ namespace Framework::Integrations::Client {
         else {
             _deferredInitialAssetProcessingGeneration = 0;
             _resumingDeferredInitialAssetProcessing   = false;
-            if (_downloadStatus.failure.empty()) {
-                _downloadStatus.failure = "The server's files could not be downloaded.";
-            }
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("The asset download failed: {}", _downloadStatus.failure);
             // Before the disconnect, so the mod reads the reason off GetAssetDownloadStatus() while
             // the connection it belongs to is still the current one.

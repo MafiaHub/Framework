@@ -86,28 +86,22 @@ MODULE(client_inspection, {
         const auto delivery = rig.Call("delivery.status")["result"];
         EQUALS(delivery["join"]["queuePosition"] == 2 && delivery["join"]["bytesTotal"] == 100 && delivery["deferred"]["queuePosition"].is_null() && delivery["consentBytes"] == 7, true);
 
-        rig.devtools->Events().Record({.kind = "chat.received", .entity = 9, .data = {{"author", "someone"}, {"text", "first"}, {"color", 0}}});
-        rig.devtools->Events().Record({.kind = "chat.received", .data = {{"author", ""}, {"text", "second"}, {"color", 0}}});
-        const auto lines = rig.Call("chat.log")["result"]["lines"];
-        EQUALS(lines.size() == 2 && lines[0]["text"] == "first" && lines[0]["entity"] == 9 && lines[1]["entity"].is_null(), true);
-        const auto last = rig.Call("chat.log", {{"limit", 1}})["result"]["lines"];
-        EQUALS(last.size() == 1 && last[0]["text"] == "second", true);
-
         EQUALS(rig.Call("chat.say", {{"text", "hello"}})["ok"].get<bool>(), false);
         EQUALS(rig.said.empty(), true);
         EQUALS(rig.Call("net.replication.entities")["ok"].get<bool>(), false);
-        EQUALS(rig.Call("voice.audio.speak", {{"seconds", 1}})["ok"].get<bool>(), false);
+        STREQUALS(rig.Call("voice.audio.speak", {{"seconds", 1}}).value("error", std::string()).c_str(), "not connected");
     });
 
     IT("changes the audio settings it is given and leaves the others", {
         VoiceClientTest::Player player;
         ClientInspectionTest::Rig rig(player);
-        const auto before = rig.Call("voice.audio.status")["result"];
+        const auto before = rig.Call("voice.status")["result"];
         const auto after  = rig.Call("voice.audio.set", {{"mode", "voiceActivation"}, {"threshold", 0.25}, {"volume", 2}, {"tier", "whisper"}})["result"];
         EQUALS(after["mode"] == "voiceActivation" && after["threshold"] == 0.25 && after["volume"] == 2.0, true);
         EQUALS(after["noiseSuppression"] == before["noiseSuppression"] && after["enabled"] == before["enabled"], true);
         EQUALS(rig.Call("voice.status")["result"]["tier"] == "whisper", true);
         EQUALS(rig.Call("voice.audio.set", {{"volume", 5}})["ok"].get<bool>(), false);
+        EQUALS(rig.Call("voice.audio.inputs")["result"]["inputs"].is_array(), true);
     });
 
     IT("talks without a microphone, is heard, and gives the microphone back", {
@@ -134,6 +128,7 @@ MODULE(client_inspection, {
         EQUALS(run([&] {
             return talker.microphone.IsRunning();
         }), true);
+        const float threshold = talker.voice.GetVoiceActivationThreshold();
         // The key is up: nothing but the command can open the gate.
         EQUALS(rig.Call("voice.audio.speak", {{"seconds", 1.5}})["result"].value("frames", 0), 75);
         EQUALS(rig.Call("voice.audio.set", {{"mode", "pushToTalk"}})["ok"].get<bool>(), false);
@@ -144,8 +139,18 @@ MODULE(client_inspection, {
             return talker.voice.GetSource() == &talker.microphone;
         }), true);
         EQUALS(talker.voice.GetTransmitMode() == Framework::Voice::TransmitMode::PushToTalk, true);
+        EQUALS(talker.voice.GetVoiceActivationThreshold(), threshold);
         EQUALS(talker.microphone.IsRunning(), true);
-        EQUALS(rig.Call("voice.audio.status")["result"].value("simulatedFramesLeft", -1), 0);
+        EQUALS(rig.Call("voice.status")["result"].value("simulatedFramesLeft", -1), 0);
+
+        // What a script sets meanwhile is what the player is left with.
+        EQUALS(rig.Call("voice.audio.speak", {{"seconds", 0.1}})["ok"].get<bool>(), true);
+        talker.voice.SetVoiceActivationThreshold(0.5f);
+        EQUALS(run([&] {
+            return talker.voice.GetSource() == &talker.microphone;
+        }), true);
+        EQUALS(talker.voice.GetVoiceActivationThreshold(), 0.5f);
+        EQUALS(talker.voice.GetTransmitMode() == Framework::Voice::TransmitMode::PushToTalk, true);
 
         // Gone in the middle of a sentence: the voice client is left with no source of ours.
         EQUALS(rig.Call("voice.audio.speak", {{"seconds", 10}})["ok"].get<bool>(), true);
