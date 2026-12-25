@@ -15,8 +15,11 @@ if(MSVC)
     add_compile_options(/MP /nologo /wd4275 /wd4146 /wd4251 /wd4005 /wd4305 /wd4100)
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/bigobj> $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
     # /Zi unless the build chose where debug information goes (FrameworkCompilerCache.cmake does), which CMake heeds
-    # only with CMP0141 set to NEW: a project that includes this file may not have it.
-    cmake_policy(GET CMP0141 _fw_debug_format_policy)
+    # only with CMP0141 set to NEW. A project that includes this file may not have it, nor CMake 3.25, which brought it.
+    set(_fw_debug_format_policy "")
+    if(POLICY CMP0141)
+        cmake_policy(GET CMP0141 _fw_debug_format_policy)
+    endif()
     set(CMAKE_CXX_FLAGS_DEBUG "/external:W0")
     if(NOT CMAKE_MSVC_DEBUG_INFORMATION_FORMAT OR NOT _fw_debug_format_policy STREQUAL "NEW")
         set(CMAKE_CXX_FLAGS_DEBUG "/Zi ${CMAKE_CXX_FLAGS_DEBUG}")
