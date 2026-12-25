@@ -12,7 +12,6 @@
 #include "modules/engine_ut.h"
 #include "modules/function_references_ut.h"
 #include "modules/isolate_data_ut.h"
-#include "modules/js_features_ut.h"
 #include "modules/node_runtime_ut.h"
 #include "modules/resource_ut.h"
 #include "modules/scripting_catalog_ut.h"
@@ -25,7 +24,6 @@ UNIT_GROUP(scripting) {
     UNIT_MODULE(isolate_data);
     UNIT_MODULE(function_references);
     UNIT_MODULE(resource);
-    UNIT_MODULE(js_features);
     UNIT_MODULE(time_compare);
     UNIT_MODULE(timer_context);
     UNIT_MODULE(scripting_catalog);

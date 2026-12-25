@@ -6,11 +6,15 @@
  * See LICENSE file in the source repository for information regarding licensing.
  */
 
-// What scripts see of values and entities, and the resources they run in and arrive with.
+// Replicated entities, what scripts see of them and of values, and the resources scripts run in and arrive with.
 #include "unit.h"
 
+#include "modules/connection_admission_ut.h"
 #include "modules/connection_gate_ut.h"
 #include "modules/entity_handle_ut.h"
+#include "modules/js_features_ut.h"
+#include "modules/network_packets_ut.h"
+#include "modules/replication_ut.h"
 #include "modules/resource_isolation_ut.h"
 #include "modules/resource_manager_ut.h"
 #include "modules/resource_monitor_ut.h"
@@ -35,4 +39,8 @@ UNIT_GROUP(entities) {
     UNIT_MODULE(resource_isolation);
     UNIT_MODULE(resource_monitor);
     UNIT_MODULE(run_until);
+    UNIT_MODULE(js_features);
+    UNIT_MODULE(connection_admission);
+    UNIT_MODULE(network_packets);
+    UNIT_MODULE(replication);
 }

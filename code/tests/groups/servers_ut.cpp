@@ -6,7 +6,7 @@
  * See LICENSE file in the source repository for information regarding licensing.
  */
 
-// Whole servers and clients, and the devtools that look inside them.
+// Whole servers and clients, the devtools that look inside them, and the voice modules that share the clients' rigs.
 #include "unit.h"
 
 #include "modules/client_inspection_ut.h"
@@ -16,7 +16,10 @@
 #include "modules/server_packet_thread_ut.h"
 #include "modules/server_script_thread_ut.h"
 #include "modules/server_threading_ut.h"
+#include "modules/voice_capture_ut.h"
+#include "modules/voice_classroom_ut.h"
 #include "modules/voice_client_ut.h"
+#include "modules/voice_stream_ut.h"
 
 UNIT_GROUP(servers) {
     UNIT_MODULE(devtools);
@@ -27,4 +30,7 @@ UNIT_GROUP(servers) {
     UNIT_MODULE(server_script_thread);
     UNIT_MODULE(server_packet_thread);
     UNIT_MODULE(server_inspection);
+    UNIT_MODULE(voice_stream);
+    UNIT_MODULE(voice_classroom);
+    UNIT_MODULE(voice_capture);
 }

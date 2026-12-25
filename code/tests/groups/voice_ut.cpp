@@ -6,18 +6,16 @@
  * See LICENSE file in the source repository for information regarding licensing.
  */
 
-// Voice, without the client: that one is with the servers, whose inspection tests use its rig.
+// The parts of voice that stand alone. The client and what shares its rigs are with the servers, whose inspection tests
+// use them too.
 #include "unit.h"
 
 #include "modules/voice_activity_ut.h"
-#include "modules/voice_capture_ut.h"
-#include "modules/voice_classroom_ut.h"
 #include "modules/voice_mixer_ut.h"
 #include "modules/voice_positions_ut.h"
 #include "modules/voice_ptt_gate_ut.h"
 #include "modules/voice_relay_delivery_ut.h"
 #include "modules/voice_router_ut.h"
-#include "modules/voice_stream_ut.h"
 
 UNIT_GROUP(voice) {
     UNIT_MODULE(voice_router);
@@ -25,8 +23,5 @@ UNIT_GROUP(voice) {
     UNIT_MODULE(voice_mixer);
     UNIT_MODULE(voice_ptt_gate);
     UNIT_MODULE(voice_activity);
-    UNIT_MODULE(voice_stream);
-    UNIT_MODULE(voice_classroom);
-    UNIT_MODULE(voice_capture);
     UNIT_MODULE(voice_relay_delivery);
 }
