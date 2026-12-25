@@ -16,6 +16,7 @@ namespace Framework::Networking::RPC {
     // server built the avatar (ClientJoin); the server answers with ServerSpawnReady.
     struct ClientSpawnReady {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("Framework::ClientSpawnReady");
+        static constexpr bool kKeepOverRate = true;
 
         void Serialize(MafiaNet::BitStream *, bool) {}
     };

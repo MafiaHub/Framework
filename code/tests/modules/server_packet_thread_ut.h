@@ -38,6 +38,7 @@
 #include <v8pp/convert.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -46,6 +47,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -140,10 +142,12 @@ namespace ServerPacketThreadTest {
         // Set before a join: the avatar is made while this resource's script is, as far as the scripting side says,
         // the one running.
         std::atomic<bool> claimForDemo {false};
-        // Set before Start to replace the script-event limits: rate, burst, flood rate, flood burst.
-        double eventLimits[4] = {-1.0, -1.0, -1.0, -1.0};
+        // Set before Start to replace the script-event limits: rate, burst.
+        double eventLimits[2] = {-1.0, -1.0};
         // Set before Start to replace the byte limit on script events: rate, burst.
         double eventByteLimits[2] = {-1.0, -1.0};
+        // Set before Start to replace the limit on every message a client sends: rate, burst, flood rate.
+        std::optional<std::array<uint32_t, 3>> messageLimits;
         // Connection requests one address may make at once; high, since every test client shares one.
         double attemptBurst = 1000.0;
         // Client script events that got past the limit to where scripts handle them.
@@ -426,10 +430,13 @@ namespace ServerPacketThreadTest {
             opts.pendingConnectionsPerAddress = 16;
             opts.connectionAttemptBurst       = attemptBurst;
             if (eventLimits[0] >= 0.0) {
-                opts.clientEventRate       = eventLimits[0];
-                opts.clientEventBurst      = eventLimits[1];
-                opts.clientEventFloodRate  = eventLimits[2];
-                opts.clientEventFloodBurst = eventLimits[3];
+                opts.clientEventRate  = eventLimits[0];
+                opts.clientEventBurst = eventLimits[1];
+            }
+            if (messageLimits) {
+                opts.messageRate      = (*messageLimits)[0];
+                opts.messageBurst     = (*messageLimits)[1];
+                opts.messageFloodRate = (*messageLimits)[2];
             }
             if (eventByteLimits[0] >= 0.0) {
                 opts.clientEventByteRate  = eventByteLimits[0];
@@ -1268,7 +1275,9 @@ MODULE(server_packet_thread, {
 
     IT("runs one connection's handlers in the order they were sent", {
         ServerPacketThreadTest::Server server;
-        const bool up = server.Start("fw_packet_thread_order");
+        // The burst below is far past what a client may send; what is looked at is the order.
+        server.messageLimits = {0u, 0u, 0u};
+        const bool up        = server.Start("fw_packet_thread_order");
         EQUALS(up, true);
         if (!up) {
             break;
@@ -1556,11 +1565,9 @@ MODULE(server_packet_thread, {
 
     IT("cuts a client's burst of script events at the limit, and leaves a client under it alone", {
         ServerPacketThreadTest::Server server;
-        // Twenty at once and one more a second: a burst is cut where the test can count it. The flood limit is far.
+        // Twenty at once and one more a second: a burst is cut where the test can count it.
         server.eventLimits[0] = 1.0;
         server.eventLimits[1] = 20.0;
-        server.eventLimits[2] = 1.0;
-        server.eventLimits[3] = 1000.0;
         const bool up         = server.Start("fw_packet_thread_events");
         EQUALS(up, true);
         if (!up) {
@@ -1606,8 +1613,6 @@ MODULE(server_packet_thread, {
         server.eventByteLimits[1] = 450000.0;
         server.eventLimits[0]     = 100.0;
         server.eventLimits[1]     = 100.0;
-        server.eventLimits[2]     = 1.0;
-        server.eventLimits[3]     = 1000.0;
         const bool up             = server.Start("fw_packet_thread_event_bytes");
         EQUALS(up, true);
         if (!up) {
@@ -1637,13 +1642,13 @@ MODULE(server_packet_thread, {
         server.Stop();
     });
 
-    IT("drops a client that keeps flooding script events past the limit", {
+    IT("drops a client that floods script events, and leaves the others alone", {
         ServerPacketThreadTest::Server server;
         server.eventLimits[0] = 1.0;
         server.eventLimits[1] = 20.0;
-        server.eventLimits[2] = 1.0;
-        server.eventLimits[3] = 30.0;
-        const bool up         = server.Start("fw_packet_thread_flood");
+        // Script events have no flood limit of their own: this is the one on every message.
+        server.messageLimits = {50u, 100u, 300u};
+        const bool up        = server.Start("fw_packet_thread_flood");
         EQUALS(up, true);
         if (!up) {
             break;
@@ -1655,15 +1660,15 @@ MODULE(server_packet_thread, {
         if (!in) {
             break;
         }
-        for (int i = 0; i < 200; ++i) {
+        for (int i = 0; i < 2000; ++i) {
             flooder.Emit("poke");
         }
         EQUALS(Pump(server, {&flooder, &bystander}, [&] {
             return flooder.disconnected;
         }),
             true);
-        STREQUALS(flooder.disconnectReason.c_str(), "Reliable network event overflow.");
-        // Twenty got through, thirty or so were let off with a drop, and the next one ended it.
+        STREQUALS(flooder.disconnectReason.c_str(), "Too many messages sent to the server.");
+        // Twenty got through, and what a second or two refilled.
         LESSEREQ(server.clientEvents.load(), 24);
         // Nobody else pays for it.
         bystander.Emit("poke");

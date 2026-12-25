@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mafianet/inbound_rate_limit.h>
 #include <mafianet/peer_interface.h>
 #include <mafianet/session_admission.h>
 #include <mafianet/types.h>
@@ -92,6 +93,20 @@ namespace Framework::Networking {
         std::chrono::steady_clock::time_point _nextShortPayloadWarning {};
         void NoteShortPayload(RPC::Identifier identifier, MafiaNet::RakNetGUID guid);
 
+        // The limit on what each connection may send (SetMessageLimit), and its accounting for RPCs, which
+        // MafiaNet does not count itself. The draining thread's own, but for the total.
+        struct MessageBudget {
+            MafiaNet::InboundRateLimiter limiter;
+            // Being closed for a flood: what it had already sent is still in the queue, and gets nowhere.
+            bool closing = false;
+        };
+        MafiaNet::InboundRateLimit _messageLimit;
+        std::unordered_map<uint64_t, MessageBudget> _messageBudgets;
+        std::atomic<uint64_t> _rpcsRateLimited {0};
+        uint64_t _rpcsRateLimitedSinceWarning = 0;
+        std::chrono::steady_clock::time_point _nextRateLimitWarning {};
+        bool AdmitRPC(RPC::Identifier identifier, MafiaNet::RakNetGUID guid, bool keepOverRate);
+
         void ClearClientState(MafiaNet::RakNetGUID guid);
         // Whether a session payload carries this server's build token.
         bool BuildTokenMatches(std::string_view sessionPayload) const;
@@ -109,6 +124,20 @@ namespace Framework::Networking {
         // Typed RPCs dropped since the server started because their payload was cut short.
         uint64_t ShortPayloadsDropped() const {
             return _shortPayloadsDropped.load(std::memory_order_relaxed);
+        }
+
+        // What each connection may send: `rate` messages a second with bursts of `burst` (0: the rate), and
+        // more than `floodRate` within a second, dropped ones included, closes the connection. Over the rate a
+        // message is dropped before it is decoded, without a word to the client. A rate of 0 turns that part
+        // off. Applied to RPCs here and, by MafiaNet, to ecs::Message messages and to raw application packets,
+        // each counted on its own. A payload that declares it (RPC::kKeptOverRate) is counted but never dropped for
+        // the rate, only for a flood. Replication and voice are not counted. After Init, before packets are drained; off
+        // until called.
+        void SetMessageLimit(uint32_t rate, uint32_t burst, uint32_t floodRate);
+
+        // RPCs dropped by that limit since the server started.
+        uint64_t RPCsRateLimited() const {
+            return _rpcsRateLimited.load(std::memory_order_relaxed);
         }
 
         // A handler that takes at least this long is logged, at most once a second, with the digest
@@ -129,19 +158,23 @@ namespace Framework::Networking {
         // once a packet thread has started logs critical and aborts.
         template <RPC::Payload T>
         void RegisterRPC(fu2::function<void(const T &payload, Sender sender, Replication::World &world) const> handler) {
-            RegisterRawRPC(T::kIdentifier, [this, cb = std::move(handler)](MafiaNet::BitStream *bs, Sender sender, Replication::World &world) {
-                T payload {};
-                if (!RPC::ReadChecked(bs, payload)) {
-                    NoteShortPayload(T::kIdentifier, sender.Connection());
-                    return;
-                }
-                cb(payload, sender, world);
-            });
+            RegisterRawRPC(
+                T::kIdentifier,
+                [this, cb = std::move(handler)](MafiaNet::BitStream *bs, Sender sender, Replication::World &world) {
+                    T payload {};
+                    if (!RPC::ReadChecked(bs, payload)) {
+                        NoteShortPayload(T::kIdentifier, sender.Connection());
+                        return;
+                    }
+                    cb(payload, sender, world);
+                },
+                RPC::kKeptOverRate<T>);
         }
 
         // Raw variant for handlers that decode the bitstream themselves, and so answer for what a short
-        // or hostile one decodes to: every BitStream read says whether it got its bits.
-        void RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, Sender, Replication::World &)> handler);
+        // or hostile one decodes to: every BitStream read says whether it got its bits. `keepOverRate`: see
+        // RPC::kKeptOverRate.
+        void RegisterRawRPC(RPC::Identifier identifier, fu2::function<void(MafiaNet::BitStream *, Sender, Replication::World &)> handler, bool keepOverRate = false);
 
         int GetPing(MafiaNet::RakNetGUID guid) const override;
         std::string GetAddress(MafiaNet::RakNetGUID guid) const override;

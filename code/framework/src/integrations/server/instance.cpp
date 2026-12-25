@@ -760,6 +760,7 @@ namespace Framework::Integrations::Server {
         const auto net = _networkingEngine->GetNetworkServer();
         net->SetIdentifierSalt(_opts.rpcIdentifierSalt);
         net->SetSlowHandlerWarnMs(_opts.slowPacketHandlerWarnMs);
+        net->SetMessageLimit(_opts.messageRate, _opts.messageBurst, _opts.messageFloodRate);
         // Build gate: NetworkServer refuses a session request whose token does not match before it
         // reaches OnSessionRequest; the client reads the refusal as WRONG_VERSION.
         if (_opts.verifyBuildToken) {
@@ -951,7 +952,7 @@ namespace Framework::Integrations::Server {
                 return;
             }
             // Before it costs the script thread anything: a client can send these as fast as it likes.
-            if (!AllowClientEvent(sender, name.size() + payload.GetPayload().size())) {
+            if (!AllowClientEvent(sender.Connection().g, name.size() + payload.GetPayload().size())) {
                 return;
             }
             // Handlers run where scripts run: a slow one holds up other scripts, not the packets behind this one.
@@ -974,14 +975,10 @@ namespace Framework::Integrations::Server {
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Networking messages registered");
     }
 
-    bool Instance::AllowClientEvent(Framework::Networking::Sender sender, size_t bytes) {
-        const uint64_t guid = sender.Connection().g;
-        auto it             = _clientEventLimits.find(guid);
+    bool Instance::AllowClientEvent(uint64_t guid, size_t bytes) {
+        auto it = _clientEventLimits.find(guid);
         if (it == _clientEventLimits.end()) {
-            it = _clientEventLimits.emplace(guid, ClientEventLimit {Utils::TokenBucket(_opts.clientEventRate, _opts.clientEventBurst), Utils::TokenBucket(_opts.clientEventByteRate, _opts.clientEventByteBurst), Utils::TokenBucket(_opts.clientEventFloodRate, _opts.clientEventFloodBurst), false}).first;
-        }
-        if (it->second.dropped) {
-            return false;
+            it = _clientEventLimits.emplace(guid, ClientEventLimit {Utils::TokenBucket(_opts.clientEventRate, _opts.clientEventBurst), Utils::TokenBucket(_opts.clientEventByteRate, _opts.clientEventByteBurst)}).first;
         }
         const auto now = std::chrono::steady_clock::now();
         if (it->second.events.Take(now) && it->second.bytes.Take(static_cast<double>(bytes), now)) {
@@ -989,12 +986,6 @@ namespace Framework::Integrations::Server {
         }
         _clientEventsDropped.fetch_add(1, std::memory_order_relaxed);
         ++_clientEventsDroppedSinceWarning;
-        if (!it->second.flood.Take()) {
-            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Dropping guid {}: it kept raising script events past the rate limit", guid);
-            it->second.dropped = true;
-            sender.Drop("Reliable network event overflow.");
-            return false;
-        }
         if (now >= _nextClientEventWarning) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Dropped {} client script event(s) over the rate limit, last one from guid {}", _clientEventsDroppedSinceWarning, guid);
             _clientEventsDroppedSinceWarning = 0;

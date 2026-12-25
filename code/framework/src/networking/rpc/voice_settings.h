@@ -54,6 +54,7 @@ namespace Framework::Networking::RPC {
     // it and answers a change with a VoiceSpeakerRange to everyone, the sender included.
     struct VoiceTierRequest {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("Framework::VoiceTierRequest");
+        static constexpr bool kKeepOverRate = true;
 
         uint8_t tier = std::to_underlying(Framework::Voice::VoiceTier::Normal);
 
@@ -67,6 +68,7 @@ namespace Framework::Networking::RPC {
     // from the router's mute and deaf flags, which are the server's to set.
     struct VoicePreference {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("Framework::VoicePreference");
+        static constexpr bool kKeepOverRate = true;
 
         bool enabled = true;
 

@@ -17,6 +17,7 @@ namespace Framework::Networking::RPC {
     // its session request (ClientIdentity), so a refused peer has nothing to send this over.
     struct ClientJoin {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("Framework::ClientJoin");
+        static constexpr bool kKeepOverRate = true;
 
         void Serialize(MafiaNet::BitStream *, bool) {}
     };
