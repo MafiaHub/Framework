@@ -1451,7 +1451,14 @@ namespace Framework::Scripting {
             return;
         }
 
+        // A listener may stop, restart or reload the resource, which frees this one: only the run that failed is
+        // dealt with below.
+        const uint64_t failedRun = resource->GetRun();
         ReportScriptError(this, resourceName, "Runtime error: " + error);
+        resource = GetResourceMutable(resourceName);
+        if (resource == nullptr || resource->GetRun() != failedRun) {
+            return;
+        }
 
         // Only a running or starting resource has anything left to stop. A stop under way finishes the job (on a client
         // this can run inside that stop's own tick), one in Error was retired by an earlier error, and a second error
@@ -1682,7 +1689,8 @@ namespace Framework::Scripting {
     }
 
     void ResourceManager::FireOnScriptError(const std::string &name, const std::string &error) const {
-        for (const auto &callback : _onScriptError) {
+        // A copy: a listener may add another.
+        for (const auto callbacks = _onScriptError; const auto &callback : callbacks) {
             callback(name, error);
         }
     }

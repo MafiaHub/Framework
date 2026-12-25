@@ -248,6 +248,46 @@ MODULE(client_scripting, {
         vfs.Unmount("promise-failure.zip");
         vfs.Unmount("healthy.zip");
     });
+    IT("reports every error of a client resource, and stops it once", {
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.Init(nullptr), true);
+        Framework::Utils::Package::Writer writer;
+        writer.Add("package.json", R"({"name":"twice","version":"1.0.0","mafiahub":{"clientScripts":["client.js"]}})");
+        writer.Add("client.js", "setTimeout(() => { Promise.reject(Error('first')); Promise.reject(Error('second')); }, 0);");
+        std::string blob;
+        std::string zip;
+        std::string error;
+        EQUALS(writer.Build(nullptr, blob) && Framework::Utils::Package::Open(blob, nullptr, zip, error), true);
+        EQUALS(vfs.MountMemory(std::move(zip), "twice.zip", Framework::Utils::Vfs::ResourcePath("twice"), error), true);
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::ResourceManagerConfig config;
+            config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
+            config.isClient      = true;
+            Framework::Scripting::ResourceManager manager(&engine, config);
+            std::string reported;
+            int stopped = 0;
+            manager.AddOnScriptError([&](const std::string &, const std::string &message) {
+                reported += message.find("first") != std::string::npos ? "first " : message.find("second") != std::string::npos ? "second " : "other ";
+            });
+            manager.AddOnResourceError([&](const std::string &, const std::string &) {
+                ++stopped;
+            });
+            EQUALS(manager.DiscoverResources(), 1u);
+            EQUALS(static_cast<bool>(manager.StartAll()), true);
+            for (int i = 0; i < 4; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                engine.Tick();
+            }
+            STREQUALS(reported.c_str(), "first second ");
+            EQUALS(stopped, 1);
+            manager.StopAll();
+        }
+        engine.Shutdown();
+        vfs.Unmount("twice.zip");
+    });
     IT("keeps a module's require valid after its resource is restarted", {
         auto &vfs = Framework::Utils::Vfs::Get();
         EQUALS(vfs.Init(nullptr), true);

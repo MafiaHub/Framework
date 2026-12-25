@@ -743,12 +743,20 @@ namespace Framework::Scripting {
         // Cleanup may execute JS and enqueue another failure for the next tick.
         auto errors = std::move(_runtimeErrors);
         _runtimeErrors.clear();
-        std::vector<std::string> reported;
-        for (const auto &error : errors) {
+        // Those of a run that is over concern nobody. Told apart first, for handling one error may end the run the
+        // next ones came from too.
+        std::erase_if(errors, [this](const auto &error) {
             Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("{}", error.message);
-            if (!_resourceManager || error.resource.empty() || error.generation != GetResourceGeneration(error.resource) || std::ranges::contains(reported, error.resource))
+            return !_resourceManager || error.resource.empty() || error.generation != GetResourceGeneration(error.resource);
+        });
+        std::vector<std::string> handled;
+        for (const auto &error : errors) {
+            // A resource's first error stops it, or what its errorBehavior says; the others are only reported.
+            if (std::ranges::contains(handled, error.resource)) {
+                ResourceManager::ReportScriptError(_resourceManager, error.resource, "Runtime error: " + error.message);
                 continue;
-            reported.push_back(error.resource);
+            }
+            handled.push_back(error.resource);
             _resourceManager->HandleResourceRuntimeError(error.resource, error.message);
         }
     }

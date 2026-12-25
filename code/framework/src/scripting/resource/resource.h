@@ -203,6 +203,11 @@ namespace Framework::Scripting {
             _isolate = isolate;
         }
 
+        // Which of its runs this is: a number no other run has, of this resource or another. 0 before the first.
+        uint64_t GetRun() const {
+            return _run;
+        }
+
         // Replicated entities spawned while this resource was executing; destroyed on stop/error.
         void TrackEntity(uint64_t networkId);
         void UntrackEntity(uint64_t networkId);
@@ -234,6 +239,7 @@ namespace Framework::Scripting {
 
         // Current state
         ResourceState _state = ResourceState::Unloaded;
+        uint64_t _run        = 0;
         std::string _errorMessage;
         std::chrono::system_clock::time_point _stateTimestamp;
         std::chrono::system_clock::time_point _loadTimestamp;

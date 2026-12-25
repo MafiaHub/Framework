@@ -14,6 +14,7 @@
 #include <networking/replication/replication_manager.h>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 
 namespace Framework::Scripting {
@@ -310,6 +311,10 @@ namespace Framework::Scripting {
 
         _state          = newState;
         _stateTimestamp = std::chrono::system_clock::now();
+        if (newState == ResourceState::Loading) {
+            static std::atomic<uint64_t> runs {0};
+            _run = ++runs;
+        }
 
         if (newState == ResourceState::Stopped || newState == ResourceState::Error) {
             DestroyOwnedEntities();
