@@ -793,17 +793,14 @@ namespace Framework::Integrations::Client {
             if (!sm || !sm->GetScriptingEngine() || !sm->GetScriptingEngine()->IsInitialized()) {
                 return;
             }
-            // Accumulate (deduped): one reload arrives as several RPCs and a
-            // single delta download covers them all; overwriting would drop all but the last.
+            // Accumulate: one reload arrives as several RPCs and a single delta download covers them all. Of a
+            // resource refreshed again meanwhile only the latest counts: what came before is no longer served.
             for (const auto &r : payload.resources) {
-                bool known = false;
-                for (const auto &e : _pendingRefreshResources) {
-                    if (e.name == r.name) {
-                        known = true;
-                        break;
-                    }
+                const auto known = std::ranges::find(_pendingRefreshResources, r.name, &Client::Scripting::ServerResourceInfo::name);
+                if (known != _pendingRefreshResources.end()) {
+                    *known = r;
                 }
-                if (!known) {
+                else {
                     _pendingRefreshResources.push_back(r);
                 }
             }
