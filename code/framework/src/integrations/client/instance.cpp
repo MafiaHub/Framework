@@ -1580,8 +1580,8 @@ namespace Framework::Integrations::Client {
         if (!success && _downloadStatus.failure.empty()) {
             _downloadStatus.failure = "The server's files could not be downloaded.";
         }
-        // Resumed after the mod deferred it, this is the same download, recorded then: only failing is news.
-        if (_devtools && (!_resumingDeferredInitialAssetProcessing || !success)) {
+        // Once for a download: one the mod deferred was recorded then, however its processing ends.
+        if (_devtools && !_resumingDeferredInitialAssetProcessing) {
             _devtools->Events().Record({.kind = "delivery.finished", .data = {{"success", success}, {"failure", _downloadStatus.failure}}});
         }
 
