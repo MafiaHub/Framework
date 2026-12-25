@@ -1,0 +1,11 @@
+{
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+        "servers": {
+            "fwdev": {
+                "type": "local",
+                "command": ["npm", "--prefix", "tools/fwdev-mcp", "run", "--silent", "start"]
+            }
+        }
+    }
+}

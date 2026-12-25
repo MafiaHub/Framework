@@ -169,6 +169,25 @@ jobs:
         run: |
           cmake --build build --target RunFrameworkTests
 
+      # The devtools gateway against a real server: agent <-> tools/fwdev-mcp <-> process.
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/fwdev-mcp/package-lock.json
+
+      - name: Test the devtools gateway
+        shell: bash
+        run: |
+          cmake --build build --target FrameworkDevtoolsHost
+          host="${GITHUB_WORKSPACE}/build/bin/FrameworkDevtoolsHost"
+          if command -v cygpath >/dev/null 2>&1; then host="$(cygpath -m "$host").exe"; fi
+          test -x "$host"
+          cd tools/fwdev-mcp
+          npm ci
+          FW_DEVTOOLS_HOST="$host" npm test
+
   # The threading tests under ThreadSanitizer (-DFW_SANITIZE=thread). MafiaNet comes from its
   # release's ThreadSanitizer archive (static libraries with the same instrumentation, built with the
   # GCC of ubuntu-24.04), so a race across the library boundary shows both sides; the pinned archive
@@ -194,7 +213,7 @@ jobs:
       # Modules that start V8 (server_*, resource*, node_*, engine and the rest of scripting) are
       # left out: libnode is not instrumented. A term selects every module whose name contains it,
       # so each one here is also a module's whole name, which the run step checks.
-      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions,voice_capture
+      FW_TEST_FILTER: world,fork_join_pool,task_scheduler,world_lock,replication,replication_threads,network_packets,packet_drain,voice_positions,voice_capture,devtools
       NO_COLOR: 1
     steps:
       - name: Checkout repository

@@ -1,0 +1,8 @@
+{
+    "mcpServers": {
+        "fwdev": {
+            "command": "npm",
+            "args": ["--prefix", "tools/fwdev-mcp", "run", "--silent", "start"]
+        }
+    }
+}
