@@ -196,6 +196,13 @@ MODULE(server_inspection, {
         // Whoever connects now still gets the last one that could be built.
         const auto kept = ServerInspectionTest::Call(server, "delivery.offer")["result"]["resources"];
         EQUALS(kept.size() == 1 && kept[0]["package"] == offered[0]["package"] && kept[0]["package"].is_object(), true);
+        // But not under its old hash once its bytes are others.
+        for (const auto &entry : std::filesystem::directory_iterator(server.root / ".packages")) {
+            std::ofstream(entry.path(), std::ios::binary | std::ios::trunc) << "half a package";
+        }
+        EQUALS(ServerInspectionTest::Call(server, "delivery.refresh")["result"]["failed"].size(), size_t {1});
+        const auto damaged = ServerInspectionTest::Call(server, "delivery.offer")["result"]["resources"];
+        EQUALS(damaged.size() == 1 && damaged[0]["package"].is_null(), true);
     });
 
     IT("tells clients nothing of a resource that failed and has no package left to give", {

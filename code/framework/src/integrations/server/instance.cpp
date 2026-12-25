@@ -1481,9 +1481,10 @@ namespace Framework::Integrations::Server {
             if (!package.built || !CommitClientPackage(package)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not package client resource '{}': {}", name, package.error);
                 failure = package.error;
-                std::error_code code;
-                if (const auto before = _packagesBefore.find(name); before != _packagesBefore.end() && std::filesystem::is_regular_file(package.served, code)) {
-                    _servedFiles[name + Framework::Utils::Package::kExtension] = package.served;
+                // Only while its bytes are what they were: replacing the file may be what failed, half way.
+                const std::filesystem::path served = std::filesystem::path(GetPackageStagingDir()) / (name + Framework::Utils::Package::kExtension);
+                if (const auto before = _packagesBefore.find(name); before != _packagesBefore.end() && Framework::Utils::Crypto::Sha256FileHex(Framework::Utils::PathToUtf8(served)) == before->second.first) {
+                    _servedFiles[name + Framework::Utils::Package::kExtension] = served;
                     std::tie(_packageHashes[name], _packageSizes[name])        = before->second;
                 }
             }
