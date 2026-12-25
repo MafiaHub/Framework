@@ -12,6 +12,7 @@
 // before this file.
 #include "scripting/node_engine.h"
 #include "scripting/resource/resource_manager.h"
+#include "resource_isolation_ut.h"
 
 #include <chrono>
 #include <cstdint>

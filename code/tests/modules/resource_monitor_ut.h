@@ -14,6 +14,7 @@
 #include "scripting/node_engine.h"
 #include "scripting/resource/resource_manager.h"
 #include "scripting/resource_monitor.h"
+#include "resource_isolation_ut.h"
 
 #include <chrono>
 #include <string>

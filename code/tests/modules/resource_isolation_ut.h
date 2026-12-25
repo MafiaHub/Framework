@@ -14,6 +14,7 @@
 #include "scripting/resource/resource_manager.h"
 
 #include "node_test_helpers.h"
+#include "resource_manager_ut.h"
 
 #include <v8pp/class.hpp>
 

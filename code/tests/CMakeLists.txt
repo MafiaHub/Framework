@@ -3,6 +3,12 @@
 # FrameworkClient and a browser.
 add_executable(FrameworkTests
         framework_ut.cpp
+        groups/core_ut.cpp
+        groups/entities_ut.cpp
+        groups/networking_ut.cpp
+        groups/scripting_ut.cpp
+        groups/servers_ut.cpp
+        groups/voice_ut.cpp
         ../framework/src/voice/client/mixer.cpp
         # The voice path from packets to audio and back: Opus and the jitter buffer, with no device
         # and no network, so a simulated connection drives the real thing.
@@ -41,6 +47,7 @@ add_executable(FrameworkTests
 # standalone D3D12 backend, compositor and view textures directly; their regressions use WARP without a game or browser.
 if(WIN32)
     target_sources(FrameworkTests PRIVATE
+        groups/windows_ut.cpp
         ../framework/src/utils/hooking/pattern_table.cpp
         ../framework/src/utils/hooking/hooking_patterns.cpp
         ../framework/src/utils/hooking/hooking.cpp
@@ -109,11 +116,39 @@ target_compile_definitions(FrameworkTests PRIVATE NODE_WANT_INTERNALS=1)
 target_compile_definitions(FrameworkTests PRIVATE FW_TESTING=1)
 target_compile_definitions(FrameworkReplicationBench PRIVATE FW_TESTING=1)
 
+# One ctest test per module of a test binary, found when ctest runs (ctest_discover.cmake).
+enable_testing()
+function(fw_discover_unit_tests target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "LONG" "")
+    set(_script "${CMAKE_CURRENT_BINARY_DIR}/${target}-ctest")
+    file(GENERATE OUTPUT "${_script}-$<CONFIG>.cmake" CONTENT "set(FW_TEST_BINARY [[$<TARGET_FILE:${target}>]])
+set(FW_TEST_SUITE ${target})
+set(FW_TEST_SCRATCH [[${CMAKE_CURRENT_BINARY_DIR}/scratch/${target}]])
+set(FW_TEST_LONG [[${ARG_LONG}]])
+include([[${CMAKE_CURRENT_SOURCE_DIR}/ctest_discover.cmake]])
+")
+    # ctest names the configuration only for a multi-configuration build, or when given -C.
+    file(WRITE "${_script}.cmake" "if(CTEST_CONFIGURATION_TYPE)
+    include(\"${_script}-\${CTEST_CONFIGURATION_TYPE}.cmake\")
+else()
+    include(\"${_script}-${CMAKE_BUILD_TYPE}.cmake\")
+endif()
+")
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_script}.cmake")
+endfunction()
+
+fw_discover_unit_tests(FrameworkTests LONG "^(server_packet_thread|server_script_thread|asset_http|voice_relay_delivery|server_inspection)$")
+fw_discover_unit_tests(FrameworkClientScriptingTests)
+add_test(NAME download_cef
+    COMMAND ${CMAKE_COMMAND} "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/download-cef-ut" -P "${CMAKE_CURRENT_SOURCE_DIR}/download_cef_ut.cmake")
+
+# How many modules run side by side. Most of their time is spent waiting on a socket or a timer.
+cmake_host_system_information(RESULT _fw_cores QUERY NUMBER_OF_LOGICAL_CORES)
+set(FW_TEST_JOBS "${_fw_cores}" CACHE STRING "Test modules RunFrameworkTests runs side by side")
 add_custom_target(RunFrameworkTests
-        COMMAND $<TARGET_FILE:FrameworkTests>
-        COMMAND $<TARGET_FILE:FrameworkClientScriptingTests>
-        COMMAND ${CMAKE_COMMAND} "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/download-cef-ut" -P "${CMAKE_CURRENT_SOURCE_DIR}/download_cef_ut.cmake"
-        DEPENDS FrameworkTests FrameworkClientScriptingTests)
+        COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_CURRENT_BINARY_DIR}" -C $<CONFIG> --parallel ${FW_TEST_JOBS} --output-on-failure --no-tests=error
+        DEPENDS FrameworkTests FrameworkClientScriptingTests
+        USES_TERMINAL VERBATIM)
 if(WIN32)
     add_dependencies(RunFrameworkTests RunFrameworkSentryTests)
 endif()

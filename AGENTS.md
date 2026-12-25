@@ -126,10 +126,18 @@ cmake --build build         # Build
 cmake --build build --target RunFrameworkTests  # Run tests
 ```
 
+`RunFrameworkTests` runs each test module as a process of its own through CTest, several at once, each with its own
+temporary directory (`code/tests/ctest_discover.cmake`). A module must therefore pass alone, and must not assume a port,
+a fixed path outside the temporary directory, or that another module ran before it. `FW_TEST_JOBS` (`-D`) sets how many
+run together.
+
 Set `FW_TEST_FILTER` to run only the test modules whose name contains one of its comma-separated
-substrings (`FW_TEST_FILTER=voice,state_bag build/bin/FrameworkTests`; on Windows set it before
-`builds\build.bat RunFrameworkTests 64`). A failed assertion prints the expression, both values and
+substrings (`FW_TEST_FILTER=voice,state_bag build/bin/FrameworkTests`, which runs them in one process; on Windows set it
+before `builds\build.bat RunFrameworkTests 64`). A failed assertion prints the expression, both values and
 `file:line`, and the run ends with a `> failures:` list, so the tail of the log is enough to act on.
+
+A new module is a header in `code/tests/modules/`, included and registered by the source file of `code/tests/groups/` it
+belongs with. Modules that use each other's rigs go in the same group.
 
 **Windows:**
 ```bash

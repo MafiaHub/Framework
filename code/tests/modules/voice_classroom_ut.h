@@ -10,6 +10,7 @@
 
 #include "networking/network_client.h"
 #include "networking/network_server.h"
+#include "utils/time.h"
 #include "voice/client/spatial_mix.h"
 #include "voice/client/voice_streams.h"
 #include "voice/client/voice_transport.h"
