@@ -117,7 +117,7 @@ MODULE(fonts, {
 
             Framework::Integrations::Client::Scripting::Builtins::Fonts::Reset();
             EQUALS(cleared, 1);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
             Framework::Integrations::Client::Scripting::Builtins::Fonts::Shutdown();
         }
         Framework::Integrations::Client::Scripting::Builtins::Fonts::SetTarget({}, {});

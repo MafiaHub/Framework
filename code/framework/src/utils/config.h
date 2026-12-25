@@ -31,7 +31,7 @@ namespace Framework::Utils {
       public:
         Config();
 
-        ~Config();
+        virtual ~Config();
 
         bool Parse(const std::string &content);
 

@@ -227,7 +227,7 @@ namespace Framework::Scripting::Builtins {
 
         // Call the handler with (payload, reply)
         v8::TryCatch tryCatch(isolate);
-        v8::MaybeLocal<v8::Value> result = CallHandler(isolate, context, manager, handler, payload, replyFn, messageType);
+        static_cast<void>(CallHandler(isolate, context, manager, handler, payload, replyFn, messageType));
 
         if (tryCatch.HasCaught()) {
             v8::String::Utf8Value error(isolate, tryCatch.Exception());

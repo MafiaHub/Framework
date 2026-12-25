@@ -311,7 +311,7 @@ MODULE(resource_monitor, {
         GREATER(bankStats->heapUsedBytes, static_cast<uint64_t>(0));
         GREATER(bankStats->heapLimitBytes, bankStats->heapUsedBytes);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -370,7 +370,7 @@ MODULE(resource_monitor, {
         EQUALS(clerkStats->slowReports, static_cast<uint64_t>(1));
         EQUALS(vaultStats->slowReports, static_cast<uint64_t>(0));
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -406,7 +406,7 @@ MODULE(resource_monitor, {
         LESSER(nightMs, 190.0);
         EQUALS(end->slowReports, static_cast<uint64_t>(1));
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -455,7 +455,7 @@ MODULE(resource_monitor, {
         GREATER(churn->heapUsedBytes, static_cast<uint64_t>(0));
         GREATEREQ(churn->heapTotalBytes, churn->heapUsedBytes);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });

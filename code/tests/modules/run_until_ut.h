@@ -109,7 +109,7 @@ namespace RunUntilTest {
 
         ~Rig() {
             if (manager) {
-                manager->StopAll();
+                static_cast<void>(manager->StopAll());
             }
             engine.Shutdown();
             TestManagerHelper::Cleanup();

@@ -249,13 +249,13 @@ namespace Framework::Integrations::Client {
                 Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Crash reporting disabled: {}", sentryResult.GetError().message);
             }
             else {
-                _crashReporter->SetGameInformation({opts.gameName, opts.gameVersion + " / mod " + opts.modVersion});
+                static_cast<void>(_crashReporter->SetGameInformation({opts.gameName, opts.gameVersion + " / mod " + opts.modVersion}));
                 _crashReporter->SetTag("net.role", "client");
                 _crashReporter->SetTag("build.game_version", opts.gameVersion);
                 _crashReporter->SetTag("build.mod_version", opts.modVersion);
 
                 const auto *logger = Logging::GetInstance();
-                _crashReporter->AddAttachment(logger->GetLogFolder() + "/" + logger->GetLogName() + ".log");
+                static_cast<void>(_crashReporter->AddAttachment(logger->GetLogFolder() + "/" + logger->GetLogName() + ".log"));
 
                 auto *reporter = _crashReporter;
                 Logging::GetInstance()->SetLogForwarder([reporter](int level, const std::string &name, const std::string &message) {

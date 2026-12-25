@@ -71,6 +71,8 @@ namespace Framework::Networking {
 
         [[nodiscard]] Utils::Result<void, Error> Disconnect();
 
+        // The base takes a guid; a client has one connection to ask about.
+        using NetworkPeer::GetPing;
         int GetPing() const;
 
         // The server's session payload, empty when it published none. Valid from

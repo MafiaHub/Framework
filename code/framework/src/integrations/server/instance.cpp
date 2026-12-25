@@ -157,7 +157,7 @@ namespace Framework::Integrations::Server {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Crash reporting disabled: {}", sentryResult.GetError().message);
             }
             else {
-                _crashReporter->SetGameInformation({opts.gameName, opts.gameVersion + " / mod " + opts.modVersion});
+                static_cast<void>(_crashReporter->SetGameInformation({opts.gameName, opts.gameVersion + " / mod " + opts.modVersion}));
                 _crashReporter->SetTag("net.role", "server");
                 _crashReporter->SetTag("build.game_version", opts.gameVersion);
                 _crashReporter->SetTag("build.mod_version", opts.modVersion);
@@ -1769,7 +1769,10 @@ namespace Framework::Integrations::Server {
 
     void Instance::SendResourceStop(const Framework::Scripting::Resource &resource) {
         Framework::Networking::RPC::ResourceStop stop;
-        stop.resources.push_back({resource.GetName(), resource.GetVersion()});
+        Framework::Networking::RPC::ResourceInfo info;
+        info.name    = resource.GetName();
+        info.version = resource.GetVersion();
+        stop.resources.push_back(std::move(info));
         _networkingEngine->GetNetworkServer()->BroadcastRPC(stop);
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting stop of resource '{}' to clients", resource.GetName());
@@ -1782,8 +1785,14 @@ namespace Framework::Integrations::Server {
             this->HandleCommand(command);
         });
 
-        _commandProcessor->RegisterCommand(
-            "help", {},
+        const auto addCommand = [this](std::string_view name, const Utils::CommandProc &proc, const std::string &description) {
+            if (const auto registered = _commandProcessor->RegisterCommand(name, std::initializer_list<cxxopts::Option> {}, proc, description); !registered) {
+                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not register the '{}' command (error {}): {}", name, static_cast<int>(registered.GetError()), registered.GetValue());
+            }
+        };
+
+        addCommand(
+            "help",
             [this](cxxopts::ParseResult &) {
                 std::stringstream ss;
                 for (const auto &name : _commandProcessor->GetCommandNames()) {
@@ -1793,8 +1802,8 @@ namespace Framework::Integrations::Server {
             },
             "Show this help message");
 
-        _commandProcessor->RegisterCommand(
-            "quit", {},
+        addCommand(
+            "quit",
             [this](cxxopts::ParseResult &) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Stopping server...");
                 _stopRequested = true;
@@ -1802,8 +1811,8 @@ namespace Framework::Integrations::Server {
             "Stop the server");
 
         // No argument: stop the server (back-compat). With one: stop a resource.
-        _commandProcessor->RegisterCommand(
-            "stop", {},
+        addCommand(
+            "stop",
             [this](cxxopts::ParseResult &result) {
                 const auto &args = result.unmatched();
                 if (args.empty()) {
@@ -1825,8 +1834,8 @@ namespace Framework::Integrations::Server {
             },
             "Stop a resource (stop <resource>), or the server if no resource is given");
 
-        _commandProcessor->RegisterCommand(
-            "status", {},
+        addCommand(
+            "status",
             [this](cxxopts::ParseResult &) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Server status:");
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("  Name: {}", _opts.modName);
@@ -1840,8 +1849,8 @@ namespace Framework::Integrations::Server {
             },
             "Show server status");
 
-        _commandProcessor->RegisterCommand(
-            "resmon", {},
+        addCommand(
+            "resmon",
             [this](cxxopts::ParseResult &result) {
                 auto *engine = _scriptingModule ? _scriptingModule->GetEngine() : nullptr;
                 if (!engine) {
@@ -1898,14 +1907,14 @@ namespace Framework::Integrations::Server {
             };
         };
 
-        _commandProcessor->RegisterCommand("start", {},
+        addCommand("start",
             resourceCommand("start",
                 [](Framework::Scripting::ResourceManager *rm, const std::string &n) {
                     return rm->StartResource(n);
                 }),
             "Start a resource: start <resource>");
 
-        _commandProcessor->RegisterCommand("restart", {},
+        addCommand("restart",
             resourceCommand("restart",
                 [](Framework::Scripting::ResourceManager *rm, const std::string &n) {
                     if (!rm->IsResourceRunning(n)) {
@@ -1916,7 +1925,7 @@ namespace Framework::Integrations::Server {
             "Reload a running resource's code: restart <resource>");
 
         // Start-or-reload — the canonical verb FiveM/MTASA operators expect.
-        _commandProcessor->RegisterCommand("ensure", {},
+        addCommand("ensure",
             resourceCommand("ensure",
                 [](Framework::Scripting::ResourceManager *rm, const std::string &n) {
                     return rm->IsResourceRunning(n) ? rm->RefreshResource(n) : rm->StartResource(n);
@@ -1924,8 +1933,8 @@ namespace Framework::Integrations::Server {
             "Start or reload a resource: ensure <resource>");
 
         // Re-scan for new/changed resources (manifests), without restarting.
-        _commandProcessor->RegisterCommand(
-            "refresh", {},
+        addCommand(
+            "refresh",
             [this](cxxopts::ParseResult &) {
                 auto *rm = _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
                 if (!rm) {
@@ -1936,8 +1945,8 @@ namespace Framework::Integrations::Server {
             },
             "Re-scan the resources directory for new/changed resources");
 
-        _commandProcessor->RegisterCommand(
-            "refreshall", {},
+        addCommand(
+            "refreshall",
             [this](cxxopts::ParseResult &) {
                 auto *rm = _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
                 if (!rm) {
@@ -2339,7 +2348,7 @@ namespace Framework::Integrations::Server {
         }
     }
     void Instance::Run() {
-        const TimerResolutionScope timerResolution;
+        [[maybe_unused]] const TimerResolutionScope timerResolution;
         while (_initialized && !_stopRequested) {
             Update();
         }

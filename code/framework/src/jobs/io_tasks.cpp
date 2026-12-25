@@ -51,7 +51,7 @@ namespace Framework::Jobs::IO {
                     return ReadFileInternal(path);
                 });
             },
-            [onComplete = std::move(onComplete), jobs, path]() mutable {
+            [onComplete = std::move(onComplete), path]() mutable {
                 // On success - we need to re-read since we can't pass data through
                 // This is a limitation; for production, consider a shared state mechanism
                 try {

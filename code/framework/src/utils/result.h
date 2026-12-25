@@ -16,7 +16,7 @@ namespace Framework::Utils {
     // (ErrorType{} == ok), so it composes with both plain code enums and Framework::Error. Use the
     // void specialization below for fallible operations that carry no value (e.g. Init).
     template <typename ResultType, typename ErrorType = uint32_t>
-    class Result {
+    class [[nodiscard]] Result {
       private:
         ResultType _value {};
         ErrorType _errorCode {};
@@ -80,7 +80,7 @@ namespace Framework::Utils {
 
     // Valueless result for fallible operations that only succeed or fail with an error.
     template <typename ErrorType>
-    class Result<void, ErrorType> {
+    class [[nodiscard]] Result<void, ErrorType> {
       private:
         ErrorType _errorCode {};
 

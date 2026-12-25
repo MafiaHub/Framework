@@ -23,7 +23,7 @@
 namespace Framework::Integrations::Server {
     /**
      * Builds the asset paks a resource ships for the game engine to mount -- one per lane folder the
-     * mod's policy names (`<resource>/<lane>/**`) -- into the resource package staging directory,
+     * mod's policy names (`<resource>/<lane>/`) -- into the resource package staging directory,
      * where the asset file server serves them beside the `.fwpak`s. They travel with the resource:
      * announced in its ResourceInfo, served over the same HTTP file server, refreshed by the same
      * hot reload.

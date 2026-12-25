@@ -189,7 +189,7 @@ namespace Framework::Scripting {
     }
 
     ResourceManager::~ResourceManager() {
-        StopAll();
+        static_cast<void>(StopAll());
         if (_jsEngine) {
             _jsEngine->SetResourceManager(nullptr);
         }
@@ -459,7 +459,7 @@ namespace Framework::Scripting {
 
     void ResourceManager::Reset() {
         const std::vector<std::string> resourceNames = GetAllResourceNames();
-        StopAll();
+        static_cast<void>(StopAll());
 
         if (_jsEngine && _jsEngine->IsInitialized()) {
             EngineScope scope(_jsEngine);
@@ -853,7 +853,7 @@ namespace Framework::Scripting {
         auto running = GetRunningResourceNames();
 
         // Stop everything currently running (reverse dependency order).
-        StopAll();
+        static_cast<void>(StopAll());
 
         // Evict + re-parse every known resource so code/manifest edits apply.
         // Track renames so we can restart the right names afterwards.
@@ -1566,7 +1566,9 @@ namespace Framework::Scripting {
         for (const auto &sr : dueRestarts) {
             // Started some other way since: restarting it again would only take its dependents down a second time.
             if (!IsResourceRunning(sr.resourceName)) {
-                RestartResource(sr.resourceName);
+                if (const auto restarted = RestartResource(sr.resourceName); !restarted) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Scheduled restart of resource '{}' failed: {}", sr.resourceName, restarted.GetError());
+                }
             }
             if (IsResourceRunning(sr.resourceName)) {
                 continue;
@@ -1659,7 +1661,9 @@ namespace Framework::Scripting {
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Detected change in resource '{}', hot-reloading", name);
                 // Update before reloading so we don't re-trigger on it.
                 snapIt->second = current;
-                RefreshResource(name);
+                if (const auto refreshed = RefreshResource(name); !refreshed) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Hot reload of resource '{}' failed: {}", name, refreshed.GetError());
+                }
             }
         }
     }

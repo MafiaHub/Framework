@@ -835,7 +835,11 @@ namespace Framework::Scripting {
             // The manager frees the runtime: through StopResource when it runs, or itself when it is starting or
             // stopping it, which the exit lets finish; then a resource that came up running is stopped here.
             switch (_resourceManager->GetResourceState(exit.resourceName)) {
-            case ResourceState::Running: _resourceManager->StopResource(exit.resourceName); break;
+            case ResourceState::Running:
+                if (const auto stopped = _resourceManager->StopResource(exit.resourceName); !stopped) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' exited but could not be stopped: {}", exit.resourceName, stopped.GetError());
+                }
+                break;
             case ResourceState::Loading:
             case ResourceState::Stopping: later.push_back(exit); break;
             default: break;

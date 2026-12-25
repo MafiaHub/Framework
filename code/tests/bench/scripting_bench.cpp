@@ -687,7 +687,7 @@ int main(int argc, char **argv) {
             failed = true;
         }
         Framework::Scripting::ScriptGate::Install(nullptr);
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         Framework::CoreModules::SetReplication(nullptr);
     }
     engine.Shutdown();

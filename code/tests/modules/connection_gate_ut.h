@@ -252,7 +252,7 @@ MODULE(connection_gate, {
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__probe.reject('late'); 7"), 7);
         });
 
-        resources->StopAll();
+        static_cast<void>(resources->StopAll());
     }
 
     // Before the module's destructor takes the engine the gate's Promises belong to.

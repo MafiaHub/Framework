@@ -619,7 +619,7 @@ MODULE(resource_manager, {
         EQUALS(consumerIt != order.end(), true);
         EQUALS(providerIt < consumerIt, true);
 
-        manager.StartAll();
+        static_cast<void>(manager.StartAll());
         EQUALS(manager.IsResourceRunning("opt-present"), true);
         EQUALS(manager.IsResourceRunning("opt-consumer"), true);
 
@@ -729,7 +729,7 @@ MODULE(resource_manager, {
         Framework::Scripting::ResourceManager manager(&engine, config);
         manager.DiscoverResources();
 
-        manager.StartAll();
+        static_cast<void>(manager.StartAll());
         EQUALS(manager.IsResourceRunning("opt-broken"), false);
         EQUALS(manager.IsResourceRunning("opt-tolerant"), true);
 
@@ -1084,7 +1084,7 @@ MODULE(resource_lifecycle, {
         EQUALS(TestManagerHelper::EvalIntIn(engine, "esm-restart", "globalThis.__esmLegacyValue"), 3);
         EQUALS(TestManagerHelper::EvalIntIn(engine, "esm-restart", "globalThis.__esmLegacySame"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -1132,7 +1132,7 @@ MODULE(resource_lifecycle, {
         EQUALS(TestManagerHelper::RecordedValue("dependencyReady"), 1);
         EQUALS(TestManagerHelper::RecordedValue("dependentSawReady"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -1301,11 +1301,11 @@ MODULE(resource_manager_callbacks, {
         });
 
         manager.DiscoverResources();
-        manager.StartResource("callback-start");
+        static_cast<void>(manager.StartResource("callback-start"));
 
         STREQUALS(startedResource.c_str(), "callback-start");
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -1335,8 +1335,8 @@ MODULE(resource_manager_callbacks, {
         });
 
         manager.DiscoverResources();
-        manager.StartResource("callback-stop");
-        manager.StopResource("callback-stop");
+        static_cast<void>(manager.StartResource("callback-stop"));
+        static_cast<void>(manager.StopResource("callback-stop"));
 
         STREQUALS(stoppedResource.c_str(), "callback-stop");
 
@@ -1433,7 +1433,7 @@ MODULE(resource_manager_callbacks, {
         EQUALS(stopped.size(), 1u);
 
         // No longer running, so there is nothing further to notify.
-        manager.StopResource("stop-on-error");
+        static_cast<void>(manager.StopResource("stop-on-error"));
         EQUALS(stopped.size(), 1u);
 
         engine.Shutdown();
@@ -1466,7 +1466,7 @@ MODULE(resource_manager_callbacks, {
         EQUALS(manager.IsResourceRunning("keep-on-error"), true);
 
         // Still running, so stop it while `stopped` is alive: the manager's destructor would stop it after.
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -1540,7 +1540,7 @@ MODULE(resource_manager_callbacks, {
         STREQUALS(events[0].c_str(), "stopped");
         STREQUALS(events[1].c_str(), "started");
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });

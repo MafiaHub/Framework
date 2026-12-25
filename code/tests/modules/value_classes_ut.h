@@ -902,7 +902,7 @@ MODULE(value_classes, {
         EQUALS(TestManagerHelper::RecordedValue("usable"), 1);
         EQUALS(TestManagerHelper::RecordedValue("sentBack"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
