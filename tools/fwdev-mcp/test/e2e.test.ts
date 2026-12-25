@@ -45,7 +45,8 @@ describe.skipIf(!BIN)("e2e: a Framework server through the gateway", () => {
         dir = mkdtempSync(join(tmpdir(), "fwdev-e2e-"));
         const demo = join(dir, "resources", "demo");
         mkdirSync(demo, { recursive: true });
-        writeFileSync(join(demo, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0", main: "server.js", mafiahub: { server: "server.js" } }));
+        writeFileSync(join(demo, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0", main: "server.js", mafiahub: { server: "server.js", client: "client.js" } }));
+        writeFileSync(join(demo, "client.js"), "");
         writeFileSync(join(demo, "server.js"), "globalThis.answer = 42;\nEvents.on('fail', () => { throw new Error('from the demo'); });\n");
         const env = { ...process.env, FW_DEV_DIR: dir };
         host = spawn(BIN!, ["--port", String(await freePort())], { cwd: dir, env, stdio: ["ignore", "inherit", "inherit"] });
@@ -108,6 +109,14 @@ describe.skipIf(!BIN)("e2e: a Framework server through the gateway", () => {
         expect(await read("tick.stats")).toMatchObject({ paused: true, ticks: held + 3 });
         await call("tick.resume");
         expect((await call("timing.systems")).systems.length).toBeGreaterThan(0);
+        expect((await call("tick.setRate", { hz: 120 })).rateHz).toBeCloseTo(120);
+
+        // The session, with nobody in it.
+        expect(await call("host.info")).toMatchObject({ role: "server", mod: "Devtools host", listening: true });
+        expect(await read("admission.stats")).toMatchObject({ admitted: 0, refused: 0 });
+        expect((await read("delivery.offer")).resources).toHaveLength(1);
+        expect(await call("chat.broadcast", { text: "anyone?" })).toEqual({ connections: 0 });
+        await expect(call("voice.set", { player: "12", muted: true })).rejects.toThrow(/no player has that guid/);
 
         if (process.platform === "win32") {
             host.kill(); // Windows has no signal to ask with
