@@ -428,10 +428,8 @@ namespace Framework::Scripting {
             v8::MaybeLocal<v8::Value> result = callback->Call(context, v8::Undefined(_isolate), static_cast<int>(args.size()), args.empty() ? nullptr : args.data());
 
             if (tryCatch.HasCaught()) {
-                std::string error = FormatV8Exception(_isolate, tryCatch, "Timer callback error");
-                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("{}", error);
-                if (!owner.empty())
-                    _runtimeErrors.push_back({owner, std::move(error), {}, generation});
+                // Logged with the others, by DispatchRuntimeErrors.
+                _runtimeErrors.push_back({owner, FormatV8Exception(_isolate, tryCatch, "Timer callback error"), {}, generation});
             }
 
             // Re-lookup: callback may have mutated _timers.
@@ -754,8 +752,9 @@ namespace Framework::Scripting {
         });
         std::vector<std::string> handled;
         for (const auto &error : errors) {
-            // A resource's first error stops it, or what its errorBehavior says; the others are only reported.
-            if (std::ranges::contains(handled, error.resource)) {
+            // A resource's first error stops it, or what its errorBehavior says; the others are only reported, as is one
+            // of a run that a listener ended meanwhile: the run that replaced it is not to pay for it.
+            if (std::ranges::contains(handled, error.resource) || error.generation != GetResourceGeneration(error.resource)) {
                 ResourceManager::ReportScriptError(_resourceManager, error.resource, "Runtime error: " + error.message);
                 continue;
             }
