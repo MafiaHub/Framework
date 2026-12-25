@@ -161,6 +161,23 @@ Projects consume it through `cmake/FrameworkBootstrap.cmake` (`FW_SDK_ROOT`, `FW
 `FrameworkPin.cmake`); the targets are `Framework::Framework`, `Framework::Client`, `Framework::Server`,
 `Framework::Loader`.
 
+Build options (`-D`):
+
+- `FW_COMPILER_CACHE` (on): compile through sccache when it is installed. On Windows this keeps debug information in the
+  objects (`/Z7`), since a shared PDB cannot be cached.
+- `FW_WARNINGS_AS_ERRORS` (off, on in CI): the Framework's own targets build with `-Wall -Wextra` on GCC and Clang, and CI
+  accepts no warning. Turn it on before pushing. A vendor added under `vendors/` is exempt.
+- `FW_UNITY_BUILD` (off): compiles `Framework` and `FrameworkServer` in batches, about half the compile time of a cold
+  build. Files then share a translation unit: names in anonymous namespaces must differ, and names must be fully
+  qualified. CI builds the ThreadSanitizer job with it. Never build an SDK with it.
+
+A pull request is also checked on the lines it changes, by clang-format (`scripts/check_format.sh`) and by clang-tidy
+(`.clang-tidy`). `Utils::Result` is `[[nodiscard]]`: handle the error, or write `static_cast<void>(...)` where it truly
+does not matter.
+
+`FrameworkServer` must not link a browser, a UI toolkit or a sound card; `fw_assert_not_linked` fails the configure and
+names the path that reaches one.
+
 ## Code Intelligence
 
 Configuring the tree writes `compile_commands.json` into the build directory. Use clangd (pinned in

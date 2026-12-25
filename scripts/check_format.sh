@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Checks the format of the C and C++ lines changed under code/framework/ since a commit (default: origin/develop).
+# Changed lines only: what older code drifted stays as it is, as with the formatting hook in .claude/hooks/format.mjs.
+#
+#   scripts/check_format.sh [<base>]
+#
+# Needs the clang-format pinned in mise.toml, with its git-clang-format, on PATH.
+
+script_path=$(cd -P -- "$(dirname -- "$0")" && pwd -P)
+cd "$script_path/.." || exit 1
+
+base=$(git merge-base "${1:-origin/develop}" HEAD) || exit 1
+files=$(git diff --name-only --diff-filter=ACMR "$base" -- code/framework | grep -E '\.(c|cc|cpp|h|hpp)$')
+if [ -z "$files" ]; then
+    echo "No C or C++ file changed under code/framework"
+    exit 0
+fi
+
+# Its exit code differs between releases; what it prints does not.
+diff=$(echo "$files" | tr '\n' '\0' | xargs -0 git clang-format --diff "$base" --)
+if echo "$diff" | grep -q '^@@'; then
+    echo "$diff"
+    echo
+    echo "The lines above are not formatted. Run: git clang-format $base"
+    exit 1
+fi
+echo "Changed lines are formatted"
