@@ -252,6 +252,11 @@ namespace Framework::Voice {
             return _sourceRunning.load(std::memory_order_acquire);
         }
 
+        // Whether the built-in output has its sound card: false outside a session, without a card, and while
+        // an engine sink plays instead.
+        bool HasPlaybackDevice() const {
+            return _localSink.IsRunning();
+        }
         bool IsTransmitting() const {
             return _transmitting;
         }
