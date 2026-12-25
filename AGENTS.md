@@ -170,10 +170,11 @@ CompileFlags:
 
 ## Inspecting a Running Process
 
-A server started with `--devtools` (or a client built with `InstanceOptions::devtools`) can be inspected and driven
+A server started with `--devtools` (or a client with `InstanceOptions::devtools`), in a build that sets
+`InstanceOptions::devtoolsFactory`, can be inspected and driven
 through the `fwdev` MCP server (`.mcp.json`; run `npm ci` in `tools/fwdev-mcp` once): ECS, scripts, logs, events,
 tick timing, replication, voice. `FrameworkDevtoolsHost` is a server without a game to try it on. They run code in the
-process: never turn them on where players connect. Commands, and how a mod adds its own: `docs/devtools.md`.
+process: never turn them on where players connect, and never set the factory in a shipped build. Commands, and how a mod adds its own: `docs/devtools.md`.
 
 ## Agent Hooks
 

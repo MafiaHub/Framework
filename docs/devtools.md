@@ -15,13 +15,27 @@ run on this machine and turns each of their commands into an MCP tool named
 
 ## Turning them on
 
-They are off by default.
+They are off by default, and a build has them only if the mod puts them in it:
+
+```cpp
+#ifdef MY_MOD_DEVELOPMENT
+#include <integrations/server/devtools/server_commands.h>
+options.devtoolsFactory = Framework::Integrations::Server::CreateDevtools;
+#endif
+```
+
+A client's is `Framework::Integrations::Client::CreateDevtools`
+(`integrations/client/devtools/client_commands.h`). Nothing else in the
+Framework names them, so the linker leaves the endpoint, the commands and
+`script.eval` out of a program that does not. **Do not set the factory in what
+you ship.** Asked for in a build without them, they log an error and stay off.
+
+In a build that has them:
 
 - **Server**: start it with `--devtools`, or set `InstanceOptions::devtools`.
   `server.json` cannot turn them on.
-- **Client**: set `InstanceOptions::devtools` in the mod's own code, in
-  development builds only. Do not wire it to a setting a player or a server
-  controls.
+- **Client**: set `InstanceOptions::devtools` in the mod's own code. Do not wire
+  it to a setting a player or a server controls.
 
 `--devtools-name` (`InstanceOptions::devtoolsName`) names the process for the
 agent; the default is `server` or `client`. The gateway numbers processes of one
@@ -51,6 +65,9 @@ warning. Never turn them on where players connect.
   are closed to other users, and nothing is written into a directory that is
   not this user's own.
 - Any process of the same user can read that file.
+- A client with its devtools on also has Chromium answer its own DevTools
+  protocol, on a random port of 127.0.0.1 and **with no token**: any program on
+  the machine that finds the port controls the web views' pages.
 
 ## Commands
 
@@ -74,6 +91,7 @@ an MCP resource (`fwdev://server/tick.stats`).
 | `script.start`, `script.stop`, `script.restart` | | a resource's life |
 | `script.emit` | | raise an event in every resource |
 | `script.eval` | | run JavaScript in a resource |
+| `host.info` | R | the mod, the game, their versions; the port and tick rate, or the server a client is on |
 | `net.status`, `voice.status` | R | on a server, the session and the relay; on a client, its own |
 
 Servers also have:
@@ -82,11 +100,38 @@ Servers also have:
 | --- | --- | --- |
 | `tick.stats` | R | the tick's phases, with percentiles; overruns |
 | `tick.pause`, `tick.resume`, `tick.step` | | hold the tick, and run it a few at a time |
+| `tick.setRate` | | change the tick rate until the server stops; connected clients are not told |
 | `script.resmon` | R | what each resource costs |
 | `net.clients` | R | connections: ping, traffic, loss, avatar |
 | `net.kick` | | disconnect a player |
 | `net.interest.player`, `net.interest.grid` | R | what a player is sent; how the grid is filled |
+| `admission.list`, `admission.stats` | R | who `playerConnecting` handlers still decide on; how requests ended |
+| `admission.refuse` | | refuse one that waits |
+| `delivery.offer`, `delivery.peers` | R | what clients are told to download; how each one's download goes |
+| `delivery.refresh` | | package the resources again, and have clients reload what changed |
+| `chat.status` | R | lines and commands received |
+| `chat.broadcast` | | show everyone a line |
 | `voice.players` | R | who is heard by whom |
+| `voice.set` | | a player's tier, range, muted, deaf |
+
+Clients also have:
+
+| Command | | What it does |
+| --- | --- | --- |
+| `net.replication.entities` | R | the entities this client was sent |
+| `delivery.status` | R | the download of the server's resources |
+| `chat.log` | R | the lines received |
+| `chat.say` | | say one as this player |
+| `voice.audio.status` | R | microphone, sound card, transmit mode, volume |
+| `voice.audio.set` | | change them |
+| `voice.audio.speak` | | talk for some seconds with no microphone |
+| `overlay.state` | R | who has the input, what covers the game |
+| `overlay.set` | | show the chat box, type in it |
+| `overlay.cef.views` | R | the web views |
+| `overlay.cef.view.set` | | show or focus one |
+| `overlay.cef.devtools` | R | the address of Chromium's DevTools: a page's DOM, console, network |
+| `nametag.state` | R | what this player sees of name tags |
+| `nametag.set` | | change it |
 
 Two ids are easy to mix up:
 
@@ -100,8 +145,11 @@ sends players nothing. Resume it.
 
 ### Events
 
-`player.join`, `player.ready`, `player.leave`, `entity.spawn`, `entity.despawn`,
-`entity.owner`, `script.state`, `script.error`. The log keeps the last 10000. A
+Both: `entity.spawn`, `entity.despawn`, `entity.owner`, `script.state`,
+`script.error`, `voice.talking`. Servers: `player.join`, `player.ready`,
+`player.leave`, `admission.request`, `admission.decision`, `chat.said`,
+`voice.tier`. Clients: `net.connection` (each phase of joining),
+`delivery.finished`, `chat.received`. The log keeps the last 10000. A
 resource that fails in a loop records at most 8 `script.error` per tick.
 
 ## Adding to them
@@ -149,7 +197,7 @@ change the protocol hash.
 | `code/framework/src/integrations/server/devtools/` | the server's own commands, and `TickControl` |
 | `code/framework/src/integrations/client/devtools/` | the client's own commands |
 | `tools/fwdev-mcp/` | the gateway (TypeScript) |
-| `code/tests/modules/devtools_ut.h`, `server_inspection_ut.h` | tests: the parts, and a whole server |
+| `code/tests/modules/devtools_ut.h`, `server_inspection_ut.h`, `client_inspection_ut.h` | tests: the parts, a whole server, a client without its game |
 | `code/tests/devtools_host.cpp` | `FrameworkDevtoolsHost`, a server without a game |
 
 To try them, or to run the gateway's end-to-end test:
