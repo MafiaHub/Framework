@@ -22,7 +22,7 @@ namespace Framework::Utils {
         if (a == b)
             return 0;
         else
-            return (GetDifference(a, b) > 0 ? 1 : -1);
+            return a > b ? 1 : -1;
     }
     Time::TimePoint Time::Add(TimePoint a, int32_t b) {
         return a + std::chrono::milliseconds(b);

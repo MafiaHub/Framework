@@ -116,6 +116,7 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/resource_monitor_ut.h"
 #include "modules/run_until_ut.h"
 #include "modules/resource_ut.h"
+#include "modules/time_ut.h"
 #include "modules/timer_context_ut.h"
 #include "modules/value_classes_ut.h"
 // Starts and stops whole servers, which shuts the logger down with each: kept last.
@@ -207,6 +208,7 @@ int main() {
     UNIT_MODULE(resource_monitor);
     UNIT_MODULE(run_until);
     UNIT_MODULE(js_features);
+    UNIT_MODULE(time_compare);
     UNIT_MODULE(timer_context);
     UNIT_MODULE(account_key);
     UNIT_MODULE(connection_gate);

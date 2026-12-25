@@ -68,6 +68,14 @@ MODULE(string_utils, {
         UEQUALS(Framework::Utils::StringUtils::Utf8ToWide("\xC3\x41").size(), 0u);
     });
 
+    IT("Utf8ToWide drops overlong encodings and surrogate code points", {
+        for (const char *bytes : {"\xC0\x80", "\xE0\x80\xAF", "\xF0\x80\x80\xAF", "\xED\xA0\x80", "\xED\xBF\xBF"}) {
+            UEQUALS(Framework::Utils::StringUtils::Utf8ToWide(bytes).size(), 0u);
+        }
+        const char *valid = "\xC2\x80\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80\xF0\x90\x80\x80";
+        STREQUALS(Framework::Utils::StringUtils::WideToUtf8(Framework::Utils::StringUtils::Utf8ToWide(valid)).c_str(), valid);
+    });
+
     IT("WideToUtf8 encodes what Utf8ToWide decodes", {
         // A Hungarian download folder, Cyrillic, CJK and an emoji (a surrogate pair where wchar_t is 16-bit).
         for (const char *utf8 : {"E:/Let\xC3\xB6lt\xC3\xA9s/Fortnite", "\xD0\x9F\xD1\x80\xD0\xB8", "\xE6\x97\xA5\xE6\x9C\xAC", "\xF0\x9F\x98\x80"}) {

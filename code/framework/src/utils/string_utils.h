@@ -64,7 +64,8 @@ namespace Framework::Utils::StringUtils {
                 codepoint = (codepoint << 6) | (continuation & 0x3F);
             }
             i += continuations + 1;
-            if (!valid || codepoint > 0x10FFFF) {
+            constexpr char32_t minimum[] = {0, 0x80, 0x800, 0x10000};
+            if (!valid || codepoint < minimum[continuations] || (codepoint >= 0xD800 && codepoint <= 0xDFFF) || codepoint > 0x10FFFF) {
                 continue;
             }
             if constexpr (sizeof(wchar_t) >= 4) {
