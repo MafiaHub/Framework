@@ -345,7 +345,10 @@ namespace Framework::Integrations::Client {
         _initialized = true;
         InitProtocolHandler();
         if (_devtools) {
-            _devtools->Start();
+            if (!_devtools->Start() && _webManager) {
+                // No devtools, no Chromium DevTools: for a browser that has not started yet.
+                _webManager->SetRemoteDebuggingPort(0);
+            }
         }
         return {};
     }
