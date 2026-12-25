@@ -286,6 +286,21 @@ MODULE(script_limits, {
         }
     });
 
+    IT("stops a resource whose handler throws what never ends turning into text", {
+        for (const char *raise : {"Messages.request('spiteful', 'note', 1)", "Messages.send('spiteful', 'note', 1)", "Events.emit('note')", "Events.emitLocal('note')"}) {
+            TestManagerHelper::Cleanup();
+            ResourceIsolationTest::WriteResource("spiteful", std::string(ScriptLimitsTest::kSpin) + R"(
+                const done = () => __record('returned', 1);
+                const fail = () => { throw { toString() { spin(3000); return 'x'; } }; };
+                Messages.handle('note', fail); Events.on('note', fail); Events.onLocal('note', fail);
+                setTimeout(() => { )" + raise + "; done(); }, 1);");
+            ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+            EQUALS(rig.Start("spiteful"), true);
+            EQUALS(rig.TickUntilStopped("spiteful"), true);
+            EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
+        }
+    });
+
     IT("names the limit when a resource reaches it in an asynchronous resourceStart, once", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("sleeper", std::string(ScriptLimitsTest::kSpin) + "Events.on('resourceStart', async (name) => { if (name !== 'sleeper') return; await new Promise((resolve) => setTimeout(resolve, 5)); spin(3000); });");
@@ -496,6 +511,29 @@ MODULE(script_limits, {
             true);
         EQUALS(TestManagerHelper::RecordedValue("second"), 1);
         EQUALS(rig.Reported("memory limit"), true);
+    });
+
+    IT("frees the place of a Worker whose listeners the resource removed", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("tidy", R"(
+            const { Worker } = require('node:worker_threads');
+            const first = new Worker('', { eval: true });
+            first.removeAllListeners();
+            const retry = setInterval(() => {
+                if (first.threadId !== -1) return;
+                clearInterval(retry);
+                setTimeout(() => {
+                    try { new Worker('setInterval(() => {}, 1000)', { eval: true }); __record('second', 1); } catch { __record('second', 0); }
+                }, 20);
+            }, 5);
+        )");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Workers(1));
+        EQUALS(rig.Start("tidy"), true);
+        EQUALS(rig.TickUntil([] {
+            return TestManagerHelper::Recorded().contains("second");
+        }),
+            true);
+        EQUALS(TestManagerHelper::RecordedValue("second"), 1);
     });
 
     IT("holds a Worker imported by an ES module to the same limit", {

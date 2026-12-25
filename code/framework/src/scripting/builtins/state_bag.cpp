@@ -566,7 +566,7 @@ namespace Framework::Scripting::Builtins {
             .As<v8::Object>();
     }
 
-    void StateBag::UnregisterIsolate(v8::Isolate *isolate) {
+    void StateBag::ForgetIsolate(v8::Isolate *isolate) {
         std::unordered_map<uint32_t, Subscription> dropped;
         {
             const std::lock_guard guard(_subscriptionsMutex);
@@ -581,6 +581,10 @@ namespace Framework::Scripting::Builtins {
                 replication->RemoveStateChangeHandler(subscription.handle);
             }
         }
+    }
+
+    void StateBag::UnregisterIsolate(v8::Isolate *isolate) {
+        ForgetIsolate(isolate);
         _classes.Unregister(isolate);
     }
 } // namespace Framework::Scripting::Builtins

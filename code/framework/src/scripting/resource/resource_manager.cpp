@@ -1080,6 +1080,7 @@ namespace Framework::Scripting {
     void ResourceManager::OnRuntimeDisposing(v8::Isolate *isolate) {
         _events.ForgetIsolate(isolate);
         Builtins::Messages::ForgetIsolate(isolate);
+        Builtins::StateBag::ForgetIsolate(isolate);
     }
 
     void ResourceManager::CleanupResourceRuntime(Resource &resource, std::string_view resourceName) {

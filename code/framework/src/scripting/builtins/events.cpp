@@ -574,10 +574,10 @@ namespace Framework::Scripting::Builtins {
             v8::MaybeLocal<v8::Value> maybeResult = InvokeHandler(isolate, context, handlers[i], args, copied, eventName);
 
             if (tryCatch.HasCaught()) {
-                ended = end.Caught(tryCatch);
                 // FormatV8Exception pulls the JS stack trace when available and otherwise falls back to
                 // "<message>\n    at <file>:<line>:<col>", so the script author sees where the throw happened.
-                std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
+                std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler", &end);
+                ended                = end.Caught(tryCatch);
                 ResourceManager::ReportScriptError(Manager(), logContext, fmt::format("Event '{}' handler error: {}", eventName, errorStr));
                 pending()->failures.emplace_back(i, v8::Global<v8::Value>(isolate, tryCatch.Exception()));
                 tryCatch.Reset();
@@ -964,8 +964,8 @@ namespace Framework::Scripting::Builtins {
             v8::MaybeLocal<v8::Value> maybeResult = InvokeHandler(isolate, context, handler, args, copied, eventName);
 
             if (tryCatch.HasCaught()) {
+                std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler", &end);
                 ended                = end.Caught(tryCatch);
-                std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
                 ResourceManager::ReportScriptError(Manager(), logContext, fmt::format("Event '{}' handler error: {}", eventName, errorStr));
                 tryCatch.Reset();
                 continue;

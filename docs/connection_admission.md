@@ -108,6 +108,12 @@ and the request waits for all of them:
 | The server already remembers 65536 requests still inside their 5 minutes | refused: "The server is busy checking connections. Try again in a minute." -- a remembered request is never forgotten early, or it could be replayed |
 | No `playerConnecting` handler at all | admitted at once |
 
+A resource that is not running has no handlers. When the one that checks
+connections stops, on an uncaught error, `process.exit()` or a limit
+(`docs/scripting_resource_isolation.md`), requests made after that are admitted
+without its check. Give it `"errorBehavior": "restart"`, and keep what must
+always hold (a password, a ban list) in the server itself.
+
 The gate **fails closed**. Decisions are applied once per server tick, never
 from inside the script call. `connection.update(message)` shows the player one
 line and restarts both the gate's timeout and MafiaNet's session timeout, so a

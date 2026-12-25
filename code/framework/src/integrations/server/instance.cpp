@@ -205,6 +205,11 @@ namespace Framework::Integrations::Server {
             _opts.modConfigFile = result["config"].as<std::string>();
         }
 
+        // Before a default config is written with it, which the next start would refuse.
+        if (_opts.maxScriptHeapMb > 0 && _opts.maxScriptHeapMb < kMinScriptHeapMb) {
+            return Error("maxScriptHeapMb must be 0 (off) or at least " + std::to_string(kMinScriptHeapMb) + " (got " + std::to_string(_opts.maxScriptHeapMb) + ")");
+        }
+
         // Load JSON config if present
         if (!LoadConfigFromJSON()) {
             return Error("Failed to parse JSON config file '" + _opts.modConfigFile + "'");

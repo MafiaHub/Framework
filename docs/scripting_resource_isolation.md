@@ -428,7 +428,8 @@ server's scripts, or the server, with it. Three keys of server.json
   `resourceStop` for it, its dependents stop with it, and a resource that was
   calling it gets an error ("stopped during the call") and carries on.
   `errorBehavior: "restart"` starts it again; `"continue"` cannot apply, and
-  stops it.
+  stops it. A limit reached before the start has finished fails the start, and
+  like any start that fails it is not tried again.
 - **Time is the resource's own**, as the monitor charges it: not what it
   spends in the resources it calls, nor what it waits for a server tick, but
   all of one entry (a run of its loop, a handler, a call, its files loading),

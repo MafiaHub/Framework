@@ -47,12 +47,27 @@ namespace Framework::Scripting {
         bool _ended = false;
     };
 
-    // Formats a V8 exception with stack trace for better error messages
-    inline std::string FormatV8Exception(v8::Isolate *isolate, v8::TryCatch &tryCatch, const char *fallbackMessage) {
+    // What a thrown value reads as, empty if it has no text. That can run the script's own toString, and `end` is told
+    // if the script was stopped in it, which String::Utf8Value would hide.
+    inline std::string TextOf(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> value, ScriptEnd &end) {
+        v8::TryCatch tryCatch(isolate);
+        v8::Local<v8::String> text;
+        if (value.IsEmpty() || !value->ToString(context).ToLocal(&text)) {
+            static_cast<void>(end.Caught(tryCatch));
+            return {};
+        }
+        const v8::String::Utf8Value utf8(isolate, text);
+        return *utf8 != nullptr ? std::string(*utf8, utf8.length()) : std::string();
+    }
+
+    // Formats a V8 exception with stack trace for better error messages. `end`: the caller's, if it has one.
+    inline std::string FormatV8Exception(v8::Isolate *isolate, v8::TryCatch &tryCatch, const char *fallbackMessage, ScriptEnd *end = nullptr) {
         // Ended from outside (process.exit(), a limit): there is no exception to read.
         if (tryCatch.HasTerminated()) {
             return "the script was stopped before it finished";
         }
+        ScriptEnd ownEnd(isolate);
+        ScriptEnd &scriptEnd = end != nullptr ? *end : ownEnd;
 
         v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
@@ -66,9 +81,10 @@ namespace Framework::Scripting {
         }
 
         // Fall back to exception message with manual location info
-        v8::Local<v8::Value> exception = tryCatch.Exception();
-        v8::String::Utf8Value exceptionStr(isolate, exception);
-        std::string result = (*exceptionStr && strlen(*exceptionStr) > 0) ? *exceptionStr : fallbackMessage;
+        std::string result = TextOf(isolate, context, tryCatch.Exception(), scriptEnd);
+        if (result.empty()) {
+            result = fallbackMessage;
+        }
 
         // Try to add location information from the message
         v8::Local<v8::Message> message = tryCatch.Message();

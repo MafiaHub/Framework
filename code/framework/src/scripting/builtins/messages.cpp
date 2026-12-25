@@ -232,8 +232,8 @@ namespace Framework::Scripting::Builtins {
 
         if (tryCatch.HasCaught()) {
             static_cast<void>(end.Caught(tryCatch));
-            v8::String::Utf8Value error(isolate, tryCatch.Exception());
-            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
+            const std::string error = TextOf(isolate, context, tryCatch.Exception(), end);
+            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, error.empty() ? "Unknown error" : error));
 
             // Only reject the promise if reply() wasn't already called before the error
             std::scoped_lock lock(_pendingRequestsMutex);
@@ -312,8 +312,8 @@ namespace Framework::Scripting::Builtins {
 
         if (tryCatch.HasCaught()) {
             static_cast<void>(end.Caught(tryCatch));
-            v8::String::Utf8Value error(isolate, tryCatch.Exception());
-            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
+            const std::string error = TextOf(isolate, context, tryCatch.Exception(), end);
+            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, error.empty() ? "Unknown error" : error));
         }
 
         // Restore previous resource context

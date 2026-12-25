@@ -122,7 +122,8 @@ namespace ServerScriptThreadTest {
         }
 
         // What a script may run for before its resource is stopped.
-        int32_t maxScriptMs = 10'000;
+        int32_t maxScriptMs     = 10'000;
+        int32_t maxScriptHeapMb = 1024;
 
         bool Start(const char *name, const std::string &serverScript) {
             root = std::filesystem::temp_directory_path() / name;
@@ -155,6 +156,7 @@ namespace ServerScriptThreadTest {
             // The slow-script warnings are the point of some of these scripts.
             opts.slowScriptWarnMs = 0;
             opts.maxScriptMs      = maxScriptMs;
+            opts.maxScriptHeapMb  = maxScriptHeapMb;
             opts.argc             = 1;
             opts.argv             = argv;
             auto result = Init(opts);
@@ -925,6 +927,14 @@ MODULE(server_script_thread, {
         std::ifstream(server.root / "server.json") >> written;
         EQUALS(written["max-script-ms"].get<int>(), 0);
         server.Stop();
+    });
+
+    IT("refuses a heap limit in its options that no resource could start under", {
+        ServerScriptThreadTest::Server server;
+        server.maxScriptHeapMb = 32;
+        EQUALS(server.Start("fw_script_thread_small_heap", ""), false);
+        EQUALS(std::filesystem::exists(server.root / "server.json"), false);
+        std::filesystem::remove_all(server.root);
     });
 
     IT("shuts down while a script is in the middle of computing", {

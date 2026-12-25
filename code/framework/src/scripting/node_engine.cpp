@@ -131,12 +131,11 @@ namespace {
     // Workers of its own, which are not counted.
     constexpr std::string_view kWorkerLimits = R"JS((maxWorkers, maxHeapMb) => {
   const threads = require('node:worker_threads');
-  const { errorMonitor } = require('node:events');
   const NodeWorker = threads.Worker;
-  let alive = 0;
+  const alive = new Set();
   threads.Worker = class Worker extends NodeWorker {
     constructor(filename, options) {
-      if (maxWorkers > 0 && alive >= maxWorkers) {
+      if (maxWorkers > 0 && alive.size >= maxWorkers) {
         throw new Error(`A resource runs at most ${maxWorkers} Workers at once (max-script-workers)`);
       }
       if (maxHeapMb > 0) {
@@ -144,20 +143,14 @@ namespace {
         options = { ...options, resourceLimits: { ...options?.resourceLimits, maxOldGenerationSizeMb: Math.min(asked, maxHeapMb) } };
       }
       super(filename, options);
-      ++alive;
-      let counted = true;
-      const release = () => {
-        if (counted) {
-          counted = false;
-          --alive;
-        }
-      };
-      this.once('exit', release);
-      // Node raises no exit for a Worker that ran out of memory if nobody listens to its error. The monitor sees the
-      // error without handling it; a Worker that is not gone yet still raises its exit.
-      this.on(errorMonitor, () => {
-        if (this.threadId === -1) release();
-      });
+      alive.add(this);
+    }
+    // Not listeners, which the resource can remove.
+    emit(event, ...args) {
+      // Node raises no exit for a Worker that ran out of memory if nobody listens to its error. One that is not gone
+      // yet still raises it.
+      if (event === 'exit' || (event === 'error' && this.threadId === -1)) alive.delete(this);
+      return super.emit(event, ...args);
     }
   };
   require('node:module').syncBuiltinESMExports();
