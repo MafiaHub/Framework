@@ -5,16 +5,15 @@
     "description": "MCP gateway exposing live MafiaHub dev-process commands as MCP tools",
     "type": "module",
     "bin": {
-        "fwdev-mcp": "dist/index.js"
+        "fwdev-mcp": "src/index.ts"
     },
     "engines": {
-        "node": ">=24"
+        "node": ">=24.12"
     },
     "scripts": {
-        "build": "tsc",
-        "prestart": "node scripts/ensure-build.mjs",
-        "start": "node dist/index.js",
-        "test": "vitest run"
+        "start": "node src/index.ts",
+        "check": "tsc",
+        "test": "tsc && vitest run"
     },
     "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.2"

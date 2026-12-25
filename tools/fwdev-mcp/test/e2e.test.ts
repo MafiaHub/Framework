@@ -1,4 +1,4 @@
-// End-to-end: a real Framework server (FrameworkDevtoolsHost) <-> gateway (node dist/index.js) <-> MCP SDK client.
+// End-to-end: a real Framework server (FrameworkDevtoolsHost) <-> gateway (node src/index.ts) <-> MCP SDK client.
 // Runs only when FW_DEVTOOLS_HOST points at a built FrameworkDevtoolsHost (CI sets it after the C++ build).
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -14,7 +14,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const BIN = process.env.FW_DEVTOOLS_HOST;
-const GATEWAY = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
+const GATEWAY = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "index.ts");
 const TRANSFORM = "Framework.Networking.Replication.FrameworkProtocol.Transform";
 
 async function waitFor(fn: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
@@ -93,7 +93,6 @@ describe.skipIf(!BIN)("e2e: a Framework server through the gateway", () => {
         }
         return JSON.parse(text);
     };
-    const read = async (uri: string) => JSON.parse((await client.readResource({ uri: `fwdev://server/${uri}` })).contents[0].text as string);
 
     it("inspects and drives the server, and drops its tools when it exits", async () => {
         await waitFor(hasTools, 20_000, "the server's tools");
@@ -102,9 +101,9 @@ describe.skipIf(!BIN)("e2e: a Framework server through the gateway", () => {
         expect(tools.find((t) => t.name === "server.script.eval")?.annotations?.readOnlyHint).toBe(false);
         expect(await call("process.info")).toMatchObject({ role: "server", name: "server", pid: host.pid });
 
-        // The world, as a tool and as a resource whose query values the schema types.
+        // The world.
         await waitFor(async () => (await call("ecs.query", { expr: TRANSFORM })).total === 10, 10_000, "the host's ten entities");
-        expect((await read(`ecs.query?expr=${TRANSFORM}&limit=3&offset=8`)).results).toHaveLength(2);
+        expect((await call("ecs.query", { expr: TRANSFORM, limit: 3, offset: 8 })).results).toHaveLength(2);
         const near = await call("ecs.query", { expr: TRANSFORM, near: { component: "Transform", at: [9, 0, 0], radius: 1.5 } });
         expect(near.results.map((r: { distance: number }) => r.distance)).toEqual([0, 1]);
         const networkId = near.results[0].networkId;
@@ -117,22 +116,21 @@ describe.skipIf(!BIN)("e2e: a Framework server through the gateway", () => {
         await call("script.emit", { name: "fail" });
         expect((await call("script.errors", { name: "demo" })).errors[0].message).toContain("from the demo");
         expect((await call("logs.query", { contains: "from the demo" })).records[0]).toMatchObject({ level: "error" });
-        await expect(client.readResource({ uri: "fwdev://server/tick.pause" })).rejects.toThrow(/not a reading command/);
 
         // The tick.
         await call("tick.pause");
         const held = (await call("tick.stats")).ticks;
         await call("tick.step", { count: 3 });
         await waitFor(async () => (await call("tick.stats")).ticks === held + 3, 5_000, "three ticks");
-        expect(await read("tick.stats")).toMatchObject({ paused: true, ticks: held + 3 });
+        expect(await call("tick.stats")).toMatchObject({ paused: true, ticks: held + 3 });
         await call("tick.resume");
         expect((await call("timing.systems")).systems.length).toBeGreaterThan(0);
         expect((await call("tick.setRate", { hz: 120 })).rateHz).toBeCloseTo(120);
 
         // The session, with nobody in it.
         expect(await call("host.info")).toMatchObject({ role: "server", mod: "Devtools host", listening: true });
-        expect(await read("admission.stats")).toMatchObject({ admitted: 0, refused: 0 });
-        expect((await read("delivery.offer")).resources).toHaveLength(1);
+        expect(await call("admission.stats")).toMatchObject({ admitted: 0, refused: 0 });
+        expect((await call("delivery.offer")).resources).toHaveLength(1);
         expect(await call("chat.broadcast", { text: "anyone?" })).toEqual({ connections: 0 });
         await expect(call("voice.set", { player: "12", muted: true })).rejects.toThrow(/no player has that guid/);
 

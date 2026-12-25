@@ -1,19 +1,6 @@
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import {
-    CallToolRequestSchema,
-    type CallToolResult,
-    ErrorCode,
-    ListResourcesRequestSchema,
-    ListResourceTemplatesRequestSchema,
-    ListToolsRequestSchema,
-    McpError,
-    ReadResourceRequestSchema,
-    type Resource,
-    type ResourceTemplate,
-    type Tool,
-} from "@modelcontextprotocol/sdk/types.js";
-import { type Instance, listInstances } from "./discovery.js";
-import { hasRequired, INSTANCES_URI, parameterNames, parseUri, resourceTemplate, resourceUri, typedParams } from "./resources.js";
+import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { type Instance, listInstances } from "./discovery.ts";
 
 export interface Command {
     name: string;
@@ -28,7 +15,7 @@ export interface GatewayOptions {
     dir: string;
     /** Reconcile period (ms). */
     intervalMs?: number;
-    /** Commands are refetched when the instance file mtime changes, or at least this often (ms). */
+    /** How often the commands of a known instance are fetched again (ms). */
     refreshMs?: number;
     /** Timeout for POST /call (ms). */
     requestTimeoutMs?: number;
@@ -66,54 +53,34 @@ function text(t: string, isError = false): CallToolResult {
     return { content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) };
 }
 
-const INSTANCES_DESCRIPTION = "List live MafiaHub dev processes (name, role, pid, port, startedAt, commandCount).";
-const JSON_MIME = "application/json";
-
-function refused(message: string): McpError {
-    return new McpError(ErrorCode.InvalidParams, message);
-}
-
-/** How a call of a command ended: its result, its own error, or no answer from the process (it is gone, it timed out, or it answered something else). */
-type Outcome = { kind: "ok"; result: unknown } | { kind: "error"; message: string } | { kind: "unreachable"; message: string };
-
-/** True when a URI can be written for the alias: `encodeURIComponent` refuses a lone surrogate. */
-function encodable(alias: string): boolean {
-    try {
-        encodeURIComponent(alias);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
 export class Gateway {
     private live = new Map<number, Live>(); // by pid
     private tools = new Map<string, ToolEntry>(); // tools/list order = insertion order
     private timer: NodeJS.Timeout | undefined;
     private started = false;
     private running: Promise<void> | undefined;
+    private readonly server: Server;
+    private readonly dir: string;
     private readonly intervalMs: number;
     private readonly refreshMs: number;
     private readonly timeoutMs: number;
     private readonly commandsTimeoutMs: number;
     private readonly maxFailures: number;
 
-    constructor(
-        private readonly server: Server,
-        private readonly opts: GatewayOptions,
-    ) {
+    constructor(server: Server, opts: GatewayOptions) {
+        this.server = server;
+        this.dir = opts.dir;
         this.intervalMs = opts.intervalMs ?? 1000;
         this.refreshMs = opts.refreshMs ?? 10_000;
         this.timeoutMs = opts.requestTimeoutMs ?? 30_000;
         this.commandsTimeoutMs = opts.commandsTimeoutMs ?? 2000;
         this.maxFailures = opts.maxFailures ?? 3;
         // Low-level Server: tools/list returns each instance's JSON Schema as-is (McpServer would round-trip it via zod).
-        // Resources are derived from the reading commands; there is no subscription: a client reads again for a newer value.
-        server.registerCapabilities({ tools: { listChanged: true }, resources: { listChanged: true } });
+        server.registerCapabilities({ tools: { listChanged: true } });
         this.tools.set("fwdev.instances", {
             def: {
                 name: "fwdev.instances",
-                description: INSTANCES_DESCRIPTION,
+                description: "List live MafiaHub dev processes (name, role, pid, port, startedAt, commandCount).",
                 inputSchema: { type: "object" },
                 annotations: { readOnlyHint: true },
             },
@@ -129,12 +96,6 @@ export class Gateway {
                 return text(`fwdev: unknown tool ${req.params.name}`, true);
             }
             return t.run(req.params.arguments ?? {});
-        });
-        server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: this.resources() }));
-        server.setRequestHandler(ListResourceTemplatesRequestSchema, () => ({ resourceTemplates: this.resourceTemplates() }));
-        server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
-            const uri = req.params.uri;
-            return { contents: [{ uri, mimeType: JSON_MIME, text: await this.read(uri) }] };
         });
     }
 
@@ -170,7 +131,7 @@ export class Gateway {
     }
 
     private async doReconcile(): Promise<void> {
-        const found = listInstances(this.opts.dir);
+        const found = listInstances(this.dir);
         const byPid = new Map(found.map((i) => [i.pid, i]));
         let changed = false;
         const forget = (l: Live) => {
@@ -191,7 +152,7 @@ export class Gateway {
         const now = Date.now();
         const due = found.filter((inst) => {
             const l = this.live.get(inst.pid);
-            return !l || l.inst.mtimeMs !== inst.mtimeMs || now - l.fetchedAt >= this.refreshMs;
+            return !l || now - l.fetchedAt >= this.refreshMs;
         });
         const results = await Promise.allSettled(due.map((inst) => this.fetchCommands(inst)));
 
@@ -218,7 +179,6 @@ export class Gateway {
                 return;
             }
             l.fetchedAt = now;
-            l.inst = inst;
             if (fetched.kind === "unauthorized") {
                 return forget(l); // token mismatch: a different process
             }
@@ -237,12 +197,9 @@ export class Gateway {
             }
         });
         if (changed && this.server.transport) {
-            // The resources are the reading commands: both lists change together.
-            for (const sent of [this.server.sendToolListChanged(), this.server.sendResourceListChanged()]) {
-                sent.catch((e: unknown) => {
-                    console.error(`fwdev-mcp: list_changed failed: ${(e as Error).message}`);
-                });
-            }
+            this.server.sendToolListChanged().catch((e: unknown) => {
+                console.error(`fwdev-mcp: list_changed failed: ${(e as Error).message}`);
+            });
         }
     }
 
@@ -255,61 +212,6 @@ export class Gateway {
             startedAt: l.inst.startedAt,
             commandCount: l.commands.length,
         }));
-    }
-
-    /** Every reading command of every live instance, with what describes it as a resource. An instance whose name no URI can be written for has none: it keeps its tools. */
-    private reading(): { l: Live; c: Command; about: { name: string; description: string; mimeType: string } }[] {
-        return [...this.live.values()].filter((l) => encodable(l.alias)).flatMap((l) => l.commands.filter((c) => c.effect === "reads").map((c) => ({ l, c, about: { name: `${l.alias}.${c.name}`, description: c.description, mimeType: JSON_MIME } })));
-    }
-
-    /** A reading command that can be called without a parameter is a resource. */
-    private resources(): Resource[] {
-        const commands = this.reading().filter(({ c }) => !hasRequired(c.paramsSchema));
-        return [{ uri: INSTANCES_URI, name: "fwdev.instances", description: INSTANCES_DESCRIPTION, mimeType: JSON_MIME }, ...commands.map(({ l, c, about }) => ({ uri: resourceUri(l.alias, c.name), ...about }))];
-    }
-
-    /** A reading command with parameters is a template that lists them; one with only optional parameters is a resource too. */
-    private resourceTemplates(): ResourceTemplate[] {
-        return this.reading().flatMap(({ l, c, about }) => {
-            const names = parameterNames(c.paramsSchema);
-            return names.length > 0 ? [{ uriTemplate: resourceTemplate(l.alias, c.name, names), ...about }] : [];
-        });
-    }
-
-    /** The JSON text a reading command answers. A refusal or the command's own error is an MCP error the request can be blamed for (InvalidParams); a process that does not answer is an InternalError. */
-    private async read(uri: string): Promise<string> {
-        if (uri === INSTANCES_URI) {
-            return JSON.stringify(this.instances());
-        }
-        const parsed = parseUri(uri);
-        if (!parsed) {
-            throw refused(`fwdev: ${uri} is not a fwdev resource`);
-        }
-        const l = [...this.live.values()].find((x) => x.alias === parsed.alias);
-        if (!l) {
-            throw refused(`fwdev: no live instance named ${parsed.alias}`);
-        }
-        const c = l.commands.find((x) => x.name === parsed.command);
-        if (!c) {
-            throw refused(`fwdev: ${l.alias} has no command ${parsed.command}`);
-        }
-        if (c.effect !== "reads") {
-            throw refused(`fwdev: ${l.alias}.${c.name} is not a reading command: call the tool`);
-        }
-        let params: Record<string, unknown>;
-        try {
-            params = typedParams(c.paramsSchema, parsed.query);
-        } catch (e) {
-            throw refused(`fwdev: ${l.alias}.${c.name}: ${(e as Error).message}`);
-        }
-        const outcome = await this.invoke(l.inst.pid, c.name, params);
-        if (outcome.kind === "unreachable") {
-            throw new McpError(ErrorCode.InternalError, outcome.message);
-        }
-        if (outcome.kind === "error") {
-            throw refused(outcome.message);
-        }
-        return JSON.stringify(outcome.result ?? null);
     }
 
     /** First instance named X keeps "X"; later live ones get "X-2", "X-3"... (stable per pid). */
@@ -381,21 +283,11 @@ export class Gateway {
         }
     }
 
-    /** A tool call: every failure is a result with `isError`, which the model reads. */
+    /** Every failure is a result with `isError`, which the model reads. */
     private async call(pid: number, name: string, params: unknown): Promise<CallToolResult> {
-        const outcome = await this.invoke(pid, name, params);
-        if (outcome.kind !== "ok") {
-            return text(outcome.message, true);
-        }
-        const result = outcome.result;
-        const structured = result !== null && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : { value: result };
-        return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: structured };
-    }
-
-    private async invoke(pid: number, name: string, params: unknown): Promise<Outcome> {
         const l = this.live.get(pid);
         if (!l) {
-            return { kind: "unreachable", message: `fwdev: instance ${pid} is no longer running` };
+            return text(`fwdev: instance ${pid} is no longer running`, true);
         }
         const label = `${l.alias} (pid ${pid}, port ${l.inst.port})`;
         let status: number;
@@ -403,15 +295,20 @@ export class Gateway {
         try {
             ({ status, json } = await this.http(l.inst, "/call", { name, params }, this.timeoutMs));
         } catch (e) {
-            return { kind: "unreachable", message: `fwdev: request to ${label} failed: ${(e as Error).message}` };
+            if ((e as Error).name === "TimeoutError") {
+                return text(`fwdev: ${label} did not answer within ${this.timeoutMs / 1000} s. ${name} may still be running there: look at what it did before calling it again`, true);
+            }
+            return text(`fwdev: request to ${label} failed: ${(e as Error).message}`, true);
         }
         const body = json as { ok?: boolean; result?: unknown; error?: unknown };
         if (body && typeof body === "object" && body.ok === true) {
-            return { kind: "ok", result: body.result };
+            const result = body.result;
+            const structured = result !== null && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : { value: result };
+            return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: structured };
         }
         if (body && typeof body === "object" && body.ok === false) {
-            return { kind: "error", message: typeof body.error === "string" ? body.error : JSON.stringify(body.error) };
+            return text(typeof body.error === "string" ? body.error : JSON.stringify(body.error), true);
         }
-        return { kind: "unreachable", message: `fwdev: ${label} returned HTTP ${status}: ${typeof json === "string" ? json : JSON.stringify(json)}` };
+        return text(`fwdev: ${label} returned HTTP ${status}: ${typeof json === "string" ? json : JSON.stringify(json)}`, true);
     }
 }

@@ -4,13 +4,17 @@
         "module": "NodeNext",
         "moduleResolution": "NodeNext",
         "strict": true,
-        "outDir": "dist",
-        "rootDir": "src",
-        "noEmitOnError": true,
-        "declaration": false,
-        "sourceMap": true,
         "skipLibCheck": true,
-        "types": ["node"]
+        "types": [
+            "node"
+        ],
+        "noEmit": true,
+        "allowImportingTsExtensions": true,
+        "erasableSyntaxOnly": true,
+        "verbatimModuleSyntax": true
     },
-    "include": ["src"]
+    "include": [
+        "src",
+        "test"
+    ]
 }

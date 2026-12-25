@@ -1,4 +1,4 @@
-// The real entry point (node dist/index.js) over stdio, against a process played by this test: what index.ts itself wires,
+// The real entry point (node src/index.ts) over stdio, against a process played by this test: what index.ts itself wires,
 // the instructions and the tools' annotations, without a running server.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { INSTRUCTIONS } from "../src/instructions.js";
+import { INSTRUCTIONS } from "../src/instructions.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "entry-token";
@@ -21,7 +21,6 @@ describe("the gateway's entry point", () => {
     let client: Client;
 
     beforeAll(async () => {
-        // dist/ is what runs: built before every test file (test/global-setup.ts).
         fake = createServer((req, res) => {
             const reply = (status: number, body: unknown) => {
                 res.writeHead(status, { "content-type": "application/json" });
@@ -48,7 +47,7 @@ describe("the gateway's entry point", () => {
         writeFileSync(join(instances, `${process.pid}.json`), JSON.stringify({ pid: process.pid, role: "server", name: "server", port: (fake.address() as AddressInfo).port, token: TOKEN, startedAt: "2026-12-19T00:00:00Z" }));
 
         client = new Client({ name: "entry", version: "0.0.0" });
-        await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(ROOT, "dist", "index.js")], env: { ...process.env, FW_DEV_DIR: dir } as Record<string, string>, stderr: "inherit" }));
+        await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(ROOT, "src", "index.ts")], env: { ...process.env, FW_DEV_DIR: dir } as Record<string, string>, stderr: "inherit" }));
     }, 60_000);
 
     afterAll(async () => {
@@ -62,7 +61,7 @@ describe("the gateway's entry point", () => {
 
     it("gives the instructions and each tool's hint from the process's effect", async () => {
         expect(client.getInstructions()).toBe(INSTRUCTIONS);
-        expect(client.getServerCapabilities()).toMatchObject({ tools: { listChanged: true }, resources: { listChanged: true } });
+        expect(client.getServerCapabilities()).toMatchObject({ tools: { listChanged: true } });
 
         // The gateway finds the process within a pass or two of its own timer.
         const tools = await vi.waitFor(
@@ -76,7 +75,6 @@ describe("the gateway's entry point", () => {
         expect(tools.find((t) => t.name === "fwdev.instances")?.annotations?.readOnlyHint).toBe(true);
         expect(tools.find((t) => t.name === "server.tick.stats")?.annotations?.readOnlyHint).toBe(true);
         expect(tools.find((t) => t.name === "server.tick.pause")?.annotations?.readOnlyHint).toBe(false);
-        // A reading command is a resource, read through the same process.
-        expect(JSON.parse((await client.readResource({ uri: "fwdev://server/tick.stats" })).contents[0].text as string)).toEqual({ paused: false });
+        expect((await client.callTool({ name: "server.tick.stats", arguments: {} })).structuredContent).toEqual({ paused: false });
     }, 30_000);
 });

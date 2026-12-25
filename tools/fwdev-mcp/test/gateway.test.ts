@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server as McpLowServer } from "@modelcontextprotocol/sdk/server/index.js";
-import { ErrorCode, ResourceListChangedNotificationSchema, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listInstances } from "../src/discovery.js";
-import { Gateway } from "../src/gateway.js";
-import { INSTRUCTIONS } from "../src/instructions.js";
+import { listInstances } from "../src/discovery.ts";
+import { Gateway } from "../src/gateway.ts";
+import { INSTRUCTIONS } from "../src/instructions.ts";
 
 const TOKEN = "secret-token";
 
@@ -278,9 +278,9 @@ describe("fwdev gateway", () => {
     it("gives instructions at initialization", () => {
         const instructions = client.getInstructions() ?? "";
         expect(instructions).toBe(INSTRUCTIONS);
-        // What an agent must be told: where to start, how tools are named, that reading commands are resources too, to
-        // pause before stepping, what to ask for what happened and for what is slow, and where the command table is.
-        for (const point of ["`fwdev.instances` first", "`<instance>.<command>`", "read-only", "`fwdev://<instance>/<command>`", "`tick.pause` before `tick.step`", "`events.query`", "`logs.query`", "`timing.systems`", "`docs/devtools.md`"]) {
+        // What an agent must be told: where to start, how tools are named, to pause before
+        // stepping, what to ask for what happened and for what is slow, and where the command table is.
+        for (const point of ["`fwdev.instances` first", "`<instance>.<command>`", "read-only", "`tick.pause` before `tick.step`", "`events.query`", "`logs.query`", "`timing.systems`", "`docs/devtools.md`"]) {
             expect(instructions, point).toContain(point);
         }
         // Every client pays for them in each session.
@@ -365,105 +365,8 @@ describe("fwdev gateway", () => {
             await new Promise((r) => child.on("exit", r));
         }
     }, 10_000);
-});
 
-describe("fwdev gateway resources", () => {
-    const readJson = async (uri: string): Promise<unknown> => JSON.parse((await client.readResource({ uri })).contents[0].text as string);
-
-    it("lists reading commands as resources and templates", async () => {
-        expect((await client.listResources()).resources.map((r) => r.uri)).toEqual(["fwdev://instances"]);
-        expect((await client.listResourceTemplates()).resourceTemplates).toEqual([]);
-
-        const f = await startFake();
-        fakes.push(f);
-        writeInstance(process.pid, "srv", f.port);
-        await gateway.reconcile();
-        const resources = (await client.listResources()).resources;
-        const uris = resources.map((r) => r.uri);
-        expect(uris).toContain("fwdev://instances");
-        expect(uris).toContain("fwdev://srv/echo"); // only optional parameters: a resource and a template
-        expect(uris).toContain("fwdev://srv/count");
-        expect(uris).not.toContain("fwdev://srv/fail"); // changes
-        expect(uris).not.toContain("fwdev://srv/rich"); // no effect given: treated as changing
-        expect(uris).not.toContain("fwdev://srv/need"); // a required parameter: template only
-        expect(uris).toHaveLength(3);
-        expect(resources.find((r) => r.uri === "fwdev://srv/count")).toEqual({ uri: "fwdev://srv/count", name: "srv.count", description: "Returns a number", mimeType: "application/json" });
-        expect(resources.find((r) => r.uri === "fwdev://instances")).toMatchObject({ name: "fwdev.instances", mimeType: "application/json" });
-
-        const templates = (await client.listResourceTemplates()).resourceTemplates;
-        expect(templates.map((t) => t.uriTemplate)).toEqual(["fwdev://srv/echo{?msg}", "fwdev://srv/need{?id}"]); // count has no parameter: no template
-        expect(templates[1]).toEqual({ uriTemplate: "fwdev://srv/need{?id}", name: "srv.need", description: "Needs an id", mimeType: "application/json" });
-    });
-
-    it("reads a resource by calling the command with typed parameters", async () => {
-        const f = await startFake();
-        fakes.push(f);
-        writeInstance(process.pid, "srv", f.port);
-        await gateway.reconcile();
-        const r = await client.readResource({ uri: "fwdev://srv/need?id=7" });
-        expect(r.contents).toHaveLength(1);
-        expect(r.contents[0].uri).toBe("fwdev://srv/need?id=7");
-        expect(r.contents[0].mimeType).toBe("application/json");
-        expect(JSON.parse(r.contents[0].text as string)).toEqual({ got: { id: 7 } });
-        expect(f.calls.at(-1)).toMatchObject({ name: "need", params: { id: 7 }, token: TOKEN });
-
-        expect(await readJson("fwdev://srv/count")).toBe(42);
-        expect(await readJson("fwdev://srv/echo")).toEqual({ echoed: {} });
-        expect(await readJson("fwdev://srv/echo?msg=5")).toEqual({ echoed: { msg: "5" } }); // a string parameter is taken as written
-        expect(await readJson("fwdev://srv/echo?msg=hi%20there%26more")).toEqual({ echoed: { msg: "hi there&more" } });
-    });
-
-    it("reads the live instances", async () => {
-        expect(await readJson("fwdev://instances")).toEqual([]);
-        const f = await startFake();
-        fakes.push(f);
-        writeInstance(process.pid, "srv", f.port);
-        await gateway.reconcile();
-        expect(await readJson("fwdev://instances")).toEqual([{ name: "srv", role: "server", pid: process.pid, port: f.port, startedAt: "2026-11-18T00:00:00Z", commandCount: 5 }]);
-        const tool = await client.callTool({ name: "fwdev.instances", arguments: {} });
-        expect(await readJson("fwdev://instances")).toEqual((tool.structuredContent as { instances: unknown }).instances);
-    });
-
-    it("refuses to read a changing command, an unknown instance and a command error", async () => {
-        const f = await startFake();
-        fakes.push(f);
-        writeInstance(process.pid, "srv", f.port);
-        await gateway.reconcile();
-        await expect(client.readResource({ uri: "fwdev://srv/fail" })).rejects.toThrow(/not a reading command/);
-        await expect(client.readResource({ uri: "fwdev://srv/rich?level=1" })).rejects.toThrow(/not a reading command/); // no effect given
-        await expect(client.readResource({ uri: "fwdev://nobody/count" })).rejects.toThrow(/nobody/);
-        await expect(client.readResource({ uri: "fwdev://srv/nope" })).rejects.toThrow(/nope/);
-        await expect(client.readResource({ uri: "fwdev://srv/need?id=x" })).rejects.toThrow(/id/);
-        await expect(client.readResource({ uri: "https://example.com/x" })).rejects.toThrow(/example\.com/);
-        expect(f.calls).toEqual([]); // none of them reached the process
-
-        const refused = client.readResource({ uri: "fwdev://srv/need?id=0" }); // the command's own error
-        await expect(refused).rejects.toThrow(/no entity 0/);
-        await expect(refused).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
-        expect(await readJson("fwdev://srv/count")).toBe(42);
-    });
-
-    it("fails a read for an instance that is gone and keeps serving", async () => {
-        const f = await startFake();
-        fakes.push(f);
-        writeInstance(process.pid, "srv", f.port);
-        await gateway.reconcile();
-        expect((await client.listResources()).resources.map((r) => r.uri)).toContain("fwdev://srv/count");
-
-        // The process exits after the list was sent, and no reconcile pass has seen it yet.
-        f.server.close();
-        f.server.closeAllConnections();
-        await new Promise((r) => setTimeout(r, 20));
-        // Nothing in the request was wrong: the transport failed, which is an internal error.
-        const gone = client.readResource({ uri: "fwdev://srv/count" });
-        await expect(gone).rejects.toThrow(/srv/);
-        await expect(gone).rejects.toMatchObject({ code: ErrorCode.InternalError });
-
-        expect((await client.readResource({ uri: "fwdev://instances" })).contents).toHaveLength(1);
-        expect(await toolNames()).toContain("fwdev.instances");
-    });
-
-    it("fails a read for an instance that stopped answering within the request timeout", async () => {
+    it("says that a command may still be running when its process stops answering", async () => {
         const f = await startFake();
         fakes.push(f);
         gateway.stop();
@@ -477,10 +380,9 @@ describe("fwdev gateway resources", () => {
         await g.reconcile();
         f.server.removeAllListeners("request"); // it accepts the connection and never answers, like a process stopped in a debugger
 
-        const silent = c.readResource({ uri: "fwdev://srv/count" });
-        await expect(silent).rejects.toThrow(/srv/);
-        await expect(silent).rejects.toMatchObject({ code: ErrorCode.InternalError });
-        expect((await c.readResource({ uri: "fwdev://instances" })).contents).toHaveLength(1);
+        const silent = await c.callTool({ name: "srv.count", arguments: {} });
+        expect(silent.isError).toBe(true);
+        expect(JSON.stringify(silent.content)).toMatch(/srv .*0\.2 s.*may still be running/);
         f.server.closeAllConnections();
         await c.close();
     });
@@ -499,82 +401,26 @@ describe("fwdev gateway resources", () => {
         expect(passes).toBe(1);
     });
 
-    it("leaves an instance whose name cannot be encoded out of the lists and keeps the others", async () => {
-        const other = await startFake();
-        const named = await startFake();
-        fakes.push(other, named);
-        const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"]);
-        try {
-            // A lone surrogate: no URI can be written for it (encodeURIComponent throws).
-            const name = "bad\ud800";
-            writeInstance(process.pid, "srv", other.port);
-            writeInstance(child.pid!, name, named.port);
-            await gateway.reconcile();
-
-            const uris = (await client.listResources()).resources.map((r) => r.uri);
-            expect(uris).toContain("fwdev://srv/count");
-            expect(uris).toHaveLength(3); // fwdev://instances, and srv's count and echo
-            expect((await client.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate)).toEqual(["fwdev://srv/echo{?msg}", "fwdev://srv/need{?id}"]);
-            // The instance is still there, with its tools.
-            expect((await readJson("fwdev://instances")) as { name: string }[]).toHaveLength(2);
-            expect(await toolNames()).toContain(`${name}.count`);
-            expect(JSON.stringify((await client.callTool({ name: `${name}.count`, arguments: {} })).content)).toContain("42");
-        } finally {
-            child.kill();
-            await new Promise((r) => child.on("exit", r));
-        }
-    });
-
-    it("sends resources/list_changed with tools/list_changed", async () => {
-        const seen = { tools: 0, resources: 0 };
+    it("tells the client when the tools changed, and only then", async () => {
+        let seen = 0;
         client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
-            seen.tools++;
-        });
-        client.setNotificationHandler(ResourceListChangedNotificationSchema, () => {
-            seen.resources++;
+            seen++;
         });
         // Waits for the notifications of a pass, then makes a request: a notification too many would come before its answer.
-        const pass = async (expected: typeof seen) => {
+        const pass = async (expected: number) => {
             await gateway.reconcile();
-            await vi.waitFor(() => expect(seen).toEqual(expected));
-            await client.listResources();
-            expect(seen).toEqual(expected);
+            await vi.waitFor(() => expect(seen).toBe(expected));
+            await client.listTools();
+            expect(seen).toBe(expected);
         };
 
-        await pass({ tools: 0, resources: 0 }); // nothing changed
+        await pass(0); // nothing changed
         const f = await startFake();
         fakes.push(f);
         writeInstance(process.pid, "srv", f.port);
-        await pass({ tools: 1, resources: 1 }); // an instance came
-        await pass({ tools: 1, resources: 1 });
+        await pass(1); // an instance came
+        await pass(1);
         rmSync(join(dir, `${process.pid}.json`));
-        await pass({ tools: 2, resources: 2 }); // and went
-        expect((await client.listResources()).resources.map((r) => r.uri)).toEqual(["fwdev://instances"]);
-    });
-
-    it.each([
-        ["my server", "fwdev://my%20server/count", "fwdev://my%20server/echo{?msg}"],
-        ["a/b", "fwdev://a%2Fb/count", "fwdev://a%2Fb/echo{?msg}"],
-        ["x?y", "fwdev://x%3Fy/count", "fwdev://x%3Fy/echo{?msg}"],
-    ])("reaches an instance named %j through its encoded URI", async (name, uri, template) => {
-        const other = await startFake();
-        const named = await startFake();
-        fakes.push(other, named);
-        const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"]);
-        try {
-            writeInstance(process.pid, "srv", other.port);
-            writeInstance(child.pid!, name, named.port);
-            await gateway.reconcile();
-            expect((await client.listResources()).resources.map((r) => r.uri)).toContain(uri);
-            expect((await client.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate)).toContain(template);
-
-            expect(await readJson(uri)).toBe(42);
-            expect(await readJson(`${uri.replace("/count", "/echo")}?msg=hi`)).toEqual({ echoed: { msg: "hi" } });
-            expect(named.calls.map((c) => c.name)).toEqual(["count", "echo"]);
-            expect(other.calls).toEqual([]);
-        } finally {
-            child.kill();
-            await new Promise((r) => child.on("exit", r));
-        }
+        await pass(2); // and went
     });
 });

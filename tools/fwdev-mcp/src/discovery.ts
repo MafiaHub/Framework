@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-/** Contents of `<pid>.json` written by Framework::Devtools::InstanceFile, plus file metadata. */
+/** Contents of `<pid>.json` written by Framework::Devtools::InstanceFile. */
 export interface Instance {
     pid: number;
     role: string;
@@ -10,9 +10,6 @@ export interface Instance {
     port: number;
     token: string;
     startedAt: string;
-    /** Instance file path and mtime (ms), used to detect when the command list should be refetched. */
-    file: string;
-    mtimeMs: number;
 }
 
 /** Mirrors the C++ side: `$FW_DEV_DIR/fwdev/instances`, else `<os temp>/fwdev/instances`. */
@@ -58,7 +55,6 @@ function parse(file: string): Instance | undefined {
         if (!st.isFile() || (myUid !== undefined && st.uid !== myUid)) {
             return undefined;
         }
-        const mtimeMs = st.mtimeMs;
         const j = JSON.parse(readFileSync(file, "utf8")) as Partial<Instance>;
         if (!Number.isInteger(j.pid) || (j.pid as number) <= 0 || !Number.isInteger(j.port) || typeof j.name !== "string" || typeof j.token !== "string") {
             return undefined;
@@ -70,8 +66,6 @@ function parse(file: string): Instance | undefined {
             port: j.port as number,
             token: j.token,
             startedAt: String(j.startedAt ?? ""),
-            file,
-            mtimeMs,
         };
     } catch {
         return undefined; // unreadable, half-written or malformed
