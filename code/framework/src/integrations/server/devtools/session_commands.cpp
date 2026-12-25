@@ -71,9 +71,14 @@ namespace Framework::Integrations::Server {
                 return {{"peers", std::move(peers)}};
             }});
         registry.Add({"delivery.refresh",
-            "Build every client package and asset pak again from the files on disk, and have connected clients reload the resources that changed (`changed`). Scripts already running on the server are not reloaded: script.restart does that, and refreshes that resource too.",
+            "Build every client package and asset pak again from the files on disk, and have connected clients reload the running resources that changed (`changed`) and stop those that ship nothing any more (`stopped`). `failed`: what could not be packaged, and why. Scripts already running on the server are not reloaded: script.restart does that, and refreshes that resource too.",
             Framework::Devtools::ObjectSchema(), Affinity::Script, Effect::Changes, [refresh = sources.refreshOffer](const nlohmann::json &) -> nlohmann::json {
-                return {{"changed", refresh()}};
+                const ClientRepublish outcome = refresh();
+                nlohmann::json failed         = nlohmann::json::array();
+                for (const ClientRepublish::Failure &failure : outcome.failed) {
+                    failed.push_back({{"name", failure.name}, {"error", failure.error}});
+                }
+                return {{"changed", outcome.changed}, {"stopped", outcome.stopped}, {"failed", std::move(failed)}};
             }});
 
         registry.Add({"chat.status", "Chat lines players sent since the server started, commands (lines that begin with '/') apart. Relaying a line is the mod's to do; events.query with `chat.` has the lines.", Framework::Devtools::ObjectSchema(), Affinity::Any, Effect::Reads,

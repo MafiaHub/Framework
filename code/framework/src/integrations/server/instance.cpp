@@ -1305,11 +1305,12 @@ namespace Framework::Integrations::Server {
         return (std::filesystem::path(assetsPath).parent_path() / ".packages").string();
     }
 
-    void Instance::PublishClientAssets() {
+    std::vector<ClientRepublish::Failure> Instance::PublishClientAssets() {
+        std::vector<ClientRepublish::Failure> failures;
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Publishing client assets...");
         const auto scripting = GetScriptingModule();
         if (!scripting) {
-            return;
+            return failures;
         }
 
         // Containers are built once and shared by every client, so the key cannot be
@@ -1319,7 +1320,8 @@ namespace Framework::Integrations::Server {
         std::filesystem::create_directories(stagingDir, ec);
         if (ec) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not create the package staging directory '{}': {}", stagingDir, ec.message());
-            return;
+            failures.push_back({"", "could not create '" + stagingDir + "': " + ec.message()});
+            return failures;
         }
 
         // Derived, never stored: the key feeds the container bytes, so it must stay the same across restarts
@@ -1344,7 +1346,7 @@ namespace Framework::Integrations::Server {
 
         const auto resourceManager = scripting->GetResourceManager();
         if (!resourceManager) {
-            return;
+            return failures;
         }
 
         // Clients never receive these, so a client manifest must not depend on them.
@@ -1378,7 +1380,9 @@ namespace Framework::Integrations::Server {
         }
         size_t packagedFiles = 0;
         for (size_t i = 0; i < names.size(); ++i) {
-            RecordClientPublish(names[i], std::move(built[i]), packagedFiles);
+            if (std::string failure = RecordClientPublish(names[i], std::move(built[i]), packagedFiles); !failure.empty()) {
+                failures.push_back({names[i], std::move(failure)});
+            }
         }
         _assetPaksBefore.clear();
         // A rebuild still on its way was planned against the set this one just replaced.
@@ -1393,6 +1397,7 @@ namespace Framework::Integrations::Server {
         }
         _assetFileServer.Publish(_servedFiles);
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Asset file server ready with {} encrypted resource packages ({} files) and {} resource(s) shipping asset paks", _packageHashes.size(), packagedFiles, _assetPaks.size());
+        return failures;
     }
 
     std::set<std::string> Instance::CollectServerOnlyResources() const {
@@ -1464,14 +1469,13 @@ namespace Framework::Integrations::Server {
         return built;
     }
 
-    void Instance::RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles) {
+    std::string Instance::RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles) {
+        std::string failure;
         if (built.wantsPackage) {
             ClientPackage &package = built.package;
-            if (!package.built) {
+            if (!package.built || !CommitClientPackage(package)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not package client resource '{}': {}", name, package.error);
-            }
-            else if (!CommitClientPackage(package)) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not write package '{}'", package.served.string());
+                failure = package.error;
             }
             else {
                 _servedFiles[name + Framework::Utils::Package::kExtension] = package.served;
@@ -1483,12 +1487,14 @@ namespace Framework::Integrations::Server {
         }
 
         if (!_opts.assetPakPolicy) {
-            return;
+            return failure;
         }
         // Nothing to adopt, and no reason to drop what was built last time. A hot reload left it published; a full
         // publish set it aside, and it is put back here, for the paks that are still on disk.
         if (built.paksFailed) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("The asset paks of '{}' were not rebuilt; clients keep the ones published before", name);
+            failure += failure.empty() ? "" : "; ";
+            failure += "its asset paks could not be built, and clients keep the ones published before (the log says why)";
             if (const auto before = _assetPaksBefore.find(name); before != _assetPaksBefore.end()) {
                 std::vector<Framework::Networking::RPC::AssetPakInfo> kept;
                 for (const auto &pak : before->second) {
@@ -1503,11 +1509,11 @@ namespace Framework::Integrations::Server {
                     _assetPaks[name] = std::move(kept);
                 }
             }
-            return;
+            return failure;
         }
         if (!built.wantsPaks) {
             _assetPakBuilder.Forget(name);
-            return;
+            return failure;
         }
         std::vector<Framework::Networking::RPC::AssetPakInfo> paks = _assetPakBuilder.Adopt(name, std::move(built.paks));
         for (auto &pak : paks) {
@@ -1517,12 +1523,15 @@ namespace Framework::Integrations::Server {
         if (!paks.empty()) {
             _assetPaks[name] = std::move(paks);
         }
+        return failure;
     }
 
-    std::vector<std::string> Instance::RepublishEverything(const std::string &restarted) {
+    ClientRepublish Instance::RepublishEverything(const std::string &restarted) {
         // This can change what resources that did not restart ship: their manifests drop or gain dependencies with
         // the server-only set, and their files may have been edited. Clients are told about each one that changed.
-        const auto offered = [this] {
+        const auto *manager = _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
+        // Of those that run: clients have no other, and hear of one that starts when it does.
+        const auto offered = [this, manager] {
             std::map<std::string, std::string> resources;
             for (const auto &[name, hash] : _packageHashes) {
                 resources[name] = hash;
@@ -1532,24 +1541,38 @@ namespace Framework::Integrations::Server {
                     resources[name] += ' ' + pak.lane + ':' + pak.sha256;
                 }
             }
+            std::erase_if(resources, [manager](const auto &entry) {
+                const auto *resource = manager != nullptr ? manager->GetResource(entry.first) : nullptr;
+                return resource == nullptr || !resource->IsRunning();
+            });
             return resources;
         };
         const auto before = offered();
-        PublishClientAssets();
-        std::vector<std::string> changed;
-        for (const auto &[name, files] : offered()) {
+        ClientRepublish outcome;
+        outcome.failed   = PublishClientAssets();
+        const auto after = offered();
+        for (const auto &[name, files] : after) {
             const auto was = before.find(name);
             if (name != restarted && (was == before.end() || was->second != files)) {
-                changed.push_back(name);
+                outcome.changed.push_back(name);
+            }
+        }
+        // One that shipped nothing but asset paks, and has none left. One that could not be packaged is no such: its
+        // clients keep what they have.
+        for (const auto &[name, files] : before) {
+            const auto *resource = manager->GetResource(name);
+            if (name != restarted && !after.contains(name) && !resource->GetManifest().GetMafiaHubConfig().HasClientContent()) {
+                SendResourceStop(*resource);
+                outcome.stopped.push_back(name);
             }
         }
         if (!restarted.empty()) {
-            changed.insert(changed.begin(), restarted);
+            outcome.changed.insert(outcome.changed.begin(), restarted);
         }
-        for (const std::string &name : changed) {
+        for (const std::string &name : outcome.changed) {
             AnnounceResourceRefresh(name);
         }
-        return changed;
+        return outcome;
     }
 
     void Instance::RepublishClientResource(const std::string &name) {
@@ -1726,11 +1749,15 @@ namespace Framework::Integrations::Server {
         }
 
         // No streamer rebuild: stopping ships no files.
-        Framework::Networking::RPC::ResourceStop stop;
-        stop.resources.push_back({resource->GetName(), resource->GetVersion()});
-        net->BroadcastRPC(stop);
+        SendResourceStop(*resource);
+    }
 
-        Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting stop of resource '{}' to clients", name);
+    void Instance::SendResourceStop(const Framework::Scripting::Resource &resource) {
+        Framework::Networking::RPC::ResourceStop stop;
+        stop.resources.push_back({resource.GetName(), resource.GetVersion()});
+        _networkingEngine->GetNetworkServer()->BroadcastRPC(stop);
+
+        Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting stop of resource '{}' to clients", resource.GetName());
     }
 
     void Instance::InitCommandListener() {

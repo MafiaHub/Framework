@@ -382,7 +382,8 @@ namespace Framework::Integrations::Server {
         // Runs once per tick, after scripting: acts on what the gate settled.
         void ApplyAdmissionDecisions();
         void RecordAdmission(uint64_t guid, const char *outcome, const std::string &reason = {});
-        void PublishClientAssets();
+        // What could not be packaged, and why; the rest is served.
+        std::vector<ClientRepublish::Failure> PublishClientAssets();
         // What the asset file server serves: published name -> staged file. Kept so one resource
         // can be republished without rebuilding the rest.
         std::unordered_map<std::string, std::filesystem::path> _servedFiles;
@@ -414,14 +415,14 @@ namespace Framework::Integrations::Server {
         // Numbers the builds, so two of one resource never share the file they write.
         uint64_t _publishSerial = 0;
         static ClientPublish RunClientPublish(const ClientPublishJob &job, const AssetPakBuilder &paks);
-        void RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles);
+        // Why some of it could not be published; empty when all of it was.
+        std::string RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles);
         // After one resource (re)started at runtime: rebuilt alone on a background thread when nothing
         // else can have changed, and announced to clients once it is served; the whole set, at once,
         // otherwise.
         void RepublishClientResource(const std::string &name);
-        // Everything built and served again; clients are told about `restarted` and whatever else changed, whose
-        // names it returns.
-        std::vector<std::string> RepublishEverything(const std::string &restarted = {});
+        // Everything built and served again; clients are told about `restarted` and whatever else changed.
+        ClientRepublish RepublishEverything(const std::string &restarted = {});
         void FinishRepublish(const std::string &name, ClientPublish built);
         // Tell connected clients a resource's files changed. Only after they are served.
         void AnnounceResourceRefresh(const std::string &name);
@@ -437,6 +438,7 @@ namespace Framework::Integrations::Server {
         void BroadcastResourceRefresh(const std::string &name);
         // Tell connected clients to stop a client resource.
         void BroadcastResourceStop(const std::string &name);
+        void SendResourceStop(const Framework::Scripting::Resource &resource);
         void InitCommandListener();
         bool LoadConfigFromJSON();
         // Publish the replicated subset as this peer's session payload. Called once, before the

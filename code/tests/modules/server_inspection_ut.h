@@ -21,7 +21,9 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 // The devtools of a whole server, with its script and packet threads running and a client on loopback.
 namespace ServerInspectionTest {
@@ -47,6 +49,21 @@ Events.on('hello', (value) => { globalThis.seen.push(value); });
 Events.on('broken', () => { throw new Error('handler broke'); });
 Events.on('brokenLater', async () => { throw new Error('rejected later'); });
 )";
+
+    // One lane, `models`, of whatever files are in it.
+    struct ModelsPolicy final: Framework::Utils::StreamedAssets::Policy {
+        const std::vector<std::string> &GetLanes() const override {
+            static const std::vector<std::string> lanes {"models"};
+            return lanes;
+        }
+        bool NormalizeEntry(std::string_view, std::string_view, std::string_view raw, std::string &out, std::string &) const override {
+            out = raw;
+            return true;
+        }
+        bool PrefersStore(std::string_view) const override {
+            return true;
+        }
+    };
 
     // Lets nobody in, and never says no.
     inline constexpr const char *kDoorman = R"(
@@ -81,6 +98,10 @@ MODULE(server_inspection, {
             break;
         }
         EQUALS(ServerInspectionTest::Call(server, "tick.setRate", {{"hz", 0}})["ok"].get<bool>(), false);
+        // A mod may write its options while the server runs.
+        server.GetOptions().worldConfig.tickInterval = 0.01f;
+        const auto set                               = ServerInspectionTest::Call(server, "host.info")["result"].value("tickRateHz", 0.0);
+        EQUALS(set > 99.0 && set < 101.0, true);
         const auto rate = ServerInspectionTest::Call(server, "tick.setRate", {{"hz", 200}})["result"].value("rateHz", 0.0);
         EQUALS(rate > 199.9 && rate < 200.1, true);
         const auto info = ServerInspectionTest::Call(server, "host.info")["result"];
@@ -105,10 +126,6 @@ MODULE(server_inspection, {
             waiting = ServerInspectionTest::Call(server, "admission.list", nlohmann::json::object(), {&client})["result"]["requests"];
             return waiting.size() == 1 && waiting[0]["status"] == "in the queue";
         }), true);
-        // A mod may write its options while the server runs.
-        server.GetOptions().worldConfig.tickInterval = 0.01f;
-        const auto set                               = ServerInspectionTest::Call(server, "host.info")["result"].value("tickRateHz", 0.0);
-        EQUALS(set > 99.0 && set < 101.0, true);
         if (waiting.size() != 1) {
             break;
         }
@@ -142,12 +159,50 @@ MODULE(server_inspection, {
         };
         const auto before = offered();
         EQUALS(before.size(), size_t {1});
-        EQUALS(ServerInspectionTest::Call(server, "delivery.refresh")["result"]["changed"].empty(), true);
+        // Whole answers, so that a failure says what went wrong.
+        STREQUALS(ServerInspectionTest::Call(server, "delivery.refresh").dump().c_str(), R"({"ok":true,"result":{"changed":[],"failed":[],"stopped":[]}})");
         server.WriteClientScript("console.log('edited');");
-        const auto changed = ServerInspectionTest::Call(server, "delivery.refresh")["result"]["changed"];
-        EQUALS(changed.size() == 1 && changed[0] == "demo", true);
+        STREQUALS(ServerInspectionTest::Call(server, "delivery.refresh").dump().c_str(), R"({"ok":true,"result":{"changed":["demo"],"failed":[],"stopped":[]}})");
         const auto after = offered();
         EQUALS(before.size() == 1 && after.size() == 1 && before[0]["package"] != after[0]["package"], true);
+
+        // Clients do not run what the server stopped, so they are told nothing of it.
+        EQUALS(ServerInspectionTest::Call(server, "script.stop", {{"name", "demo"}})["ok"].get<bool>(), true);
+        server.WriteClientScript("console.log('edited while stopped');");
+        STREQUALS(ServerInspectionTest::Call(server, "delivery.refresh").dump().c_str(), R"({"ok":true,"result":{"changed":[],"failed":[],"stopped":[]}})");
+        EQUALS(offered().empty(), true);
+    });
+
+    IT("says which resources it could not package, and why", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools     = true;
+        server.clientScript = "console.log('first');";
+        EQUALS(server.Start("fw_devtools_undeliverable", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        std::filesystem::remove(server.root / "resources" / "demo" / "client.js");
+        const auto refreshed = ServerInspectionTest::Call(server, "delivery.refresh")["result"];
+        EQUALS(refreshed["changed"].empty() && refreshed["failed"].size() == 1, true);
+        EQUALS(refreshed["failed"].size() == 1 && refreshed["failed"][0]["name"] == "demo" && !refreshed["failed"][0]["error"].get<std::string>().empty(), true);
+    });
+
+    IT("has clients stop a resource that ships nothing any more", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools       = true;
+        server.assetPakPolicy = std::make_shared<ServerInspectionTest::ModelsPolicy>();
+        const auto pak        = std::filesystem::temp_directory_path() / "fw_devtools_paks" / "resources" / "demo" / "models" / "a.bin";
+        EQUALS(server.Start("fw_devtools_paks", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        std::filesystem::create_directories(pak.parent_path());
+        std::ofstream(pak) << "a model";
+        STREQUALS(ServerInspectionTest::Call(server, "delivery.refresh").dump().c_str(), R"({"ok":true,"result":{"changed":["demo"],"failed":[],"stopped":[]}})");
+        std::filesystem::remove(pak);
+        STREQUALS(ServerInspectionTest::Call(server, "delivery.refresh").dump().c_str(), R"({"ok":true,"result":{"changed":[],"failed":[],"stopped":["demo"]}})");
     });
 
     IT("evaluates, emits and reports what scripts throw", {
@@ -338,21 +393,6 @@ MODULE(server_inspection, {
         STREQUALS(kinds.c_str(), "player.join player.ready player.leave ");
     });
 
-    IT("shuts down with calls in hand", {
-        const DevtoolsTest::PrivateDirectory directory;
-        ServerInspectionTest::Server server;
-        server.devtools = true;
-        EQUALS(server.Start("fw_devtools_shutdown", ServerInspectionTest::kScript), true);
-        if (!server.started) {
-            break;
-        }
-        auto tick   = server.GetDevtools()->Commands().Submit("tick.stats", nlohmann::json::object());
-        auto script = server.GetDevtools()->Commands().Submit("script.eval", {{"name", "demo"}, {"code", "new Entity(1).position"}});
-        server.Stop();
-        EQUALS(tick.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready, true);
-        EQUALS(script.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready, true);
-    });
-})
     IT("routes voice as it is told, also while the tick is paused", {
         const DevtoolsTest::PrivateDirectory directory;
         ServerInspectionTest::Server server;
@@ -394,3 +434,18 @@ MODULE(server_inspection, {
         call("tick.resume");
     });
 
+    IT("shuts down with calls in hand", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools = true;
+        EQUALS(server.Start("fw_devtools_shutdown", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        auto tick   = server.GetDevtools()->Commands().Submit("tick.stats", nlohmann::json::object());
+        auto script = server.GetDevtools()->Commands().Submit("script.eval", {{"name", "demo"}, {"code", "new Entity(1).position"}});
+        server.Stop();
+        EQUALS(tick.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready, true);
+        EQUALS(script.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready, true);
+    });
+})

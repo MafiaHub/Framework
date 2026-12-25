@@ -23,12 +23,13 @@ namespace Framework::Integrations::Server {
         // Rename where the platform allows it, which keeps a reader of the old file on the old bytes. Windows
         // refuses to replace a file a download has open: there the bytes are copied over in place, as
         // packaging always did before.
-        bool Replace(const std::filesystem::path &from, const std::filesystem::path &to) {
+        bool Replace(const std::filesystem::path &from, const std::filesystem::path &to, std::string &error) {
             std::error_code code;
             std::filesystem::rename(from, to, code);
             if (!code) {
                 return true;
             }
+            error = "could not move '" + from.string() + "' to '" + to.string() + "': " + code.message();
             // Read whole before the target is opened: a source that cannot be read leaves the target as it was.
             std::string bytes;
             {
@@ -45,6 +46,7 @@ namespace Framework::Integrations::Server {
                 std::ofstream out(to, std::ios::binary | std::ios::trunc);
                 out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
                 if (!out.good()) {
+                    error += "; it could not be written over either";
                     return false;
                 }
             }
@@ -105,12 +107,14 @@ namespace Framework::Integrations::Server {
             return true;
         }
         const std::filesystem::path pendingList = AssetFileServer::ChunkListPath(package.pending);
-        if (!Replace(package.pending, package.served)) {
+        if (!Replace(package.pending, package.served, package.error)) {
             return false;
         }
+        package.error.clear();
         std::error_code code;
+        std::string listError; // a list that could not be moved is written again when it is served
         const std::filesystem::path servedList = AssetFileServer::ChunkListPath(package.served);
-        if (std::filesystem::exists(pendingList, code) && Replace(pendingList, servedList)) {
+        if (std::filesystem::exists(pendingList, code) && Replace(pendingList, servedList, listError)) {
             // Never older than the file it describes, whichever way the two got here.
             std::filesystem::last_write_time(servedList, std::filesystem::file_time_type::clock::now(), code);
         }

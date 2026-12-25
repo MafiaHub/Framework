@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "../client_package.h"
+
 #include <devtools/commands.h>
 #include <devtools/registry.h>
 #include <networking/rpc/server_resources.h>
@@ -62,9 +64,9 @@ namespace Framework::Integrations::Server {
         // Whether the player finished loading and spawned.
         std::function<bool(uint64_t guid)> spawned;
         // Where scripts run: what a client that connects now is told to download, and building all of it again
-        // (the names of what changed, which connected clients were told).
+        // (which connected clients are told).
         std::function<std::vector<Framework::Networking::RPC::ResourceInfo>()> offer;
-        std::function<std::vector<std::string>()> refreshOffer;
+        std::function<ClientRepublish()> refreshOffer;
     };
 
     // tick.stats, tick.pause, tick.resume, tick.step, tick.setRate, script.resmon

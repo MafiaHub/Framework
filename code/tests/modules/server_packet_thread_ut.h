@@ -151,6 +151,8 @@ namespace ServerPacketThreadTest {
         decltype(Framework::Integrations::Server::InstanceOptions::devtoolsFactory) devtoolsFactory = Framework::Integrations::Server::CreateDevtools;
         // Set before Start: further resources, by name, with their server script.
         std::map<std::string, std::string> otherScripts;
+        // Set before Start: InstanceOptions::assetPakPolicy.
+        std::shared_ptr<const Framework::Utils::StreamedAssets::Policy> assetPakPolicy;
         // Set before Start: the resource also has this client script.
         std::string clientScript;
         // Set before Start to replace the script-event limits: rate, burst.
@@ -453,6 +455,7 @@ namespace ServerPacketThreadTest {
             opts.replicationThreads = replicationThreads;
             opts.backgroundThreads  = 1;
             opts.devtools           = devtools;
+            opts.assetPakPolicy     = assetPakPolicy;
             opts.devtoolsFactory    = devtoolsFactory;
             // Several clients of the storm come from this one address at once.
             opts.pendingConnectionsPerAddress = 16;

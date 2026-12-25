@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace Framework::Integrations::Server {
     // Everything packaging one resource reads, copied out of the tick thread's objects so the build
@@ -48,13 +49,24 @@ namespace Framework::Integrations::Server {
         std::filesystem::path pending;
     };
 
+    // What building every package and asset pak again came to, by resource.
+    struct ClientRepublish {
+        struct Failure {
+            std::string name; // empty: none of them could be built
+            std::string error;
+        };
+        std::vector<std::string> changed; // clients load them again
+        std::vector<std::string> stopped; // ship nothing any more: clients stop them
+        std::vector<Failure> failed;
+    };
+
     // Packages the resource and writes the container beside the served one, with its chunk list. The
     // served file is not touched, so what the server has announced stays what it serves. Any thread;
     // builds of one resource that overlap need different `build` numbers.
     ClientPackage BuildClientPackage(const ClientPackageRequest &request);
 
     // Puts a pending container where it is served from. Tick thread, right before the new hash is
-    // announced. False when the package was not built or could not be put in place: it must not be
+    // announced. False, with `error` set, when the package was not built or could not be put in place: it must not be
     // announced then, and when the platform refused to replace the file (Windows, while a download has
     // it open) the served file may no longer be whole, so it must not be served either.
     bool CommitClientPackage(ClientPackage &package);
