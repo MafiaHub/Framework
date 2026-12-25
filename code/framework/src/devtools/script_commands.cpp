@@ -21,10 +21,11 @@
 
 #include <v8.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -33,7 +34,7 @@ namespace Framework::Devtools {
     namespace {
         constexpr size_t kMaxCodeBytes  = 65'536;
         constexpr size_t kMaxValueBytes = 262'144;
-        constexpr auto kEvalTimeLimit   = std::chrono::seconds(2);
+        constexpr auto kScriptTimeLimit = std::chrono::seconds(2);
 
         Scripting::ResourceManager &Manager(const ResourceSource &source) {
             Scripting::ResourceManager *manager = source();
@@ -51,33 +52,29 @@ namespace Framework::Devtools {
             return *resource;
         }
 
-        // Stops the script of `isolate` once it has run for too long: an endless loop would hold the thread
-        // every resource runs on, and nothing could be asked of it any more.
+        // Stops the script this thread runs once it has run for too long, whichever resource it is in: an endless
+        // loop would hold the thread every resource runs on, and nothing could be asked of it any more.
         class TimeLimit final {
           public:
+            // `isolate`: the one the caller is inside. It is the only one of a client, whose resources share it.
             explicit TimeLimit(v8::Isolate *isolate)
                 : _isolate(isolate)
                 , _thread([this] {
-                    std::unique_lock lock(_mutex);
-                    if (!_finished.wait_for(lock, kEvalTimeLimit, [this] {
-                            return _done;
-                        })) {
-                        _expired = true;
-                        _isolate->TerminateExecution();
-                    }
-                }) {}
+                    Watch();
+                }) {
+                t_limit = this;
+            }
             ~TimeLimit() {
                 Finish();
             }
             TimeLimit(const TimeLimit &)            = delete;
             TimeLimit &operator=(const TimeLimit &) = delete;
 
-            bool Expired() {
-                const std::lock_guard lock(_mutex);
-                return _expired;
+            bool Expired() const {
+                return _expired.load();
             }
 
-            // Ends the watch; true when it had to stop the script. The isolate runs script again afterwards.
+            // Ends the watch; true when the time was up. What was stopped can run script again afterwards.
             bool Finish() {
                 if (_thread.joinable()) {
                     {
@@ -86,21 +83,55 @@ namespace Framework::Devtools {
                     }
                     _finished.notify_one();
                     _thread.join();
-                    if (_expired) {
-                        _isolate->CancelTerminateExecution();
+                    t_limit = nullptr;
+                    // Still there: none is freed while this thread is inside one.
+                    for (v8::Isolate *stopped : _stopped) {
+                        stopped->CancelTerminateExecution();
                     }
                 }
-                return _expired;
+                return Expired();
             }
 
           private:
+            void Watch() {
+                std::unique_lock lock(_mutex);
+                const auto done = [this] {
+                    return _done;
+                };
+                if (_finished.wait_for(lock, kScriptTimeLimit, done)) {
+                    return;
+                }
+                _expired = true;
+                // Again and again: the resource that called the one stopped goes on, and may call another.
+                do {
+                    _isolate->RequestInterrupt(&StopRunning, nullptr);
+                    Scripting::InterruptIsolates(&StopRunning, nullptr);
+                } while (!_finished.wait_for(lock, std::chrono::milliseconds(20), done));
+            }
+
+            // On the thread that runs the isolate. One that comes late, or on a thread with no limit, does nothing.
+            static void StopRunning(v8::Isolate *isolate, void *) {
+                if (t_limit != nullptr && t_limit->Expired()) {
+                    t_limit->_stopped.insert(isolate);
+                    isolate->TerminateExecution();
+                }
+            }
+
+            static thread_local TimeLimit *t_limit;
+
             v8::Isolate *_isolate;
+            std::set<v8::Isolate *> _stopped; // the limited thread's own
             std::mutex _mutex;
             std::condition_variable _finished;
-            bool _done    = false;
-            bool _expired = false;
+            bool _done = false;
+            std::atomic<bool> _expired {false};
             std::thread _thread;
         };
+        thread_local TimeLimit *TimeLimit::t_limit = nullptr;
+
+        [[noreturn]] void ThrowStopped() {
+            throw CommandError("stopped: it ran for more than " + std::to_string(kScriptTimeLimit.count()) + " s");
+        }
 
         // What the source gave, as JSON; what JSON has no form for (a function, a symbol) is its text.
         nlohmann::json ValueToJson(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> value) {
@@ -188,6 +219,7 @@ namespace Framework::Devtools {
                 }
                 // Script too, for a value with a toJSON, a getter or a toString of its own.
                 if (failure.empty() && !limit.Expired()) {
+                    const Scripting::CallbackScopeGuard callbacks(isolate);
                     try {
                         converted = ValueToJson(isolate, context, value);
                     }
@@ -198,7 +230,7 @@ namespace Framework::Devtools {
                 expired = limit.Finish();
             }
             if (expired) {
-                throw CommandError("stopped: it ran for more than " + std::to_string(kEvalTimeLimit.count()) + " s");
+                ThrowStopped();
             }
             if (!failure.empty()) {
                 throw CommandError(failure);
@@ -222,7 +254,11 @@ namespace Framework::Devtools {
                 args.push_back(parsed);
             }
             // Its handlers' errors are reported as each one fails.
+            TimeLimit limit(scope.Isolate());
             manager.GetEvents().EmitReserved(scope.Isolate(), scope.Context(), event, args)->MarkAsHandled();
+            if (limit.Finish()) {
+                ThrowStopped();
+            }
             return {{"name", event}, {"runningResources", manager.GetRunningResourceCount()}};
         }
 
@@ -277,7 +313,7 @@ namespace Framework::Devtools {
                       }});
         registry.Add({"script.errors",
             "The last errors of the scripts, oldest first, with their stack: failed starts, uncaught errors, and handlers that threw or rejected. Of the resource `name`, or of all. The newest `limit` (default 50); each resource keeps its last 32, `total` counts all since the process started. "
-            "`eventsDropped`: those without a script.error event, because one resource records at most 8 per tick.",
+            "`eventsDropped`: those without a script.error event, because one resource records at most 32 per second.",
             ObjectSchema({{"name", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 200}}}}), Affinity::Any, Effect::Reads, [errors = std::move(errors)](const nlohmann::json &params) -> nlohmann::json {
                 const ScriptErrors::Answer answer = errors->Query(params.value("name", std::string()), params.value("limit", size_t {50}));
                 nlohmann::json list               = nlohmann::json::array();
@@ -286,7 +322,7 @@ namespace Framework::Devtools {
                 }
                 return {{"errors", std::move(list)}, {"total", answer.total}, {"truncated", answer.truncated}, {"eventsDropped", answer.eventsDropped}};
             }});
-        registry.Add({"script.emit", "Raise the event `name` with `args` (JSON values) in every running resource of this process, as the Framework raises its own: their Events.on handlers run now.", ObjectSchema({{"name", text}, {"args", {{"type", "array"}}}}, {"name"}),
+        registry.Add({"script.emit", "Raise the event `name` with `args` (JSON values) in every running resource of this process, as the Framework raises its own: their Events.on handlers run now, and are stopped after 2 s.", ObjectSchema({{"name", text}, {"args", {{"type", "array"}}}}, {"name"}),
             Affinity::Script, Effect::Changes, [source](const nlohmann::json &params) {
                 return Emit(Manager(source), params.at("name").get<std::string>(), params.value("args", nlohmann::json::array()));
             }});

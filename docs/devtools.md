@@ -151,7 +151,7 @@ Both: `entity.spawn`, `entity.despawn`, `entity.owner`, `script.state`,
 `player.leave`, `admission.request`, `admission.decision`, `chat.said`,
 `voice.tier`. Clients: `net.connection` (each phase of joining),
 `delivery.finished`, `chat.received`. The log keeps the last 10000. A
-resource that fails in a loop records at most 8 `script.error` per tick.
+resource that fails in a loop records at most 32 `script.error` per second.
 
 ## Adding to them
 

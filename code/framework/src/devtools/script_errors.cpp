@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace Framework::Devtools {
-    void ScriptErrors::Add(const std::string &resource, std::string message) {
+    void ScriptErrors::Add(const std::string &resource, std::string message, std::chrono::steady_clock::time_point now) {
         message.resize(std::min(message.size(), kMaxMessageBytes));
         {
             const std::lock_guard lock(_mutex);
@@ -21,15 +21,16 @@ namespace Framework::Devtools {
             if (history.last.size() > kKeptPerResource) {
                 history.last.pop_front();
             }
-            if (const uint64_t tick = _events->Tick(); history.tick != tick) {
-                history.tick         = tick;
-                history.eventsInTick = 0;
+            // Of time, not of the tick: scripts run on while that is paused.
+            if (now - history.secondStart >= std::chrono::seconds(1)) {
+                history.secondStart    = now;
+                history.eventsInSecond = 0;
             }
-            if (history.eventsInTick == kMaxEventsPerTick) {
+            if (history.eventsInSecond == kMaxEventsPerSecond) {
                 ++history.eventsDropped;
                 return;
             }
-            ++history.eventsInTick;
+            ++history.eventsInSecond;
         }
         _events->Record({.kind = "script.error", .data = {{"resource", resource}, {"message", std::move(message)}}});
     }

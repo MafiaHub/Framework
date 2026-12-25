@@ -47,6 +47,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -148,6 +149,8 @@ namespace ServerPacketThreadTest {
         bool devtools = false;
         // Set before Start: InstanceOptions::devtoolsFactory.
         decltype(Framework::Integrations::Server::InstanceOptions::devtoolsFactory) devtoolsFactory = Framework::Integrations::Server::CreateDevtools;
+        // Set before Start: further resources, by name, with their server script.
+        std::map<std::string, std::string> otherScripts;
         // Set before Start: the resource also has this client script.
         std::string clientScript;
         // Set before Start to replace the script-event limits: rate, burst.
@@ -425,6 +428,11 @@ namespace ServerPacketThreadTest {
                 script.replace(at, 5, root.generic_string());
             }
             Write(root / "resources" / "demo" / "server.js", script);
+
+            for (const auto &[other, source] : otherScripts) {
+                Write(root / "resources" / other / "package.json", R"({"name":")" + other + R"(","version":"1.0.0","main":"server.js","mafiahub":{"server":"server.js"}})");
+                Write(root / "resources" / other / "server.js", source);
+            }
 
             static char arg0[]  = "server";
             static char *argv[] = {arg0, nullptr};

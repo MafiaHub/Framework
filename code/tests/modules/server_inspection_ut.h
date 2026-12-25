@@ -176,6 +176,11 @@ MODULE(server_inspection, {
         EQUALS(!states.empty() && states.back()["data"]["state"] == "started", true);
         EQUALS(eval("seen.length")["result"]["value"] == 0, true);
         EQUALS(ServerInspectionTest::Call(server, "script.resmon")["result"]["runtimes"].empty(), false);
+
+        EQUALS(ServerInspectionTest::Call(server, "script.stop", {{"name", "demo"}})["result"]["state"] == "stopped", true);
+        EQUALS(eval("1")["ok"].get<bool>(), false);
+        EQUALS(ServerInspectionTest::Call(server, "script.start", {{"name", "demo"}})["result"]["state"] == "running", true);
+        EQUALS(eval("1")["result"]["value"] == 1, true);
     });
 
     IT("stops an endless script it was given, and runs the next one", {
@@ -186,12 +191,30 @@ MODULE(server_inspection, {
         if (!server.started) {
             break;
         }
-        for (const char *code : {"while (true) {}", "Promise.resolve().then(() => { while (true) {} }); 1", "({ toJSON() { while (true) {} } })"}) {
+        for (const char *code : {"while (true) {}", "Promise.resolve().then(() => { while (true) {} }); 1", "({ toJSON() { while (true) {} } })", "({ toJSON() { process.nextTick(() => { while (true) {} }); return 1; } })"}) {
             const auto stopped = ServerInspectionTest::Call(server, "script.eval", {{"name", "demo"}, {"code", code}});
             EQUALS(stopped["ok"].get<bool>(), false);
             EQUALS(stopped.value("error", std::string()).starts_with("stopped"), true);
         }
         EQUALS(ServerInspectionTest::Call(server, "script.eval", {{"name", "demo"}, {"code", "2 + 2"}})["result"]["value"] == 4, true);
+    });
+
+    IT("stops a script that never ends in another resource than the one it was given", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools             = true;
+        server.otherScripts["busy"] = "Events.on('spin', () => { while (true) {} });";
+        EQUALS(server.Start("fw_devtools_endless_other", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        const auto evaluated = ServerInspectionTest::Call(server, "script.eval", {{"name", "demo"}, {"code", "Events.emit('spin'); 1"}});
+        EQUALS(evaluated.value("error", std::string()).starts_with("stopped"), true);
+        const auto emitted = ServerInspectionTest::Call(server, "script.emit", {{"name", "spin"}});
+        EQUALS(emitted.value("error", std::string()).starts_with("stopped"), true);
+        for (const char *resource : {"demo", "busy"}) {
+            EQUALS(ServerInspectionTest::Call(server, "script.eval", {{"name", resource}, {"code", "2 + 2"}})["result"]["value"] == 4, true);
+        }
     });
 
     IT("pauses, steps and resumes the tick while scripts go on", {

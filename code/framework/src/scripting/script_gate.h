@@ -120,6 +120,11 @@ namespace Framework::Scripting {
     // Asks every registered isolate for a safe point at its next instruction boundary. Any thread.
     void RequestSafePoint();
 
+    // Has every registered isolate call `callback` on the thread that runs it, at its next instruction boundary. One
+    // that runs nothing now does when it next runs script, or never: V8 can forget a request made while nobody holds
+    // the isolate's lock, so who needs an answer asks again. Any thread.
+    void InterruptIsolates(v8::InterruptCallback callback, void *data);
+
     /**
      * How the engine's run loop gives the world up while it waits and between the runtimes it runs. Release and
      * Acquire bracket a wait; Checkpoint sits between two runtimes. Acquire and Checkpoint return false when the

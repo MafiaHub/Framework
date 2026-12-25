@@ -239,21 +239,21 @@ MODULE(devtools, {
     IT("gives a failing script a bounded share of the event log", {
         const auto log = std::make_shared<Framework::Devtools::EventLog>();
         Framework::Devtools::ScriptErrors errors(log);
+        const auto start = std::chrono::steady_clock::now();
         for (int i = 0; i < 100; ++i) {
-            errors.Add("loud", std::to_string(i));
+            errors.Add("loud", std::to_string(i), start);
         }
-        errors.Add("quiet", "once");
+        errors.Add("quiet", "once", start);
         const auto loud = errors.Query("loud", 200);
         EQUALS(loud.errors.size(), Framework::Devtools::ScriptErrors::kKeptPerResource);
         EQUALS(loud.total, uint64_t {100});
-        EQUALS(loud.eventsDropped, uint64_t {100 - Framework::Devtools::ScriptErrors::kMaxEventsPerTick});
+        EQUALS(loud.eventsDropped, uint64_t {100 - Framework::Devtools::ScriptErrors::kMaxEventsPerSecond});
         STREQUALS(loud.errors.back().message.c_str(), "99");
         STREQUALS(errors.Query("", 1).errors.front().resource.c_str(), "quiet");
-        log->SetTick(1);
-        errors.Add("loud", "again");
-        Framework::Devtools::EventLog::Filter filter;
-        filter.sinceTick = 1;
-        EQUALS(log->Query(filter).events.size(), size_t {1});
+        // By time, not by tick: scripts run on while the tick is paused.
+        const uint64_t before = log->Query({}).lastSequence;
+        errors.Add("loud", "again", start + std::chrono::seconds(1));
+        EQUALS(log->Query({}).lastSequence, before + 1);
     });
 
     IT("keeps logged lines as records once asked to", {
@@ -364,6 +364,35 @@ MODULE(devtools, {
         const auto close = rig.Call("ecs.query", {{"expr", DevtoolsTest::kTransform}, {"near", {{"component", "Transform"}, {"at", {0, 0, 0}}, {"radius", 10}}}})["result"];
         EQUALS(close["total"].get<int>(), 1);
         EQUALS(!close["results"].empty() && close["results"][0]["networkId"] == near_, true);
+    });
+
+    IT("names an entity by its whole id, once its index was used before", {
+        DevtoolsTest::Rig rig;
+        rig.server.world.Destroy(rig.server.Make());
+        const uint64_t id    = rig.server.Make();
+        const uint64_t whole = rig.server.Entity(id).id();
+        EQUALS(whole > 0xffffffffull, true);
+        const auto found = rig.Call("ecs.query", {{"expr", DevtoolsTest::kTransform}})["result"]["results"];
+        EQUALS(found.size() == 1 && found[0]["id"] == whole && found[0]["networkId"] == id, true);
+        EQUALS(rig.Call("ecs.entity", {{"networkId", id}})["result"]["id"] == whole, true);
+    });
+
+    IT("describes components, entities, types and state bags", {
+        DevtoolsTest::Rig rig;
+        const uint64_t id = rig.server.Make();
+        const auto page   = rig.Call("ecs.components", {{"limit", 2}})["result"];
+        EQUALS(page["components"].size(), size_t {2});
+        EQUALS(page["truncated"].get<bool>() && page["total"].get<int>() > 2, true);
+        const auto next = rig.Call("ecs.components", {{"limit", 2}, {"offset", 2}})["result"]["components"];
+        EQUALS(next.size() == 2 && next[0]["name"] != page["components"][0]["name"], true);
+        const auto transform = rig.Call("ecs.components", {{"contains", DevtoolsTest::kTransform}})["result"]["components"];
+        EQUALS(transform.size() == 1 && transform[0]["replicatedFrom"] == "owner" && transform[0]["reflection"] == true && !transform[0]["members"].empty(), true);
+
+        const auto entity = rig.Call("ecs.entity", {{"networkId", id}})["result"];
+        EQUALS(entity["networkId"] == id && entity["components"].dump().find("Transform") != std::string::npos, true);
+        const auto types = rig.Call("ecs.types")["result"];
+        EQUALS(types["total"] == 1 && types["types"].size() == 1 && types["types"][0]["name"] == TestWorld::Plain::kTypeName, true);
+        EQUALS(rig.Call("ecs.state", {{"networkId", id}})["result"]["state"].empty(), true);
     });
 
     IT("refuses what it cannot do and changes nothing", {
