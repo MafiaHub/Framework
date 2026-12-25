@@ -39,7 +39,9 @@ In a build that has them:
 
 `--devtools-name` (`InstanceOptions::devtoolsName`) names the process for the
 agent; the default is `server` or `client`. The gateway numbers processes of one
-name (`client`, `client-2`).
+name (`client`, `client-2`). A process that restarts gets its name back, so a
+name says which one is meant now, not which it was before: `fwdev.instances` has
+the pids.
 
 Then, once per checkout:
 
@@ -61,9 +63,8 @@ warning. Never turn them on where players connect.
 - The endpoint listens on 127.0.0.1, on a port the system picks.
 - Every request needs a random token, new for each run. It is in
   `$FW_DEV_DIR/fwdev/instances/<pid>.json`, or under the temporary directory
-  when `FW_DEV_DIR` is not set. On Linux and macOS the file and its directories
-  are closed to other users, and nothing is written into a directory that is
-  not this user's own.
+  when `FW_DEV_DIR` is not set. The file and its directories are closed to other
+  users, and nothing is written into a directory that cannot be.
 - Any process of the same user can read that file.
 - A client with its devtools on also has Chromium answer its own DevTools
   protocol, on a random port of 127.0.0.1 and **with no token**: any program on
