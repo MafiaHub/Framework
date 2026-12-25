@@ -10,6 +10,7 @@
 #include "core_modules.h"
 #include "logging/logger.h"
 #include "scripting/builtins/entity.h"
+#include "scripting/builtins/events.h"
 #include "scripting/builtins/wrapper_cache.h"
 #include "scripting/resource/resource_manager.h"
 #include "scripting/v8_engine.h"
@@ -128,6 +129,43 @@ namespace ClientEntityWrap {
 } // namespace ClientEntityWrap
 
 MODULE(client_scripting, {
+    IT("one-shot handlers are consumed by resource without reordering persistent handlers", {
+        Framework::Scripting::V8Engine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::ResourceManagerConfig config;
+            config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
+            config.isClient      = true;
+            Framework::Scripting::ResourceManager manager(&engine, config);
+            auto &events = manager.GetEvents();
+            ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+                events.Register(isolate, context, context->Global(), &manager, true);
+            });
+
+            manager.SetCurrentResourceContext("first");
+            EQUALS(engine.Execute(R"(
+                globalThis.calls = "";
+                Events.on("burst", () => { calls += "a"; });
+                Events.once("burst", () => { calls += "b"; });
+                Events.on("burst", () => { calls += "c"; });
+            )"), true);
+            manager.SetCurrentResourceContext("second");
+            EQUALS(engine.Execute(R"(
+                Events.once("burst", () => { calls += "d"; });
+                Events.on("burst", () => { calls += "e"; });
+            )"), true);
+            ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+                events.EmitReservedTo(isolate, context, "burst", {}, "first");
+                events.EmitReservedSync(isolate, context, "burst", {});
+                events.EmitReservedSync(isolate, context, "burst", {});
+                events.CleanupResource("first");
+                events.CleanupResource("second");
+            });
+            EQUALS(engine.Execute("if (calls !== 'abcacdeace') throw Error(calls);"), true);
+        }
+        engine.Shutdown();
+    });
+
     IT("restarts packaged client scripts and timers without restarting other resources", {
         auto &vfs = Framework::Utils::Vfs::Get();
         EQUALS(vfs.Init(nullptr), true);
