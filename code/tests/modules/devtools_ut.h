@@ -60,6 +60,15 @@ namespace DevtoolsTest {
         std::filesystem::path _root;
     };
 
+    // Not asked on Windows, where the file is in the user's own temporary directory.
+    inline bool ClosedToOthers(const std::filesystem::path &path) {
+#ifdef _WIN32
+        return std::filesystem::exists(path);
+#else
+        return (std::filesystem::status(path).permissions() & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) == std::filesystem::perms::none;
+#endif
+    }
+
     inline Framework::Devtools::Command Echo(const char *name, Framework::Devtools::Affinity affinity) {
         return {name, "Answers its parameters.", Framework::Devtools::ObjectSchema({{"n", {{"type", "integer"}}}}, {"n"}), affinity, Framework::Devtools::Effect::Reads, [](const nlohmann::json &params) {
                     return params;
@@ -166,9 +175,7 @@ MODULE(devtools, {
         const auto file                  = nlohmann::json::parse(std::ifstream(path), nullptr, false);
         EQUALS(file.is_object(), true);
         EQUALS(file.value("name", std::string()) == "unit" && file.value("port", 0) == server.Port(), true);
-#ifndef _WIN32
-        EQUALS((std::filesystem::status(path).permissions() & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) == std::filesystem::perms::none, true);
-#endif
+        EQUALS(DevtoolsTest::ClosedToOthers(path), true);
 
         httplib::Client client("127.0.0.1", server.Port());
         auto refused = client.Get("/commands");
