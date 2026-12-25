@@ -20,6 +20,7 @@
 #include "modules/resource_monitor_ut.h"
 #include "modules/resource_package_ut.h"
 #include "modules/run_until_ut.h"
+#include "modules/script_limits_ut.h"
 #include "modules/state_bag_scripting_ut.h"
 #include "modules/text_label_ut.h"
 #include "modules/value_classes_ut.h"
@@ -38,6 +39,7 @@ UNIT_GROUP(entities) {
     UNIT_MODULE(resource_manager_callbacks);
     UNIT_MODULE(resource_isolation);
     UNIT_MODULE(resource_monitor);
+    UNIT_MODULE(script_limits);
     UNIT_MODULE(run_until);
     UNIT_MODULE(js_features);
     UNIT_MODULE(connection_admission);

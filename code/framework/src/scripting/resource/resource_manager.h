@@ -368,8 +368,9 @@ namespace Framework::Scripting {
          * for a resource that is not running, or already stopping, is only logged.
          * @param resourceName Name of the resource that encountered the error
          * @param error Error message
+         * @param runtimeEnded The runtime can run nothing any more (it reached a limit), so "continue" stops it too
          */
-        void HandleResourceRuntimeError(const std::string &resourceName, const std::string &error);
+        void HandleResourceRuntimeError(const std::string &resourceName, const std::string &error, bool runtimeEnded = false);
 
         /**
          * Schedule an auto-restart for a resource.

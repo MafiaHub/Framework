@@ -125,6 +125,9 @@ namespace Framework::Scripting {
     // the isolate's lock, so who needs an answer asks again. Any thread.
     void InterruptIsolates(v8::InterruptCallback callback, void *data);
 
+    // The same for one isolate, which may be gone: nothing happens if it is not registered (any more).
+    void InterruptIsolate(v8::Isolate *isolate, v8::InterruptCallback callback, void *data);
+
     /**
      * How the engine's run loop gives the world up while it waits and between the runtimes it runs. Release and
      * Acquire bracket a wait; Checkpoint sits between two runtimes. Acquire and Checkpoint return false when the

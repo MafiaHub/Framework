@@ -279,6 +279,15 @@ namespace Framework::Scripting {
         return _setup->context();
     }
 
+    void NodeRuntime::LimitHeap(size_t bytes, v8::NearHeapLimitCallback callback, void *data) {
+        if (bytes != 0) {
+            // Removing a callback is the one way V8 offers to set the limit of an isolate that exists already.
+            _isolate->AddNearHeapLimitCallback(callback, data);
+            _isolate->RemoveNearHeapLimitCallback(callback, bytes);
+        }
+        _isolate->AddNearHeapLimitCallback(callback, data);
+    }
+
     RuntimeSample NodeRuntime::Sample() {
         RuntimeSample sample;
         sample.gcPauses  = _gcPauses;

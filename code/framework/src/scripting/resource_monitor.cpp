@@ -65,6 +65,7 @@ namespace Framework::Scripting {
                 frame.slot = nullptr;
             }
         }
+        PublishRunning();
         _slots.erase(it);
     }
 
@@ -73,8 +74,29 @@ namespace Framework::Scripting {
             const double ms = ToMs(now - frame.since);
             frame.slot->tickMs += ms;
             frame.slot->totalMs += ms;
+            frame.own += now - frame.since;
         }
         frame.since = now;
+    }
+
+    void ResourceMonitor::PublishRunning() {
+        const bool running = !_stack.empty() && _stack.back().slot != nullptr;
+        if (running) {
+            _runningSince.store(_stack.back().since - _stack.back().own, std::memory_order_relaxed);
+        }
+        _runningKey.store(running ? _stack.back().key : nullptr, std::memory_order_release);
+    }
+
+    ResourceMonitor::Running ResourceMonitor::GetRunning() const {
+        const void *key = _runningKey.load(std::memory_order_acquire);
+        return {key, _runningSince.load(std::memory_order_relaxed)};
+    }
+
+    double ResourceMonitor::RunningMs(const void *key, Clock::time_point now) const {
+        if (_stack.empty() || _stack.back().slot == nullptr || _stack.back().key != key) {
+            return 0.0;
+        }
+        return ToMs(_stack.back().own + (now - _stack.back().since));
     }
 
     void ResourceMonitor::Enter(const void *key, Clock::time_point now) {
@@ -82,7 +104,8 @@ namespace Framework::Scripting {
             Charge(_stack.back(), now);
         }
         const auto it = _slots.find(key);
-        _stack.push_back({it == _slots.end() ? nullptr : it->second.get(), now});
+        _stack.push_back({it == _slots.end() ? nullptr : it->second.get(), now, key});
+        PublishRunning();
     }
 
     void ResourceMonitor::Leave(Clock::time_point now) {
@@ -94,6 +117,7 @@ namespace Framework::Scripting {
         if (!_stack.empty()) {
             _stack.back().since = now;
         }
+        PublishRunning();
     }
 
     ResourceMonitor::Scope::Scope(const void *key): _monitor(Current()) {

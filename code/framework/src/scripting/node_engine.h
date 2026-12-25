@@ -19,6 +19,7 @@
 #include "node_runtime.h"
 #include "resource_monitor.h"
 #include "script_gate.h"
+#include "script_watchdog.h"
 
 #include <node.h>
 #include <uv.h>
@@ -33,6 +34,21 @@
 #include <vector>
 
 namespace Framework::Scripting {
+
+    /**
+     * What a resource may use before the engine stops it (docs/scripting_resource_isolation.md, "Limits"). 0 leaves one
+     * out.
+     */
+    struct ScriptLimits {
+        // How long a resource's script may run without returning, in its own time: what it spends in the resources it
+        // calls is theirs, and what it waits for a server tick is nobody's.
+        int32_t timeMs = 0;
+        // The most a resource's JavaScript heap may hold. Without one V8's own limit applies, a few gigabytes; a
+        // resource that reaches either is stopped, where V8 would end the process.
+        uint64_t heapBytes = 0;
+        // How many Workers a resource may have running at once.
+        int32_t workers = 0;
+    };
 
     /**
      * Configuration options for NodeEngine.
@@ -213,6 +229,13 @@ namespace Framework::Scripting {
             return _options;
         }
 
+        // What each resource may use. Before Init(), or from the engine's thread; the heap and Worker limits are those of
+        // the runtimes created from then on.
+        void SetLimits(const ScriptLimits &limits);
+        const ScriptLimits &GetLimits() const {
+            return _limits;
+        }
+
         /**
          * Create a further environment on the platform this engine initialised, bootstrapped the
          * same way as the engine's own: its own isolate, loop and context.
@@ -270,6 +293,7 @@ namespace Framework::Scripting {
         void CloseMonitorTick();
 
       private:
+        static std::unique_ptr<NodeRuntime> CreateRuntime(std::string &error, std::string_view bootstrap);
         bool InitializeNode();
         bool CreateEnvironment();
         // Locks down the runtime `context` belongs to. The caller holds its scopes.
@@ -292,9 +316,11 @@ namespace Framework::Scripting {
             bool exited        = false;   // It called process.exit(): stopped, and no longer ticked.
             bool retired       = false;   // Its resource stopped: it waits to be freed, and no longer runs.
             bool closed        = false;   // Since then cut off from other runtimes and from the builtins.
+            uint64_t heapFull  = 0;       // The heap limit it reached, in bytes.
+            std::string limitReached;     // What it exited for when it did not call process.exit() itself.
         };
 
-        // A resource that called process.exit(), to be stopped at the next tick.
+        // A resource that called process.exit() or reached a limit, to be stopped at the next tick.
         struct PendingExit {
             std::string resourceName;
             uint64_t serial = 0;
@@ -311,7 +337,15 @@ namespace Framework::Scripting {
         // Destroy the runtimes whose destruction was deferred because script was running.
         void FlushRetiredRuntimes();
 
-        // Stop the resources that called process.exit() since the last tick.
+        // Runs on the thread that runs `isolate`, between two instructions of its script: ends the resource if it is over
+        // a limit. `data` is the engine.
+        static void OnLimitCheck(v8::Isolate *isolate, void *data);
+        // `data` is the ResourceRuntime. Called inside a collection, where nothing can be stopped yet.
+        static size_t OnNearHeapLimit(void *data, size_t currentLimit, size_t initialLimit);
+        // Ends the runtime as process.exit() does.
+        static void EndAtLimit(ResourceRuntime &runtime, std::string reached);
+
+        // Stop the resources that called process.exit() or reached a limit since the last tick.
         void StopExitedResources();
 
         // Cut a runtime that called process.exit() off from the others and from the builtins' tables, ahead of its
@@ -346,6 +380,7 @@ namespace Framework::Scripting {
 #endif
 
         NodeEngineOptions _options;
+        ScriptLimits _limits;
 
         static std::unique_ptr<node::MultiIsolatePlatform> _platform;
         static std::shared_ptr<node::InitializationResult> _initResult;
@@ -359,6 +394,10 @@ namespace Framework::Scripting {
         std::unique_ptr<NodeRuntime> _runtime;
 
         ResourceMonitor _monitor;
+        // While there is a time limit. After the monitor, which it reads.
+        std::unique_ptr<ScriptWatchdog> _watchdog;
+        // A runtime reached its heap limit and has not been ended for it yet.
+        bool _heapFull = false;
 
         // Calls and values between the engine's runtime and every resource's.
         std::unique_ptr<FunctionReferences> _references;

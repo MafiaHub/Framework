@@ -14,6 +14,7 @@
 #include "../builtins/messages.h"
 #include "../builtins/state_bag.h"
 #include "../engine_scope.h"
+#include "../resource_monitor.h"
 
 #include <utils/vfs.h>
 
@@ -79,6 +80,8 @@ namespace Framework::Scripting {
                 return {};
             }
 
+            // A script that had this resource started or stopped is not charged for the wait.
+            const ResourceMonitor::Scope waiting(nullptr);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeoutMs, 1));
             for (;;) {
                 {
@@ -1451,7 +1454,7 @@ namespace Framework::Scripting {
         }
     }
 
-    void ResourceManager::HandleResourceRuntimeError(const std::string &resourceName, const std::string &error) {
+    void ResourceManager::HandleResourceRuntimeError(const std::string &resourceName, const std::string &error, bool runtimeEnded) {
         Resource *resource = GetResourceMutable(resourceName);
         if (!resource) {
             return;
@@ -1475,7 +1478,7 @@ namespace Framework::Scripting {
         }
 
         const ErrorBehavior behavior = resource->GetManifest().GetMafiaHubConfig().errorBehavior;
-        if (behavior == ErrorBehavior::Continue) {
+        if (behavior == ErrorBehavior::Continue && !runtimeEnded) {
             // Logged like an event handler's error: it stays running, to other resources and joining clients alike.
             FireOnResourceError(resourceName, error);
             return;

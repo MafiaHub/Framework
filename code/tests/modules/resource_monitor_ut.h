@@ -57,6 +57,29 @@ MODULE(resource_monitor, {
         EQUALS(statsOfB->scriptMsPerTick, 15.0);
     });
 
+    IT("shows which runtime runs now, and for how long without what it called", {
+        Framework::Scripting::ResourceMonitor monitor;
+        monitor.Track(&a, "a");
+        monitor.Track(&b, "b");
+        const auto t0 = Framework::Scripting::ResourceMonitor::Clock::now();
+        EQUALS(monitor.GetRunning().key == nullptr, true);
+        monitor.Enter(&a, t0);
+        monitor.Enter(&b, t0 + std::chrono::milliseconds(10));
+        EQUALS(monitor.GetRunning().key == &b, true);
+        EQUALS(monitor.RunningMs(&b, t0 + std::chrono::milliseconds(25)), 15.0);
+        // Not a's to answer for while b runs.
+        EQUALS(monitor.RunningMs(&a, t0 + std::chrono::milliseconds(25)), 0.0);
+        monitor.Leave(t0 + std::chrono::milliseconds(25));
+        EQUALS(monitor.GetRunning().key == &a, true);
+        EQUALS(monitor.GetRunning().since == t0 + std::chrono::milliseconds(15), true);
+        EQUALS(monitor.RunningMs(&a, t0 + std::chrono::milliseconds(30)), 15.0);
+        // A runtime that goes while its frame is open is nobody's to interrupt.
+        monitor.Untrack(&a);
+        EQUALS(monitor.GetRunning().key == nullptr, true);
+        monitor.Leave(t0 + std::chrono::milliseconds(40));
+        EQUALS(monitor.GetRunning().key == nullptr, true);
+    });
+
     IT("pauses the caller while an untracked runtime runs", {
         Framework::Scripting::ResourceMonitor monitor;
         monitor.Track(&a, "a");

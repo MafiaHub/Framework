@@ -21,6 +21,11 @@ namespace Framework::Scripting {
 
     // Formats a V8 exception with stack trace for better error messages
     inline std::string FormatV8Exception(v8::Isolate *isolate, v8::TryCatch &tryCatch, const char *fallbackMessage) {
+        // Ended from outside (process.exit(), a limit): there is no exception to read.
+        if (tryCatch.HasTerminated()) {
+            return "the script was stopped before it finished";
+        }
+
         v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
         // Try to get the stack trace first (most informative)

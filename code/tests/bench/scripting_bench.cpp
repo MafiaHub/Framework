@@ -640,6 +640,12 @@ int main(int argc, char **argv) {
     WriteResource(resources, kCaller, "\"resourceDependencies\":[{\"name\":\"bench-callee\"},{\"name\":\"bench-third\"}]", kCallerScript);
 
     Framework::Scripting::NodeEngine engine;
+    // What a server holds its resources to, so their cost is measured with the rest.
+    Framework::Scripting::ScriptLimits limits;
+    limits.timeMs    = 10'000;
+    limits.heapBytes = uint64_t {1024} << 20;
+    limits.workers   = 64;
+    engine.SetLimits(limits);
     if (engine.Init() != Framework::Scripting::ScriptingError::SCRIPTING_NONE) {
         std::fprintf(stderr, "engine init failed: %s\n", engine.GetLastError().c_str());
         std::filesystem::remove_all(resources);
