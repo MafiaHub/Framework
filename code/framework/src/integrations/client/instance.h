@@ -14,6 +14,7 @@
 
 #include "asset_downloader.h"
 #include "resource_packages.h"
+#include <devtools/devtools.h>
 #include <external/discord/wrapper.h>
 #include <external/imgui/wrapper.h>
 #include <utils/error.h>
@@ -110,6 +111,13 @@ namespace Framework::Integrations::Client {
         uint64_t rpcIdentifierSalt = Framework::Networking::RPC::kDefaultIdentifierSalt;
 
         bool initRendererManually = false;
+
+        // Lets an agent on this machine inspect and change the running client, and run code in it
+        // (docs/devtools.md). For development builds: a mod must not let a player's setting or a server
+        // turn it on.
+        bool devtools = false;
+        // What the agent's tools for this client are named after; two running at once need two names.
+        std::string devtoolsName = "client";
 
         // Crash reporting (Sentry). Empty DSN leaves it disabled; the value is project-specific.
         std::string sentryDSN;
@@ -308,6 +316,10 @@ namespace Framework::Integrations::Client {
         // Unconditional: no InstanceOptions switch. A client with no microphone degrades to
         // listen-only rather than opting out.
         Voice::VoiceClient _voiceClient;
+
+        // Null unless InstanceOptions::devtools.
+        std::unique_ptr<Framework::Devtools::Devtools> _devtools;
+        uint64_t _devtoolsTick  = 0;
         bool _voiceLocalTalking = false;
 
         // Runs after the voice pump, never from inside it: a handler is free to call back into Voice.
@@ -491,6 +503,12 @@ namespace Framework::Integrations::Client {
 
         Voice::VoiceClient &GetVoiceClient() {
             return _voiceClient;
+        }
+
+        // To add the mod's own commands and events, in PostInit or PostScriptInit. Null when they are off, and
+        // the usual case.
+        Framework::Devtools::Devtools *GetDevtools() const {
+            return _devtools.get();
         }
 
         External::Discord::Wrapper *GetPresence() const {

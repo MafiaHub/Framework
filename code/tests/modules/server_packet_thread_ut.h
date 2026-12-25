@@ -142,6 +142,8 @@ namespace ServerPacketThreadTest {
         // Set before a join: the avatar is made while this resource's script is, as far as the scripting side says,
         // the one running.
         std::atomic<bool> claimForDemo {false};
+        // Set before Start: InstanceOptions::devtools.
+        bool devtools = false;
         // Set before Start to replace the script-event limits: rate, burst.
         double eventLimits[2] = {-1.0, -1.0};
         // Set before Start to replace the byte limit on script events: rate, burst.
@@ -426,6 +428,7 @@ namespace ServerPacketThreadTest {
             opts.resourcesPath      = (root / "resources").string();
             opts.replicationThreads = replicationThreads;
             opts.backgroundThreads  = 1;
+            opts.devtools           = devtools;
             // Several clients of the storm come from this one address at once.
             opts.pendingConnectionsPerAddress = 16;
             opts.connectionAttemptBurst       = attemptBurst;

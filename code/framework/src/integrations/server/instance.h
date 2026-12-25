@@ -22,6 +22,7 @@
 #include "asset_paks/asset_pak_builder.h"
 #include "client_package.h"
 #include "connection_gate.h"
+#include "devtools/tick_control.h"
 #include "http/webserver.h"
 #include "logging/logger.h"
 #include "networking/engine.h"
@@ -41,6 +42,7 @@
 #include "utils/config_schema.h"
 #include <mafianet/types.h>
 
+#include <devtools/devtools.h>
 #include <utils/crypto.h>
 #include <utils/fork_join_pool.h>
 #include <utils/lifecycle.h>
@@ -207,6 +209,13 @@ namespace Framework::Integrations::Server {
 
         bool enableSignals;
 
+        // Lets an agent on this machine inspect and change the running server, and run code in it
+        // (docs/devtools.md). For development: never on a server players use. --devtools turns it on
+        // too, and server.json cannot.
+        bool devtools = false;
+        // What the agent's tools for this server are named after; two running at once need two names.
+        std::string devtoolsName = "server";
+
         // update intervals and streaming
         struct WorldConfig {
             float tickInterval = 0.016667f;
@@ -267,6 +276,11 @@ namespace Framework::Integrations::Server {
         std::chrono::steady_clock::time_point _lastOverrunWarnAt {};
         double _overrunScriptsWaitedMs = 0.0;
         TickBreakdown _lastTick;
+
+        // Null unless InstanceOptions::devtools. _ticks is only used with them.
+        std::unique_ptr<Framework::Devtools::Devtools> _devtools;
+        TickControl _ticks;
+        void InitDevtools();
 
         InstanceOptions _opts;
 
@@ -453,6 +467,12 @@ namespace Framework::Integrations::Server {
         // warnings print it.
         const TickBreakdown &GetLastTickBreakdown() const {
             return _lastTick;
+        }
+
+        // To add the mod's own commands and events, in PostInit or PostScriptInit. Null when they are off, and
+        // the usual case.
+        Framework::Devtools::Devtools *GetDevtools() const {
+            return _devtools.get();
         }
 
         // Override what you need; this is the whole extension surface (no Set*Callback setters).

@@ -8,6 +8,7 @@
 
 #include "instance.h"
 
+#include "devtools/server_commands.h"
 #include "integrations/shared/scripting/state_bag_events.h"
 
 #include <scripting/resource/resource_packager.h>
@@ -338,6 +339,10 @@ namespace Framework::Integrations::Server {
         // Initialize command listener
         InitCommandListener();
 
+        if (_opts.devtools) {
+            InitDevtools();
+        }
+
         // Initialize mod subsystems
         PostInit();
 
@@ -378,6 +383,10 @@ namespace Framework::Integrations::Server {
             }
         });
 
+        if (_devtools) {
+            _devtools->Start();
+        }
+
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->flush();
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Host:\t{}", _opts.bindHost);
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Port:\t{}", _opts.bindPort);
@@ -391,6 +400,31 @@ namespace Framework::Integrations::Server {
         _initialized  = true;
         _shuttingDown = false;
         return {};
+    }
+
+    void Instance::InitDevtools() {
+        const auto replication = [this] {
+            return _networkingEngine->GetNetworkServer()->GetReplicationManager();
+        };
+        _devtools = std::make_unique<Framework::Devtools::Devtools>(Framework::Devtools::Devtools::Options {.role = "server", .name = _opts.devtoolsName, .replication = replication, .resources = [this] {
+                                                                                                                return _scriptingModule->GetResourceManager();
+                                                                                                            }});
+        const ServerCommandSources sources {.options = _opts,
+            .ticks                                   = _ticks,
+            .network                                 = *_networkingEngine->GetNetworkServer(),
+            .voice                                   = _voiceServer,
+            .replication                             = replication,
+            .engine =
+                [this] {
+                    return _scriptingModule->GetEngine();
+                },
+            .clientEventsDropped =
+                [this] {
+                    return ClientEventsDropped();
+                }};
+        RegisterTickCommands(_devtools->Commands(), sources);
+        RegisterNetworkCommands(_devtools->Commands(), sources);
+        RegisterVoiceCommands(_devtools->Commands(), sources);
     }
 
     std::string Instance::InitScripting(Framework::Networking::Replication::ReplicationManager *replication) {
@@ -474,6 +508,10 @@ namespace Framework::Integrations::Server {
             }
         });
 
+        if (_devtools) {
+            _devtools->Observe(*_scriptingModule->GetResourceManager());
+        }
+
         // Start all resources (ES modules load asynchronously via normal Update cycle)
         auto startResult = _scriptingModule->GetResourceManager()->StartAll();
         if (!startResult) {
@@ -537,6 +575,10 @@ namespace Framework::Integrations::Server {
             FW_PROFILE_SCOPE_N("Server::Commands");
             _commandListener->Update();
         }
+        if (_devtools) {
+            FW_PROFILE_SCOPE_N("Server::Devtools");
+            _devtools->ServiceScripts();
+        }
     }
 
     void Instance::InitEndpoints() {
@@ -577,7 +619,9 @@ namespace Framework::Integrations::Server {
                 {"pending-connections-per-address", "Of the waiting connections, how many one IP address may hold; 0 for no bound", cxxopts::value<int32_t>()},
                 {"package-secret", "Secret the resource package key is derived from; defaults to the server token", cxxopts::value<std::string>()},
                 {"replication-threads", "Threads sharing the replication pass with the tick thread; -1 sizes them to the host, 0 uses none", cxxopts::value<int32_t>()},
-                {"background-threads", "Threads for blocking work taken off the tick thread; -1 sizes them to the host, 0 runs it inline", cxxopts::value<int32_t>()}, {"help", "Prints this help message", cxxopts::value<bool>()->default_value("false")}});
+                {"background-threads", "Threads for blocking work taken off the tick thread; -1 sizes them to the host, 0 runs it inline", cxxopts::value<int32_t>()},
+                {"devtools", "For development: let an agent on this machine inspect and change this server, and run code in it", cxxopts::value<bool>()},
+                {"devtools-name", "What the agent's tools for this server are named after", cxxopts::value<std::string>()->default_value(opts.devtoolsName)}, {"help", "Prints this help message", cxxopts::value<bool>()->default_value("false")}});
     }
 
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts) {
@@ -637,6 +681,8 @@ namespace Framework::Integrations::Server {
         read("package-secret", opts.packageSecret);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
+        read("devtools", opts.devtools);
+        read("devtools-name", opts.devtoolsName);
     }
 
     bool Instance::LoadConfigFromJSON() {
@@ -818,6 +864,9 @@ namespace Framework::Integrations::Server {
             // identity, its voice state. Whoever OnPlayerConnect was called for is told, ready or not,
             // however the connection ended: MafiaNet names the player that left its roster with it.
             if (packet->playerId != MafiaNet::PlayerId {}) {
+                if (_devtools) {
+                    _devtools->Events().Record({.kind = "player.leave", .entity = net->GetReplicationManager()->GetViewerId(MafiaNet::ToPeerGuid(guid)), .player = guid.g, .data = {{"reason", static_cast<uint32_t>(reason)}}});
+                }
                 GuardOverride("OnPlayerDisconnect", guid.g, [&] {
                     OnPlayerDisconnect(MafiaNet::ToPeerGuid(guid), net->GetReplicationManager()->GetWorld());
                 });
@@ -851,6 +900,9 @@ namespace Framework::Integrations::Server {
             GuardOverride("OnPlayerReady", guid.g, [&] {
                 OnPlayerReady(MafiaNet::ToPeerGuid(guid), world);
             });
+            if (_devtools) {
+                _devtools->Events().Record({.kind = "player.ready", .entity = sender.Avatar(), .player = guid.g});
+            }
             Framework::Networking::RPC::ServerSpawnReady ready;
             net->SendRPC(ready, guid);
         });
@@ -911,6 +963,9 @@ namespace Framework::Integrations::Server {
             GuardOverride("OnPlayerConnect", guid.g, [&] {
                 OnPlayerConnect(data, world);
             });
+            if (_devtools) {
+                _devtools->Events().Record({.kind = "player.join", .entity = sender.Avatar(), .player = guid.g, .data = {{"name", data.nickname}}});
+            }
 
             // Replication to the connection starts now, its interest centred on the avatar the override
             // registered as its viewer (ReplicationManager::SetViewer).
@@ -1880,6 +1935,10 @@ namespace Framework::Integrations::Server {
             _worldHeld = false;
         }
         _packetThread.Stop();
+        // A command in progress on the script thread may be waiting for the world too.
+        if (_devtools) {
+            _devtools->Stop();
+        }
 
         // As in Init(): this thread has the world until the script thread is gone.
         if (_scriptThread && !_worldHeld) {
@@ -1957,6 +2016,8 @@ namespace Framework::Integrations::Server {
         CoreModules::SetScriptingModule(nullptr);
         CoreModules::Reset();
 
+        _devtools.reset();
+
         Lifecycle::Shutdown();
 
         // Last: flush and tear down the async logging thread pool before static
@@ -1991,6 +2052,24 @@ namespace Framework::Integrations::Server {
             if (_scheduler) {
                 FW_PROFILE_SCOPE_N("Server::TickThreadTasks");
                 _scheduler->Drain();
+            }
+
+            // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
+            const auto endTick = [this, start] {
+                _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_opts.worldConfig.tickInterval));
+                // The world is the scripts' again until the next tick.
+                _worldHeld = false;
+                _scriptThread->UnlockWorld();
+            };
+
+            // Between two ticks, so a command sees what the last one left whole.
+            if (_devtools) {
+                FW_PROFILE_SCOPE_N("Server::Devtools");
+                _devtools->ServiceTick(_ticks.Count());
+                if (!_ticks.Take()) {
+                    endTick();
+                    return;
+                }
             }
 
             // Voice frames are routed as they arrive, on MafiaNet's thread, and must see the worlds
@@ -2091,12 +2170,11 @@ namespace Framework::Integrations::Server {
                 _overrunScriptsWaitedMs = 0.0;
             }
 
-            // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
-            _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_opts.worldConfig.tickInterval));
+            if (_devtools) {
+                _ticks.Record(tick, budgetMs);
+            }
 
-            // The world is the scripts' again until the next tick.
-            _worldHeld = false;
-            _scriptThread->UnlockWorld();
+            endTick();
         }
         else {
             std::this_thread::sleep_until(_nextTick);

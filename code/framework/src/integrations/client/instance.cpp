@@ -8,6 +8,8 @@
 
 #include "instance.h"
 
+#include "devtools/client_commands.h"
+
 #include "external/sentry/crash_trail.h"
 
 #include "integrations/shared/rpc/emit_script_event.h"
@@ -311,6 +313,17 @@ namespace Framework::Integrations::Client {
             }
         }
 
+        // A client without networking has no loop of the Framework's to run commands on.
+        if (_opts.devtools && _networkingEngine) {
+            const auto replication = [this] {
+                return _networkingEngine->GetNetworkClient()->GetReplicationManager();
+            };
+            _devtools = std::make_unique<Framework::Devtools::Devtools>(Framework::Devtools::Devtools::Options {.role = "client", .name = _opts.devtoolsName, .replication = replication, .resources = [this]() -> Framework::Scripting::ResourceManager * {
+                                                                                                                    return _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
+                                                                                                                }});
+            RegisterClientCommands(_devtools->Commands(), *_networkingEngine->GetNetworkClient(), _voiceClient);
+        }
+
         PostInit();
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->info("Mod subsystems initialized");
 
@@ -326,6 +339,9 @@ namespace Framework::Integrations::Client {
         Framework::Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Client has been initialized");
         _initialized = true;
         InitProtocolHandler();
+        if (_devtools) {
+            _devtools->Start();
+        }
         return {};
     }
 
@@ -460,6 +476,10 @@ namespace Framework::Integrations::Client {
     }
 
     void Instance::Shutdown() {
+        if (_devtools) {
+            _devtools->Stop();
+        }
+
         PreShutdown();
 
         Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
@@ -574,6 +594,11 @@ namespace Framework::Integrations::Client {
 
         FW_PROFILE_SCOPE_N("Client::Networking");
         _networkingEngine->Update();
+        // Scripts run on this thread too. Hosts pump only this while the game is loading.
+        if (_devtools) {
+            _devtools->ServiceTick(++_devtoolsTick);
+            _devtools->ServiceScripts();
+        }
         // Hosts pump only UpdateNetworking while the game is loading, and that is when downloads finish.
         PollAssetDownload();
         PollDeferredDownload();
@@ -1652,6 +1677,10 @@ namespace Framework::Integrations::Client {
                 });
 
                 PostScriptInit();
+
+                if (_devtools) {
+                    _devtools->Observe(*scriptingModule->GetResourceManager());
+                }
 
                 // Before anything is discovered or started. A package that fails verification is
                 // not a resource to skip: the server said it should run and its bytes are not what
