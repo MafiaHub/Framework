@@ -331,6 +331,23 @@ namespace Framework::Voice {
         }
     }
 
+    void VoiceServer::SetPlayerMuted(uint64_t guid, bool muted) {
+        const std::lock_guard lock(_mutex);
+        _router.SetPlayerMuted(guid, muted);
+        InvalidateRecipients();
+    }
+
+    void VoiceServer::SetPlayerDeaf(uint64_t guid, bool deaf) {
+        const std::lock_guard lock(_mutex);
+        _router.SetPlayerDeaf(guid, deaf);
+        InvalidateRecipients();
+    }
+
+    void VoiceServer::ApplyChanges() {
+        const std::lock_guard lock(_mutex);
+        PublishRelayTable();
+    }
+
     void VoiceServer::SetPlayerTier(uint64_t guid, VoiceTier tier) {
         const std::lock_guard lock(_mutex);
         if (tier >= VoiceTier::Count || _router.GetPlayerTier(guid) == tier) {

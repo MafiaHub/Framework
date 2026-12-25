@@ -23,6 +23,7 @@ set(FRAMEWORK_SRC
     src/utils/streamed_assets/pak_archive.cpp
     src/utils/streamed_assets/policy.cpp
     src/utils/streamed_assets/transfer.cpp
+    src/utils/owner_only_file.cpp
     src/utils/path.cpp
     src/utils/safe_string.cpp
     src/utils/url_protocol.cpp
@@ -73,6 +74,24 @@ set(FRAMEWORK_SRC
     src/scripting/resource/resource_manager.cpp
     src/scripting/resource/resource_packager.cpp
 
+    # Off unless an integration is told to turn them on; docs/devtools.md
+    src/devtools/dev_server.cpp
+    src/devtools/devtools.cpp
+    src/devtools/ecs_commands.cpp
+    src/devtools/event_commands.cpp
+    src/devtools/event_log.cpp
+    src/devtools/instance_file.cpp
+    src/devtools/process_commands.cpp
+    src/devtools/reflection.cpp
+    src/devtools/registry.cpp
+    src/devtools/replication_commands.cpp
+    src/devtools/sample_window.cpp
+    src/devtools/script_commands.cpp
+    src/devtools/script_errors.cpp
+    src/devtools/text.cpp
+    src/devtools/timing_commands.cpp
+    src/devtools/world_probe.cpp
+
     src/jobs/job_system.cpp
     src/jobs/io_tasks.cpp
 )
@@ -91,6 +110,12 @@ set(FRAMEWORK_SERVER_SRC
     src/integrations/server/client_package.cpp
     src/integrations/server/script_thread.cpp
     src/integrations/server/networking/engine.cpp
+    src/integrations/server/devtools/network_commands.cpp
+    src/integrations/server/devtools/server_devtools.cpp
+    src/integrations/server/devtools/session_commands.cpp
+    src/integrations/server/devtools/tick_commands.cpp
+    src/integrations/server/devtools/tick_control.cpp
+    src/integrations/server/devtools/voice_commands.cpp
 
     # JavaScript scripting (server module)
     src/integrations/server/scripting/module.cpp
@@ -121,6 +146,10 @@ set(FRAMEWORK_CLIENT_SRC
     src/integrations/client/masterlist_browser.cpp
     src/integrations/client/resource_packages.cpp
     src/integrations/client/networking/engine.cpp
+    src/integrations/client/devtools/client_commands.cpp
+    src/integrations/client/devtools/client_devtools.cpp
+    src/integrations/client/devtools/overlay_commands.cpp
+    src/integrations/client/devtools/simulated_speech.cpp
     src/integrations/client/ui/chat_box.cpp
 
     # JavaScript scripting (V8 engine for client)
@@ -332,7 +361,7 @@ macro(link_shared_deps target_name)
     endif()
 
     # Global libraries (v8/v8pp excluded - linked explicitly to scripting targets only)
-    target_link_libraries(${target_name} MafiaNet::MafiaNetStatic MafiaNet::flecs_static glm::glm spdlog::spdlog fmt::fmt cppfs::cppfs nlohmann_json::nlohmann_json sentry::sentry httplib OpenSSL::SSL OpenSSL::Crypto CURL::libcurl cxxopts::cxxopts function2::function2 semver Hash ftl Tracy::TracyClient physfs-static miniz::miniz)
+    target_link_libraries(${target_name} MafiaNet::MafiaNetStatic MafiaNet::flecs_static glm::glm spdlog::spdlog fmt::fmt cppfs::cppfs nlohmann_json::nlohmann_json nlohmann_json_schema_validator::validator sentry::sentry httplib OpenSSL::SSL OpenSSL::Crypto CURL::libcurl cxxopts::cxxopts function2::function2 semver Hash ftl Tracy::TracyClient physfs-static miniz::miniz)
 
     # Required libraries for windows
     if(WIN32)

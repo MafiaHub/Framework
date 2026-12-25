@@ -9,6 +9,10 @@
     "cxxopts",
     "function2",
     "glm",
+    {
+      "$comment": "Checks a devtools command's parameters against its JSON Schema (devtools/registry.h).",
+      "name": "json-schema-validator"
+    },
     "libsodium",
     "miniz",
     "nlohmann-json",

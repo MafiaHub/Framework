@@ -18,10 +18,12 @@
 #include <utils/error.h>
 #include <utils/result.h>
 
+#include "admission_stats.h"
 #include "asset_file_server.h"
 #include "asset_paks/asset_pak_builder.h"
 #include "client_package.h"
 #include "connection_gate.h"
+#include "devtools/tick_control.h"
 #include "http/webserver.h"
 #include "logging/logger.h"
 #include "networking/engine.h"
@@ -41,6 +43,7 @@
 #include "utils/config_schema.h"
 #include <mafianet/types.h>
 
+#include <devtools/devtools.h>
 #include <utils/crypto.h>
 #include <utils/fork_join_pool.h>
 #include <utils/lifecycle.h>
@@ -75,6 +78,14 @@ namespace cxxopts {
 } // namespace cxxopts
 
 namespace Framework::Integrations::Server {
+    struct ServerCommandSources;
+
+    // Chat lines received from players since the server started.
+    struct ChatStats {
+        std::atomic<uint64_t> lines {0};
+        std::atomic<uint64_t> commands {0};
+    };
+
     struct InstanceOptions {
         std::string modSlug;
         std::string modHelpText;
@@ -207,6 +218,16 @@ namespace Framework::Integrations::Server {
 
         bool enableSignals;
 
+        // Lets an agent on this machine inspect and change the running server, and run code in it
+        // (docs/devtools.md). For development: never on a server players use. --devtools turns it on
+        // too, and server.json cannot. Either only works in a build that has them: devtoolsFactory.
+        bool devtools = false;
+        // Integrations::Server::CreateDevtools (devtools/server_commands.h), in the mod's development builds. A
+        // program that never names it does not contain the devtools, whatever its command line says.
+        std::unique_ptr<Framework::Devtools::Devtools> (*devtoolsFactory)(const ServerCommandSources &) = nullptr;
+        // What the agent's tools for this server are named after; two running at once need two names.
+        std::string devtoolsName = "server";
+
         // update intervals and streaming
         struct WorldConfig {
             float tickInterval = 0.016667f;
@@ -267,6 +288,17 @@ namespace Framework::Integrations::Server {
         std::chrono::steady_clock::time_point _lastOverrunWarnAt {};
         double _overrunScriptsWaitedMs = 0.0;
         TickBreakdown _lastTick;
+
+        // Null unless InstanceOptions::devtools. _ticks is only used with them.
+        std::unique_ptr<Framework::Devtools::Devtools> _devtools;
+        TickControl _ticks;
+        AdmissionStats _admissionStats;
+        ChatStats _chatStats;
+        // Seconds, what the devtools set (tick.setRate); 0: WorldConfig::tickInterval holds. Read on every thread.
+        std::atomic<double> _tickIntervalOverride {0.0};
+        double GetTickInterval() const;
+        void SetTickInterval(double seconds);
+        void InitDevtools();
 
         InstanceOptions _opts;
 
@@ -349,7 +381,9 @@ namespace Framework::Integrations::Server {
         void AdmitSession(MafiaNet::RakNetGUID guid);
         // Runs once per tick, after scripting: acts on what the gate settled.
         void ApplyAdmissionDecisions();
-        void PublishClientAssets();
+        void RecordAdmission(uint64_t guid, const char *outcome, const std::string &reason = {});
+        // What could not be packaged, and why; the rest is served.
+        std::vector<ClientRepublish::Failure> PublishClientAssets();
         // What the asset file server serves: published name -> staged file. Kept so one resource
         // can be republished without rebuilding the rest.
         std::unordered_map<std::string, std::filesystem::path> _servedFiles;
@@ -381,16 +415,21 @@ namespace Framework::Integrations::Server {
         // Numbers the builds, so two of one resource never share the file they write.
         uint64_t _publishSerial = 0;
         static ClientPublish RunClientPublish(const ClientPublishJob &job, const AssetPakBuilder &paks);
-        void RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles);
+        // Why some of it could not be published; empty when all of it was.
+        std::string RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles);
         // After one resource (re)started at runtime: rebuilt alone on a background thread when nothing
         // else can have changed, and announced to clients once it is served; the whole set, at once,
         // otherwise.
         void RepublishClientResource(const std::string &name);
+        // Everything built and served again; clients are told about `restarted` and whatever else changed.
+        ClientRepublish RepublishEverything(const std::string &restarted = {});
         void FinishRepublish(const std::string &name, ClientPublish built);
-        // Tell connected clients a resource's files changed. Only after they are served.
-        void AnnounceResourceRefresh(const std::string &name);
-        // While everything is published again: what each resource's paks were before, to put back for a
-        // resource whose paks could not be rebuilt. Empty otherwise.
+        // Tell connected clients a resource's files changed. Only after they are served. False when there is nothing to
+        // tell: no client files, or none that could be packaged.
+        bool AnnounceResourceRefresh(const std::string &name);
+        // While everything is published again: what each resource's package and paks were before, to put back for a
+        // resource whose own could not be rebuilt. Empty otherwise.
+        std::unordered_map<std::string, std::pair<std::string, uint64_t>> _packagesBefore; // hash, size
         std::unordered_map<std::string, std::vector<Framework::Networking::RPC::AssetPakInfo>> _assetPaksBefore;
         // Resources being rebuilt in the background, and those that changed again meanwhile.
         std::unordered_set<std::string> _publishing;
@@ -401,6 +440,7 @@ namespace Framework::Integrations::Server {
         void BroadcastResourceRefresh(const std::string &name);
         // Tell connected clients to stop a client resource.
         void BroadcastResourceStop(const std::string &name);
+        void SendResourceStop(const Framework::Scripting::Resource &resource);
         void InitCommandListener();
         bool LoadConfigFromJSON();
         // Publish the replicated subset as this peer's session payload. Called once, before the
@@ -453,6 +493,12 @@ namespace Framework::Integrations::Server {
         // warnings print it.
         const TickBreakdown &GetLastTickBreakdown() const {
             return _lastTick;
+        }
+
+        // To add the mod's own commands and events, in PostInit or PostScriptInit. Null when they are off, and
+        // the usual case.
+        Framework::Devtools::Devtools *GetDevtools() const {
+            return _devtools.get();
         }
 
         // Override what you need; this is the whole extension surface (no Set*Callback setters).

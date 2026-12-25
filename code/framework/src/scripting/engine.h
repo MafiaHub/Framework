@@ -104,6 +104,12 @@ namespace Framework::Scripting {
             return {};
         }
 
+        // The isolate a resource's scripts run in, null when it has none now; the engine's own where resources share one.
+        // For the thread that destroys runtimes, as above.
+        virtual v8::Isolate *GetResourceIsolate(const std::string &resourceName) const {
+            return GetIsolate();
+        }
+
         // Calls and values between runtimes; null for an engine whose resources share one.
         virtual FunctionReferences *GetFunctionReferences() const {
             return nullptr;

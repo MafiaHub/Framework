@@ -8,6 +8,7 @@
 
 #include "instance.h"
 
+#include "devtools/server_commands.h"
 #include "integrations/shared/scripting/state_bag_events.h"
 
 #include <scripting/resource/resource_packager.h>
@@ -22,10 +23,12 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include "core_modules.h"
 
@@ -58,6 +61,7 @@
 #include "utils/config_schema.h"
 #include "utils/path.h"
 #include "utils/profiler.h"
+#include "utils/string_utils.h"
 #include "utils/thread_budget.h"
 #include "utils/time.h"
 #include "utils/version.h"
@@ -88,6 +92,7 @@ namespace Framework::Integrations::Server {
 
         // What a player reads when the server refuses without a script having said anything.
         constexpr const char *kServerFullReason   = "The server is full.";
+        // Bytes of a chat line the devtools' event log keeps.
         constexpr const char *kUnidentifiedReason = "Your client could not be identified. Update it and try again.";
         constexpr double kTickHitchWarnIntervalMs = 1000.0;
 
@@ -338,6 +343,10 @@ namespace Framework::Integrations::Server {
         // Initialize command listener
         InitCommandListener();
 
+        if (_opts.devtools) {
+            InitDevtools();
+        }
+
         // Initialize mod subsystems
         PostInit();
 
@@ -378,6 +387,10 @@ namespace Framework::Integrations::Server {
             }
         });
 
+        if (_devtools) {
+            _devtools->Start();
+        }
+
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->flush();
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Host:\t{}", _opts.bindHost);
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Port:\t{}", _opts.bindPort);
@@ -391,6 +404,70 @@ namespace Framework::Integrations::Server {
         _initialized  = true;
         _shuttingDown = false;
         return {};
+    }
+
+    void Instance::InitDevtools() {
+        if (_opts.devtoolsFactory == nullptr) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("This build has no devtools: it was made without InstanceOptions::devtoolsFactory (docs/devtools.md)");
+            return;
+        }
+        const auto replication = [this] {
+            return _networkingEngine->GetNetworkServer()->GetReplicationManager();
+        };
+        const ServerCommandSources sources {.options = _opts,
+            .ticks                                   = _ticks,
+            .network                                 = *_networkingEngine->GetNetworkServer(),
+            .voice                                   = _voiceServer,
+            .gate                                    = _connectionGate,
+            .admissions                              = _admissionStats,
+            .chat                                    = _chatStats,
+            .files                                   = _assetFileServer,
+            .replication                             = replication,
+            .resources =
+                [this] {
+                    return _scriptingModule->GetResourceManager();
+                },
+            .engine =
+                [this] {
+                    return _scriptingModule->GetEngine();
+                },
+            .clientEventsDropped =
+                [this] {
+                    return ClientEventsDropped();
+                },
+            .tickInterval =
+                [this] {
+                    return GetTickInterval();
+                },
+            .setTickInterval =
+                [this](double seconds) {
+                    SetTickInterval(seconds);
+                },
+            .spawned =
+                [this](uint64_t guid) {
+                    const std::lock_guard guard(_connectionsMutex);
+                    return _readyPlayerGuids.contains(guid);
+                },
+            .offer =
+                [this] {
+                    return DescribeClientResources();
+                },
+            .refreshOffer =
+                [this] {
+                    return RepublishEverything();
+                }};
+        _devtools = _opts.devtoolsFactory(sources);
+    }
+
+    double Instance::GetTickInterval() const {
+        const double set = _tickIntervalOverride;
+        return set > 0.0 ? set : _opts.worldConfig.tickInterval;
+    }
+
+    void Instance::SetTickInterval(double seconds) {
+        _tickIntervalOverride = seconds;
+        CoreModules::SetTickInterval(seconds);
+        _scriptThread->SetTickInterval(seconds);
     }
 
     std::string Instance::InitScripting(Framework::Networking::Replication::ReplicationManager *replication) {
@@ -474,6 +551,10 @@ namespace Framework::Integrations::Server {
             }
         });
 
+        if (_devtools) {
+            _devtools->Observe(*_scriptingModule->GetResourceManager());
+        }
+
         // Start all resources (ES modules load asynchronously via normal Update cycle)
         auto startResult = _scriptingModule->GetResourceManager()->StartAll();
         if (!startResult) {
@@ -537,6 +618,10 @@ namespace Framework::Integrations::Server {
             FW_PROFILE_SCOPE_N("Server::Commands");
             _commandListener->Update();
         }
+        if (_devtools) {
+            FW_PROFILE_SCOPE_N("Server::Devtools");
+            _devtools->ServiceScripts();
+        }
     }
 
     void Instance::InitEndpoints() {
@@ -577,7 +662,9 @@ namespace Framework::Integrations::Server {
                 {"pending-connections-per-address", "Of the waiting connections, how many one IP address may hold; 0 for no bound", cxxopts::value<int32_t>()},
                 {"package-secret", "Secret the resource package key is derived from; defaults to the server token", cxxopts::value<std::string>()},
                 {"replication-threads", "Threads sharing the replication pass with the tick thread; -1 sizes them to the host, 0 uses none", cxxopts::value<int32_t>()},
-                {"background-threads", "Threads for blocking work taken off the tick thread; -1 sizes them to the host, 0 runs it inline", cxxopts::value<int32_t>()}, {"help", "Prints this help message", cxxopts::value<bool>()->default_value("false")}});
+                {"background-threads", "Threads for blocking work taken off the tick thread; -1 sizes them to the host, 0 runs it inline", cxxopts::value<int32_t>()},
+                {"devtools", "For development: let an agent on this machine inspect and change this server, and run code in it", cxxopts::value<bool>()},
+                {"devtools-name", "What the agent's tools for this server are named after", cxxopts::value<std::string>()->default_value(opts.devtoolsName)}, {"help", "Prints this help message", cxxopts::value<bool>()->default_value("false")}});
     }
 
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts) {
@@ -637,6 +724,8 @@ namespace Framework::Integrations::Server {
         read("package-secret", opts.packageSecret);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
+        read("devtools", opts.devtools);
+        read("devtools-name", opts.devtoolsName);
     }
 
     bool Instance::LoadConfigFromJSON() {
@@ -779,6 +868,8 @@ namespace Framework::Integrations::Server {
 
         // A waiting request went away: the client gave up, or MafiaNet timed it out.
         net->SetOnSessionAbandonedCallback([this](MafiaNet::RakNetGUID guid) {
+            ++_admissionStats.abandoned;
+            RecordAdmission(guid.g, "abandoned");
             // The gate holds the handlers' promises: dropped where scripts run.
             PostToScripts([this, guid = guid.g] {
                 _connectionGate.Drop(guid);
@@ -792,7 +883,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Connection up for player guid {}, sending resource list", guid.g);
 
             Framework::Networking::RPC::ServerResources resources;
-            resources.tickRate = _opts.worldConfig.tickInterval;
+            resources.tickRate = static_cast<float>(GetTickInterval());
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
             resources.downloadToken = _assetFileServer.Grant(guid.g);
             resources.downloadUrl   = _opts.assetDownloadUrl;
@@ -818,6 +909,9 @@ namespace Framework::Integrations::Server {
             // identity, its voice state. Whoever OnPlayerConnect was called for is told, ready or not,
             // however the connection ended: MafiaNet names the player that left its roster with it.
             if (packet->playerId != MafiaNet::PlayerId {}) {
+                if (_devtools) {
+                    _devtools->Events().Record({.kind = "player.leave", .entity = net->GetReplicationManager()->GetViewerId(MafiaNet::ToPeerGuid(guid)), .player = guid.g, .data = {{"reason", static_cast<uint32_t>(reason)}}});
+                }
                 GuardOverride("OnPlayerDisconnect", guid.g, [&] {
                     OnPlayerDisconnect(MafiaNet::ToPeerGuid(guid), net->GetReplicationManager()->GetWorld());
                 });
@@ -851,6 +945,9 @@ namespace Framework::Integrations::Server {
             GuardOverride("OnPlayerReady", guid.g, [&] {
                 OnPlayerReady(MafiaNet::ToPeerGuid(guid), world);
             });
+            if (_devtools) {
+                _devtools->Events().Record({.kind = "player.ready", .entity = sender.Avatar(), .player = guid.g});
+            }
             Framework::Networking::RPC::ServerSpawnReady ready;
             net->SendRPC(ready, guid);
         });
@@ -911,6 +1008,9 @@ namespace Framework::Integrations::Server {
             GuardOverride("OnPlayerConnect", guid.g, [&] {
                 OnPlayerConnect(data, world);
             });
+            if (_devtools) {
+                _devtools->Events().Record({.kind = "player.join", .entity = sender.Avatar(), .player = guid.g, .data = {{"name", data.nickname}}});
+            }
 
             // Replication to the connection starts now, its interest centred on the avatar the override
             // registered as its viewer (ReplicationManager::SetViewer).
@@ -934,6 +1034,12 @@ namespace Framework::Integrations::Server {
             const uint64_t senderId = sender.Avatar();
             if (senderId == 0) {
                 return;
+            }
+            ++(payload.text.front() == '/' ? _chatStats.commands : _chatStats.lines);
+            if (_devtools) {
+                std::string text = payload.text;
+                Utils::StringUtils::TruncateUtf8(text, Framework::Devtools::EventLog::kMaxPlayerText);
+                _devtools->Events().Record({.kind = "chat.said", .entity = senderId, .player = sender.Connection().g, .data = {{"text", std::move(text)}}});
             }
             HandleIncomingChat(senderId, payload.text, world);
         });
@@ -1001,12 +1107,14 @@ namespace Framework::Integrations::Server {
         // Its address before anything else, malformed requests included, so one address cannot spend
         // the checks below or fill what they remember. Refused quietly: a flood is not worth a log line each.
         if (!_accountProofs->Admit(net->GetAddress(guid))) {
+            ++_admissionStats.rateLimited;
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Refusing a connection request from guid {}: its address asked too often", guid.g);
             net->RejectSession(guid, Framework::Networking::AccountProofVerifier::RefusalFor(Framework::Networking::AccountProofResult::RateLimited, {}, now).c_str());
             return;
         }
 
         if (!request) {
+            ++_admissionStats.badIdentity;
             // Not a framework client of this protocol: there is nobody to ask playerConnecting about.
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Refusing a connection request from {} that carried no identity", guid.g);
             net->RejectSession(guid, kUnidentifiedReason);
@@ -1017,6 +1125,7 @@ namespace Framework::Integrations::Server {
         // the signature covers. Nothing about a request that fails is worth a script's time.
         const auto accountProof = _accountProofs->Verify(*request, now);
         if (accountProof != Framework::Networking::AccountProofResult::Valid) {
+            ++_admissionStats.badIdentity;
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Refusing a connection request from guid {}: account proof failed ({})", guid.g, static_cast<int>(accountProof));
             net->RejectSession(guid, Framework::Networking::AccountProofVerifier::RefusalFor(accountProof, *request, now).c_str());
             return;
@@ -1050,6 +1159,9 @@ namespace Framework::Integrations::Server {
         net->SetPeerIdentity(guid, identity);
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} account {} is connecting", identity.name, guid.g, Framework::Networking::AccountIdOf(identity.publicKey));
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "admission.request", .player = guid.g, .data = {{"name", identity.name}, {"address", net->GetAddress(guid)}}});
+        }
         // playerConnecting is raised where scripts run; the request waits in MafiaNet's pool meanwhile.
         PostToScripts([this, guid, identity, address = net->GetAddress(guid)] {
             if (!_connectionGate.Begin(guid, identity, address)) {
@@ -1068,13 +1180,28 @@ namespace Framework::Integrations::Server {
         if (worldFull || connectionsFull) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: the server is full", guid.g);
             net->RejectSession(guid, kServerFullReason);
+            ++_admissionStats.full;
+            RecordAdmission(guid.g, "full");
             return;
         }
         // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
         // refuses it the same way as above instead.
-        if (net->AcceptSession(guid) == MafiaNet::SessionAcceptResult::Full) {
+        const MafiaNet::SessionAcceptResult accepted = net->AcceptSession(guid);
+        if (accepted == MafiaNet::SessionAcceptResult::Accepted) {
+            ++_admissionStats.admitted;
+            RecordAdmission(guid.g, "admitted");
+        }
+        else if (accepted == MafiaNet::SessionAcceptResult::Full) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
             net->RejectSession(guid, kServerFullReason);
+            ++_admissionStats.full;
+            RecordAdmission(guid.g, "full");
+        }
+    }
+
+    void Instance::RecordAdmission(uint64_t guid, const char *outcome, const std::string &reason) {
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "admission.decision", .player = guid, .data = {{"outcome", outcome}, {"reason", reason}}});
         }
     }
 
@@ -1083,11 +1210,24 @@ namespace Framework::Integrations::Server {
         _connectionGate.Collect(_admissionDecisions);
         auto *net = _networkingEngine->GetNetworkServer();
         for (const AdmissionDecision &decision : _admissionDecisions) {
-            if (decision.admitted) {
+            if (decision.outcome == AdmissionOutcome::Admitted) {
                 AdmitSession(decision.guid);
+                continue;
             }
-            else {
-                net->RejectSession(decision.guid, decision.reason);
+            net->RejectSession(decision.guid, decision.reason);
+            switch (decision.outcome) {
+            case AdmissionOutcome::HandlerFailed:
+                ++_admissionStats.handlerFailed;
+                RecordAdmission(decision.guid.g, "handlerFailed", decision.reason);
+                break;
+            case AdmissionOutcome::TimedOut:
+                ++_admissionStats.timedOut;
+                RecordAdmission(decision.guid.g, "timedOut", decision.reason);
+                break;
+            default:
+                ++_admissionStats.refused;
+                RecordAdmission(decision.guid.g, "refused", decision.reason);
+                break;
             }
         }
     }
@@ -1165,11 +1305,12 @@ namespace Framework::Integrations::Server {
         return (std::filesystem::path(assetsPath).parent_path() / ".packages").string();
     }
 
-    void Instance::PublishClientAssets() {
+    std::vector<ClientRepublish::Failure> Instance::PublishClientAssets() {
+        std::vector<ClientRepublish::Failure> failures;
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Publishing client assets...");
         const auto scripting = GetScriptingModule();
         if (!scripting) {
-            return;
+            return failures;
         }
 
         // Containers are built once and shared by every client, so the key cannot be
@@ -1179,7 +1320,8 @@ namespace Framework::Integrations::Server {
         std::filesystem::create_directories(stagingDir, ec);
         if (ec) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not create the package staging directory '{}': {}", stagingDir, ec.message());
-            return;
+            failures.push_back({"", "could not create '" + stagingDir + "': " + ec.message()});
+            return failures;
         }
 
         // Derived, never stored: the key feeds the container bytes, so it must stay the same across restarts
@@ -1195,16 +1337,20 @@ namespace Framework::Integrations::Server {
             }
         }
 
+        // Kept aside, not dropped: a resource that cannot be rebuilt below goes on serving these.
+        _packagesBefore.clear();
+        for (const auto &[name, hash] : _packageHashes) {
+            _packagesBefore[name] = {hash, _packageSizes.at(name)};
+        }
         _packageHashes.clear();
         _packageSizes.clear();
         _servedFiles.clear();
-        // Kept aside, not dropped: a resource whose paks cannot be rebuilt below goes on serving these.
         _assetPaksBefore = std::move(_assetPaks);
         _assetPaks.clear();
 
         const auto resourceManager = scripting->GetResourceManager();
         if (!resourceManager) {
-            return;
+            return failures;
         }
 
         // Clients never receive these, so a client manifest must not depend on them.
@@ -1238,9 +1384,12 @@ namespace Framework::Integrations::Server {
         }
         size_t packagedFiles = 0;
         for (size_t i = 0; i < names.size(); ++i) {
-            RecordClientPublish(names[i], std::move(built[i]), packagedFiles);
+            if (std::string failure = RecordClientPublish(names[i], std::move(built[i]), packagedFiles); !failure.empty()) {
+                failures.push_back({names[i], std::move(failure)});
+            }
         }
         _assetPaksBefore.clear();
+        _packagesBefore.clear();
         // A rebuild still on its way was planned against the set this one just replaced.
         _publishAgain.insert(_publishing.begin(), _publishing.end());
 
@@ -1253,6 +1402,7 @@ namespace Framework::Integrations::Server {
         }
         _assetFileServer.Publish(_servedFiles);
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Asset file server ready with {} encrypted resource packages ({} files) and {} resource(s) shipping asset paks", _packageHashes.size(), packagedFiles, _assetPaks.size());
+        return failures;
     }
 
     std::set<std::string> Instance::CollectServerOnlyResources() const {
@@ -1324,14 +1474,19 @@ namespace Framework::Integrations::Server {
         return built;
     }
 
-    void Instance::RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles) {
+    std::string Instance::RecordClientPublish(const std::string &name, ClientPublish built, size_t &packagedFiles) {
+        std::string failure;
         if (built.wantsPackage) {
             ClientPackage &package = built.package;
-            if (!package.built) {
+            if (!package.built || !CommitClientPackage(package)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not package client resource '{}': {}", name, package.error);
-            }
-            else if (!CommitClientPackage(package)) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not write package '{}'", package.served.string());
+                failure = package.error;
+                // Only while its bytes are what they were: replacing the file may be what failed, half way.
+                const std::filesystem::path served = std::filesystem::path(GetPackageStagingDir()) / (name + Framework::Utils::Package::kExtension);
+                if (const auto before = _packagesBefore.find(name); before != _packagesBefore.end() && Framework::Utils::Crypto::Sha256FileHex(Framework::Utils::PathToUtf8(served)) == before->second.first) {
+                    _servedFiles[name + Framework::Utils::Package::kExtension] = served;
+                    std::tie(_packageHashes[name], _packageSizes[name])        = before->second;
+                }
             }
             else {
                 _servedFiles[name + Framework::Utils::Package::kExtension] = package.served;
@@ -1343,12 +1498,14 @@ namespace Framework::Integrations::Server {
         }
 
         if (!_opts.assetPakPolicy) {
-            return;
+            return failure;
         }
         // Nothing to adopt, and no reason to drop what was built last time. A hot reload left it published; a full
         // publish set it aside, and it is put back here, for the paks that are still on disk.
         if (built.paksFailed) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("The asset paks of '{}' were not rebuilt; clients keep the ones published before", name);
+            failure += failure.empty() ? "" : "; ";
+            failure += "its asset paks could not be built, and clients keep the ones published before (the log says why)";
             if (const auto before = _assetPaksBefore.find(name); before != _assetPaksBefore.end()) {
                 std::vector<Framework::Networking::RPC::AssetPakInfo> kept;
                 for (const auto &pak : before->second) {
@@ -1363,11 +1520,11 @@ namespace Framework::Integrations::Server {
                     _assetPaks[name] = std::move(kept);
                 }
             }
-            return;
+            return failure;
         }
         if (!built.wantsPaks) {
             _assetPakBuilder.Forget(name);
-            return;
+            return failure;
         }
         std::vector<Framework::Networking::RPC::AssetPakInfo> paks = _assetPakBuilder.Adopt(name, std::move(built.paks));
         for (auto &pak : paks) {
@@ -1377,6 +1534,59 @@ namespace Framework::Integrations::Server {
         if (!paks.empty()) {
             _assetPaks[name] = std::move(paks);
         }
+        return failure;
+    }
+
+    ClientRepublish Instance::RepublishEverything(const std::string &restarted) {
+        // This can change what resources that did not restart ship: their manifests drop or gain dependencies with
+        // the server-only set, and their files may have been edited. Clients are told about each one that changed.
+        const auto *manager = _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
+        // Of those that run: clients have no other, and hear of one that starts when it does.
+        const auto offered = [this, manager] {
+            std::map<std::string, std::string> resources;
+            for (const auto &[name, hash] : _packageHashes) {
+                resources[name] = hash;
+            }
+            for (const auto &[name, paks] : _assetPaks) {
+                for (const auto &pak : paks) {
+                    resources[name] += ' ' + pak.lane + ':' + pak.sha256;
+                }
+            }
+            std::erase_if(resources, [manager](const auto &entry) {
+                const auto *resource = manager != nullptr ? manager->GetResource(entry.first) : nullptr;
+                return resource == nullptr || !resource->IsRunning();
+            });
+            return resources;
+        };
+        const auto before = offered();
+        ClientRepublish outcome;
+        outcome.failed   = PublishClientAssets();
+        const auto after = offered();
+        for (const auto &[name, files] : after) {
+            const auto was = before.find(name);
+            if (name != restarted && (was == before.end() || was->second != files)) {
+                outcome.changed.push_back(name);
+            }
+        }
+        const auto failed = [&outcome](const std::string &name) {
+            return std::ranges::contains(outcome.failed, name, &ClientRepublish::Failure::name);
+        };
+        // One that shipped nothing but asset paks, and has none left. One that could not be built is no such: its
+        // clients keep what they have.
+        for (const auto &[name, files] : before) {
+            const auto *resource = manager->GetResource(name);
+            if (name != restarted && !after.contains(name) && !failed(name) && !resource->GetManifest().GetMafiaHubConfig().HasClientContent()) {
+                SendResourceStop(*resource);
+                outcome.stopped.push_back(name);
+            }
+        }
+        if (!restarted.empty()) {
+            outcome.changed.insert(outcome.changed.begin(), restarted);
+        }
+        std::erase_if(outcome.changed, [this](const std::string &name) {
+            return !AnnounceResourceRefresh(name);
+        });
+        return outcome;
     }
 
     void Instance::RepublishClientResource(const std::string &name) {
@@ -1385,17 +1595,7 @@ namespace Framework::Integrations::Server {
         // A manifest edit that moved a resource in or out of the server-only set changes what other
         // packages may depend on; so does a first publish that never happened.
         if (!resourceManager || !_packageKeyReady || CollectServerOnlyResources() != _serverOnlyResources) {
-            // Publishing everything again can change packages of resources that did not restart: their manifests
-            // drop or gain dependencies with the server-only set. Clients are told about each one that changed.
-            const std::unordered_map<std::string, std::string> before = _packageHashes;
-            PublishClientAssets();
-            AnnounceResourceRefresh(name);
-            for (const auto &[other, hash] : _packageHashes) {
-                const auto was = before.find(other);
-                if (other != name && (was == before.end() || was->second != hash)) {
-                    AnnounceResourceRefresh(other);
-                }
-            }
+            RepublishEverything(name);
             return;
         }
 
@@ -1513,22 +1713,22 @@ namespace Framework::Integrations::Server {
         RepublishClientResource(resource->GetName());
     }
 
-    void Instance::AnnounceResourceRefresh(const std::string &name) {
+    bool Instance::AnnounceResourceRefresh(const std::string &name) {
         const auto *resource = _scriptingModule ? _scriptingModule->GetResourceManager()->GetResource(name) : nullptr;
         const auto net       = _networkingEngine ? _networkingEngine->GetNetworkServer() : nullptr;
         if (!resource || !net) {
-            return;
+            return false;
         }
 
         // Only resources with a client entry point or asset paks need a client-side refresh.
         const bool scripts = resource->GetManifest().GetMafiaHubConfig().HasClientContent();
         const bool assets  = _assetPaks.contains(resource->GetName());
         if (!scripts && !assets) {
-            return;
+            return false;
         }
         if (scripts && !_packageHashes.contains(resource->GetName())) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Not broadcasting refresh of '{}': packaging failed", name);
-            return;
+            return false;
         }
 
         Framework::Networking::RPC::ResourceRefresh refresh;
@@ -1536,6 +1736,7 @@ namespace Framework::Integrations::Server {
         net->BroadcastRPC(refresh);
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting hot-reload of resource '{}' to clients", name);
+        return true;
     }
 
     void Instance::BroadcastResourceStop(const std::string &name) {
@@ -1563,11 +1764,15 @@ namespace Framework::Integrations::Server {
         }
 
         // No streamer rebuild: stopping ships no files.
-        Framework::Networking::RPC::ResourceStop stop;
-        stop.resources.push_back({resource->GetName(), resource->GetVersion()});
-        net->BroadcastRPC(stop);
+        SendResourceStop(*resource);
+    }
 
-        Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting stop of resource '{}' to clients", name);
+    void Instance::SendResourceStop(const Framework::Scripting::Resource &resource) {
+        Framework::Networking::RPC::ResourceStop stop;
+        stop.resources.push_back({resource.GetName(), resource.GetVersion()});
+        _networkingEngine->GetNetworkServer()->BroadcastRPC(stop);
+
+        Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting stop of resource '{}' to clients", resource.GetName());
     }
 
     void Instance::InitCommandListener() {
@@ -1811,6 +2016,14 @@ namespace Framework::Integrations::Server {
         if (_voiceTalkingChanges.empty() && _voiceTierChanges.empty()) {
             return;
         }
+        if (_devtools) {
+            for (const Voice::TalkingChange &change : _voiceTalkingChanges) {
+                _devtools->Events().Record({.kind = "voice.talking", .player = change.guid, .data = {{"talking", change.talking}}});
+            }
+            for (const Voice::TierChange &change : _voiceTierChanges) {
+                _devtools->Events().Record({.kind = "voice.tier", .player = change.guid, .data = {{"tier", Voice::TierName(change.tier)}}});
+            }
+        }
 
         auto *engine          = _scriptingModule ? _scriptingModule->GetEngine() : nullptr;
         auto *resourceManager = _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
@@ -1880,6 +2093,10 @@ namespace Framework::Integrations::Server {
             _worldHeld = false;
         }
         _packetThread.Stop();
+        // A command in progress on the script thread may be waiting for the world too.
+        if (_devtools) {
+            _devtools->Stop();
+        }
 
         // As in Init(): this thread has the world until the script thread is gone.
         if (_scriptThread && !_worldHeld) {
@@ -1957,6 +2174,8 @@ namespace Framework::Integrations::Server {
         CoreModules::SetScriptingModule(nullptr);
         CoreModules::Reset();
 
+        _devtools.reset();
+
         Lifecycle::Shutdown();
 
         // Last: flush and tear down the async logging thread pool before static
@@ -1991,6 +2210,24 @@ namespace Framework::Integrations::Server {
             if (_scheduler) {
                 FW_PROFILE_SCOPE_N("Server::TickThreadTasks");
                 _scheduler->Drain();
+            }
+
+            // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
+            const auto endTick = [this, start] {
+                _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(GetTickInterval()));
+                // The world is the scripts' again until the next tick.
+                _worldHeld = false;
+                _scriptThread->UnlockWorld();
+            };
+
+            // Between two ticks, so a command sees what the last one left whole.
+            if (_devtools) {
+                FW_PROFILE_SCOPE_N("Server::Devtools");
+                _devtools->ServiceTick(_ticks.Count());
+                if (!_ticks.Take()) {
+                    endTick();
+                    return;
+                }
             }
 
             // Voice frames are routed as they arrive, on MafiaNet's thread, and must see the worlds
@@ -2065,13 +2302,13 @@ namespace Framework::Integrations::Server {
             if (tickMs >= kTickHitchWarnMs) {
                 ++_suppressedHitches;
                 if (std::chrono::duration<double, std::milli>(end - _lastHitchWarnAt).count() >= kTickHitchWarnIntervalMs) {
-                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server tick took {:.0f} ms against a {:.0f} ms budget ({} slow tick(s) since the last warning): {}", tickMs, Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval), _suppressedHitches, tick.Describe());
+                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server tick took {:.0f} ms against a {:.0f} ms budget ({} slow tick(s) since the last warning): {}", tickMs, Utils::Time::SecondsToMs(GetTickInterval()), _suppressedHitches, tick.Describe());
                     _lastHitchWarnAt   = end;
                     _suppressedHitches = 0;
                 }
             }
 
-            const double budgetMs = Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval);
+            const double budgetMs = Utils::Time::SecondsToMs(GetTickInterval());
             if (tickMs > budgetMs) {
                 if (_overrunTicks++ == 0) {
                     _overrunSince = start;
@@ -2091,12 +2328,11 @@ namespace Framework::Integrations::Server {
                 _overrunScriptsWaitedMs = 0.0;
             }
 
-            // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
-            _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_opts.worldConfig.tickInterval));
+            if (_devtools) {
+                _ticks.Record(tick, budgetMs);
+            }
 
-            // The world is the scripts' again until the next tick.
-            _worldHeld = false;
-            _scriptThread->UnlockWorld();
+            endTick();
         }
         else {
             std::this_thread::sleep_until(_nextTick);

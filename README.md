@@ -145,7 +145,7 @@ Which part to raise:
 
 ## Documentation
 
-Design notes for individual systems live in [`docs/`](docs), for example [connection admission](docs/connection_admission.md), [RPC identifiers](docs/rpc_identifiers.md), [replication transport](docs/replication_transport.md), [the CEF subprocess](docs/cef_subprocess.md) and [resource hot reload](docs/resource_hot_reload.md).
+Design notes for individual systems live in [`docs/`](docs), for example [connection admission](docs/connection_admission.md), [RPC identifiers](docs/rpc_identifiers.md), [replication transport](docs/replication_transport.md), [the CEF subprocess](docs/cef_subprocess.md), [resource hot reload](docs/resource_hot_reload.md) and [the devtools](docs/devtools.md), which let an AI agent inspect a running server or client.
 
 ## Contributing
 

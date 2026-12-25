@@ -13,7 +13,9 @@
 #include <networking/rpc/rpc_identifier.h>
 
 #include "asset_downloader.h"
+#include "connection_state.h"
 #include "resource_packages.h"
+#include <devtools/devtools.h>
 #include <external/discord/wrapper.h>
 #include <external/imgui/wrapper.h>
 #include <utils/error.h>
@@ -111,6 +113,16 @@ namespace Framework::Integrations::Client {
 
         bool initRendererManually = false;
 
+        // Lets an agent on this machine inspect and change the running client, and run code in it
+        // (docs/devtools.md). For development builds: a mod must not let a player's setting or a server
+        // turn it on. Only works in a build that has them: devtoolsFactory.
+        bool devtools = false;
+        // Integrations::Client::CreateDevtools (devtools/client_commands.h), in the mod's development builds. A
+        // program that never names it does not contain the devtools.
+        std::unique_ptr<Framework::Devtools::Devtools> (*devtoolsFactory)(Instance &) = nullptr;
+        // What the agent's tools for this client are named after; two running at once need two names.
+        std::string devtoolsName = "client";
+
         // Crash reporting (Sentry). Empty DSN leaves it disabled; the value is project-specific.
         std::string sentryDSN;
         // Directory holding crashpad_handler(.exe); the Sentry cache is created beneath it.
@@ -142,37 +154,6 @@ namespace Framework::Integrations::Client {
         // ticket, typically). Empty when the connection was not given one.
         std::string ticket;
         uint32_t serverIDHash;
-    };
-
-    // On-connect asset transfer state, read off the HTTP downloader every networking tick.
-    struct AssetDownloadStatus {
-        bool downloading         = false;
-        float progress           = 0.0f; // 0..1 over the whole set
-        uint64_t bytesDownloaded = 0;
-        uint64_t bytesTotal      = 0;
-        uint32_t filesDownloaded = 0;
-        uint32_t filesTotal      = 0;
-        std::string currentFile;
-        // Recent throughput, smoothed over the last few seconds; 0 until bytes move.
-        uint64_t bytesPerSecond = 0;
-        // The server has no slot free and the download is waiting for one; queuePosition is how many
-        // peers stand ahead (0 is next), -1 when the server did not say.
-        bool waitingForSlot   = false;
-        int32_t queuePosition = -1;
-        // Transfers interrupted after moving bytes and resumed, over the whole set.
-        uint32_t cuts = 0;
-        // Why the download failed, for the player; empty while it runs or once it succeeded.
-        std::string failure;
-    };
-
-    // Observable stages of the connect handshake, for a mod's loading UI.
-    enum class ConnectionPhase {
-        Disconnected,
-        Connecting,
-        Authenticating,
-        Downloading,
-        Starting,
-        InGame,
     };
 
     enum class InitialAssetProcessingDecision {
@@ -308,6 +289,10 @@ namespace Framework::Integrations::Client {
         // Unconditional: no InstanceOptions switch. A client with no microphone degrades to
         // listen-only rather than opting out.
         Voice::VoiceClient _voiceClient;
+
+        // Null unless InstanceOptions::devtools.
+        std::unique_ptr<Framework::Devtools::Devtools> _devtools;
+        uint64_t _devtoolsTick  = 0;
         bool _voiceLocalTalking = false;
 
         // Runs after the voice pump, never from inside it: a handler is free to call back into Voice.
@@ -491,6 +476,12 @@ namespace Framework::Integrations::Client {
 
         Voice::VoiceClient &GetVoiceClient() {
             return _voiceClient;
+        }
+
+        // To add the mod's own commands and events, in PostInit or PostScriptInit. Null when they are off, and
+        // the usual case.
+        Framework::Devtools::Devtools *GetDevtools() const {
+            return _devtools.get();
         }
 
         External::Discord::Wrapper *GetPresence() const {

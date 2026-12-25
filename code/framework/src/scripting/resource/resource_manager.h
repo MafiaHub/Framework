@@ -250,6 +250,9 @@ namespace Framework::Scripting {
         void AddOnResourceStopped(ResourceEventCallback callback);
         void AddOnResourceError(ResourceErrorCallback callback);
         void AddOnResourceStateChanged(ResourceStateCallback callback);
+        // Every error of a resource's scripts: a failed start, a runtime error, a handler that threw or rejected. Most
+        // leave the resource running, which AddOnResourceError does not hear of. Called on the thread scripts run on.
+        void AddOnScriptError(ResourceErrorCallback callback);
 
         // JS Engine Access
 
@@ -356,6 +359,9 @@ namespace Framework::Scripting {
          */
         size_t GetRunningResourceCount() const;
 
+        // Logs an error a resource's script raised and tells the AddOnScriptError listeners. A null manager only logs.
+        static void ReportScriptError(const ResourceManager *manager, const std::string &resourceName, const std::string &error);
+
         /**
          * Handle a runtime error in a resource, by its manifest's errorBehavior: "stop" and "restart" stop it the way
          * StopResource does, dependents first ("restart" brings them back with it); "continue" only logs it. An error
@@ -430,6 +436,7 @@ namespace Framework::Scripting {
         void FireOnResourceStopped(const std::string &name);
         void FireOnResourceError(const std::string &name, const std::string &error);
         void FireOnResourceStateChanged(const std::string &name, ResourceState oldState, ResourceState newState);
+        void FireOnScriptError(const std::string &name, const std::string &error) const;
 
         // Compute topological sort for load order
         std::vector<std::string> ComputeLoadOrder() const;
@@ -480,6 +487,7 @@ namespace Framework::Scripting {
         std::vector<ResourceEventCallback> _onResourceStopped;
         std::vector<ResourceErrorCallback> _onResourceError;
         std::vector<ResourceStateCallback> _onResourceStateChanged;
+        std::vector<ResourceErrorCallback> _onScriptError;
 
         // Current resource context
         std::string _currentResourceContext;

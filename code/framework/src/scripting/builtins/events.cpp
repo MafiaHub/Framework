@@ -67,6 +67,18 @@ namespace Framework::Scripting::Builtins {
         }
 
         CancelPendingCallbacks();
+
+        // Handlers of an emission nobody waited on may settle later, and their rejections are still logged.
+        std::scoped_lock lock(_waitingEmissionsMutex);
+        for (const auto &[key, emission] : _waitingEmissions) {
+            if (emission->owner == this) {
+                emission->owner = nullptr;
+            }
+        }
+    }
+
+    const ResourceManager *Events::Manager() const {
+        return _callbackContext ? _callbackContext->resourceManager : nullptr;
     }
 
     void Events::CancelPendingCallbacks() {
@@ -560,7 +572,7 @@ namespace Framework::Scripting::Builtins {
                 // FormatV8Exception pulls the JS stack trace when available and otherwise falls back to
                 // "<message>\n    at <file>:<line>:<col>", so the script author sees where the throw happened.
                 std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
-                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Event '{}' handler error: {}", logContext, eventName, errorStr);
+                ResourceManager::ReportScriptError(Manager(), logContext, fmt::format("Event '{}' handler error: {}", eventName, errorStr));
                 pending()->failures.emplace_back(i, v8::Global<v8::Value>(isolate, tryCatch.Exception()));
                 tryCatch.Reset();
                 continue;
@@ -634,7 +646,7 @@ namespace Framework::Scripting::Builtins {
         if (rejected) {
             const auto &watched         = emission->watched[words[1]];
             v8::Local<v8::Value> reason = info.Length() > 0 ? info[0] : v8::Undefined(isolate).As<v8::Value>();
-            LogHandlerRejection(isolate, context, watched.resource, emission->eventName, reason);
+            LogHandlerRejection(isolate, context, emission->owner != nullptr ? emission->owner->Manager() : nullptr, watched.resource, emission->eventName, reason);
             // Kept only for an emitter still waiting: a cancelled emission or one nobody waits on aggregates nothing.
             if (!emission->resolver.IsEmpty()) {
                 emission->failures.emplace_back(watched.handler, v8::Global<v8::Value>(isolate, reason));
@@ -685,7 +697,7 @@ namespace Framework::Scripting::Builtins {
         }
     }
 
-    void Events::LogHandlerRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, const std::string &resourceName, const std::string &eventName, v8::Local<v8::Value> reason) {
+    void Events::LogHandlerRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, const ResourceManager *manager, const std::string &resourceName, const std::string &eventName, v8::Local<v8::Value> reason) {
         // A reason's stack getter or toString can throw; contain it here.
         v8::TryCatch tryCatch(isolate);
 
@@ -698,7 +710,7 @@ namespace Framework::Scripting::Builtins {
         if (text.empty()) {
             text = ToUtf8(isolate, reason);
         }
-        Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Event '{}' handler error: {}", resourceName, eventName, text.empty() ? "Unknown error in event handler" : text);
+        ResourceManager::ReportScriptError(manager, resourceName, fmt::format("Event '{}' handler error: {}", eventName, text.empty() ? "Unknown error in event handler" : text));
     }
 
     void Events::RemovePendingCallback(PendingEmission *data) {
@@ -942,7 +954,7 @@ namespace Framework::Scripting::Builtins {
 
             if (tryCatch.HasCaught()) {
                 std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
-                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Event '{}' handler error: {}", logContext, eventName, errorStr);
+                ResourceManager::ReportScriptError(Manager(), logContext, fmt::format("Event '{}' handler error: {}", eventName, errorStr));
                 tryCatch.Reset();
                 continue;
             }

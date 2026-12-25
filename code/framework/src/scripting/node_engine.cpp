@@ -990,6 +990,11 @@ namespace Framework::Scripting {
         return _runtime->GetContext();
     }
 
+    v8::Isolate *NodeEngine::GetResourceIsolate(const std::string &resourceName) const {
+        const NodeRuntime *runtime = GetResourceRuntime(resourceName);
+        return runtime != nullptr ? runtime->GetIsolate() : nullptr;
+    }
+
     bool NodeEngine::CreateResourceRuntime(const std::string &resourceName) {
         if (!_initialized) {
             _lastError = "Engine not initialized";

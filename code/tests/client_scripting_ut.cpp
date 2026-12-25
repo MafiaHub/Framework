@@ -286,6 +286,112 @@ MODULE(client_scripting, {
         vfs.Unmount("promise-failure.zip");
         vfs.Unmount("healthy.zip");
     });
+    IT("reports every error of a client resource, and stops it once", {
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.Init(nullptr), true);
+        Framework::Utils::Package::Writer writer;
+        writer.Add("package.json", R"({"name":"twice","version":"1.0.0","mafiahub":{"clientScripts":["client.js"]}})");
+        writer.Add("client.js", "setTimeout(() => { throw Error('thrown'); }, 0); setTimeout(() => { Promise.reject(Error('first')); Promise.reject(Error('second')); }, 0);");
+        std::string blob;
+        std::string zip;
+        std::string error;
+        EQUALS(writer.Build(nullptr, blob) && Framework::Utils::Package::Open(blob, nullptr, zip, error), true);
+        EQUALS(vfs.MountMemory(std::move(zip), "twice.zip", Framework::Utils::Vfs::ResourcePath("twice"), error), true);
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::ResourceManagerConfig config;
+            config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
+            config.isClient      = true;
+            Framework::Scripting::ResourceManager manager(&engine, config);
+            std::string reported;
+            int stopped = 0;
+            Framework::Logging::GetInstance()->PauseLogging(false);
+            Framework::Logging::GetInstance()->RecordLines(100);
+            manager.AddOnScriptError([&](const std::string &, const std::string &message) {
+                reported += message.find("thrown") != std::string::npos ? "thrown " : message.find("first") != std::string::npos ? "first " : message.find("second") != std::string::npos ? "second " : "other ";
+            });
+            manager.AddOnResourceError([&](const std::string &, const std::string &) {
+                ++stopped;
+            });
+            EQUALS(manager.DiscoverResources(), 1u);
+            EQUALS(static_cast<bool>(manager.StartAll()), true);
+            for (int i = 0; i < 4; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                engine.Tick();
+            }
+            STREQUALS(reported.c_str(), "thrown first second ");
+            // Lines are recorded on the logging thread.
+            size_t lines        = 0;
+            size_t repeated     = 0;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            do {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                lines    = 0;
+                repeated = 0;
+                for (const char *text : {"thrown", "first", "second"}) {
+                    bool truncated    = false;
+                    const size_t with = Framework::Logging::GetInstance()->GetRecords(10, [text](const Framework::Logging::LogRecord &line) {
+                        return line.message.find(text) != std::string::npos;
+                    }, truncated).size();
+                    lines += with > 0 ? 1 : 0;
+                    repeated += with > 1 ? 1 : 0;
+                }
+            } while (lines < 3 && std::chrono::steady_clock::now() < deadline);
+            EQUALS(lines, size_t {3});
+            EQUALS(repeated, size_t {0});
+            Framework::Logging::GetInstance()->RecordLines(0);
+            Framework::Logging::GetInstance()->PauseLogging(true);
+            EQUALS(stopped, 1);
+            manager.StopAll();
+        }
+        engine.Shutdown();
+        vfs.Unmount("twice.zip");
+    });
+    IT("spares a client resource restarted while its last run's error waited", {
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.Init(nullptr), true);
+        const auto mount = [&](const std::string &name, const std::string &script) {
+            Framework::Utils::Package::Writer writer;
+            writer.Add("package.json", R"({"name":")" + name + R"(","version":"1.0.0","mafiahub":{"clientScripts":["client.js"]}})");
+            writer.Add("client.js", script);
+            std::string blob;
+            std::string zip;
+            std::string error;
+            return writer.Build(nullptr, blob) && Framework::Utils::Package::Open(blob, nullptr, zip, error) && vfs.MountMemory(std::move(zip), name + ".zip", Framework::Utils::Vfs::ResourcePath(name), error);
+        };
+        EQUALS(mount("a-fails", "setTimeout(() => { throw Error('mine'); }, 0);"), true);
+        EQUALS(mount("b-restarted", "if (!globalThis.ranBefore) { globalThis.ranBefore = true; setTimeout(() => { throw Error('old'); }, 0); }"), true);
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        {
+            Framework::Scripting::ResourceManagerConfig config;
+            config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
+            config.isClient      = true;
+            Framework::Scripting::ResourceManager manager(&engine, config);
+            std::string reported;
+            manager.AddOnScriptError([&](const std::string &name, const std::string &) {
+                reported += name + " ";
+            });
+            manager.AddOnResourceError([&](const std::string &name, const std::string &) {
+                if (name == "a-fails") {
+                    (void)manager.RestartResource("b-restarted");
+                }
+            });
+            EQUALS(manager.DiscoverResources(), 2u);
+            EQUALS(static_cast<bool>(manager.StartAll()), true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            engine.Tick();
+            STREQUALS(reported.c_str(), "a-fails b-restarted ");
+            EQUALS(manager.GetResourceState("b-restarted") == Framework::Scripting::ResourceState::Running, true);
+            manager.StopAll();
+        }
+        engine.Shutdown();
+        vfs.Unmount("a-fails.zip");
+        vfs.Unmount("b-restarted.zip");
+    });
     IT("keeps a module's require valid after its resource is restarted", {
         auto &vfs = Framework::Utils::Vfs::Get();
         EQUALS(vfs.Init(nullptr), true);
@@ -519,7 +625,7 @@ MODULE(client_scripting, {
             return vfs.MountMemory(std::move(zip), name + ".zip", Framework::Utils::Vfs::ResourcePath(name), error);
         };
         // Started in name order, so the pass runs a-clearer, b-stopper, c-bystander.
-        EQUALS(mount("a-clearer", "globalThis.cleared = []; setInterval(() => { cleared.push('interval'); endResource('a-clearer', false); }, 1); setTimeout(() => cleared.push('timeout'), 0);"), true);
+        EQUALS(mount("a-clearer", "globalThis.cleared = []; setTimeout(() => { throw Error('thrown, then cleared'); }, 0); setInterval(() => { cleared.push('interval'); endResource('a-clearer', false); }, 1); setTimeout(() => cleared.push('timeout'), 0);"), true);
         EQUALS(mount("b-stopper", "globalThis.stopped = []; setInterval(() => { stopped.push('interval'); endResource('b-stopper', true); }, 1); setTimeout(() => stopped.push('timeout'), 0);"), true);
         EQUALS(mount("c-bystander", "globalThis.bystander = 0; setInterval(() => ++bystander, 1);"), true);
 
@@ -556,10 +662,25 @@ MODULE(client_scripting, {
             }
             EQUALS(manager.DiscoverResources(), 3u);
             EQUALS(static_cast<bool>(manager.StartAll()), true);
+            Framework::Logging::GetInstance()->PauseLogging(false);
+            Framework::Logging::GetInstance()->RecordLines(100);
             for (int pass = 0; pass < 3; ++pass) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 engine.Tick();
             }
+            // What it threw before is told all the same. Lines are recorded on the logging thread.
+            size_t told         = 0;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (told == 0 && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                bool truncated = false;
+                told           = Framework::Logging::GetInstance()->GetRecords(10, [](const Framework::Logging::LogRecord &line) {
+                    return line.message.find("thrown, then cleared") != std::string::npos;
+                }, truncated).size();
+            }
+            Framework::Logging::GetInstance()->RecordLines(0);
+            Framework::Logging::GetInstance()->PauseLogging(true);
+            EQUALS(told, size_t {1});
             EQUALS(engine.Execute("if (cleared.join() !== 'interval') throw Error('cleared: ' + cleared.join());"), true);
             EQUALS(engine.Execute("if (stopped.join() !== 'interval') throw Error('stopped: ' + stopped.join());"), true);
             EQUALS(engine.Execute("if (bystander !== 3) throw Error('bystander: ' + bystander);"), true);

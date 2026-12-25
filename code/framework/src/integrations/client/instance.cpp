@@ -52,6 +52,7 @@
 #include "utils/profiler.h"
 #include "utils/streamed_assets/pak_archive.h"
 #include "utils/streamed_assets/transfer.h"
+#include "utils/string_utils.h"
 #include "utils/time.h"
 #include "utils/version.h"
 #include "utils/vfs.h"
@@ -189,6 +190,13 @@ namespace Framework::Integrations::Client {
     } // namespace
 
     void Instance::DispatchReceivedChat(const Framework::Networking::RPC::ChatMessage &msg) {
+        if (_devtools) {
+            std::string author = msg.author;
+            std::string text   = msg.text;
+            Utils::StringUtils::TruncateUtf8(author, Framework::Devtools::EventLog::kMaxPlayerText);
+            Utils::StringUtils::TruncateUtf8(text, Framework::Devtools::EventLog::kMaxPlayerText);
+            _devtools->Events().Record({.kind = "chat.received", .entity = msg.senderNetworkId, .data = {{"author", std::move(author)}, {"text", std::move(text)}, {"color", msg.color}}});
+        }
         EmitChatMessageEvent(msg);
         if (_chatBox.IsVisible()) {
             _chatBox.AddMessage(msg.author, msg.text, msg.color);
@@ -311,6 +319,16 @@ namespace Framework::Integrations::Client {
             }
         }
 
+        // A client without networking has no loop of the Framework's to run commands on.
+        if (_opts.devtools && _networkingEngine) {
+            if (_opts.devtoolsFactory != nullptr) {
+                _devtools = _opts.devtoolsFactory(*this);
+            }
+            else {
+                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("This build has no devtools: it was made without InstanceOptions::devtoolsFactory (docs/devtools.md)");
+            }
+        }
+
         PostInit();
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->info("Mod subsystems initialized");
 
@@ -326,6 +344,12 @@ namespace Framework::Integrations::Client {
         Framework::Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Client has been initialized");
         _initialized = true;
         InitProtocolHandler();
+        if (_devtools) {
+            if (!_devtools->Start() && _webManager) {
+                // No devtools, no Chromium DevTools: for a browser that has not started yet.
+                _webManager->SetRemoteDebuggingPort(0);
+            }
+        }
         return {};
     }
 
@@ -460,6 +484,10 @@ namespace Framework::Integrations::Client {
     }
 
     void Instance::Shutdown() {
+        if (_devtools) {
+            _devtools->Stop();
+        }
+
         PreShutdown();
 
         Integrations::Shared::Scripting::ReleaseStateBagEvents(_stateBagEvents);
@@ -574,6 +602,11 @@ namespace Framework::Integrations::Client {
 
         FW_PROFILE_SCOPE_N("Client::Networking");
         _networkingEngine->Update();
+        // Scripts run on this thread too. Hosts pump only this while the game is loading.
+        if (_devtools) {
+            _devtools->ServiceTick(++_devtoolsTick);
+            _devtools->ServiceScripts();
+        }
         // Hosts pump only UpdateNetworking while the game is loading, and that is when downloads finish.
         PollAssetDownload();
         PollDeferredDownload();
@@ -615,6 +648,9 @@ namespace Framework::Integrations::Client {
             return;
         }
         _voiceLocalTalking = talking;
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "voice.talking", .data = {{"talking", talking}}});
+        }
 
         OnLocalVoiceStateChanged(talking);
 
@@ -757,17 +793,14 @@ namespace Framework::Integrations::Client {
             if (!sm || !sm->GetScriptingEngine() || !sm->GetScriptingEngine()->IsInitialized()) {
                 return;
             }
-            // Accumulate (deduped): one reload arrives as several RPCs and a
-            // single delta download covers them all; overwriting would drop all but the last.
+            // Accumulate: one reload arrives as several RPCs and a single delta download covers them all. Of a
+            // resource refreshed again meanwhile only the latest counts: what came before is no longer served.
             for (const auto &r : payload.resources) {
-                bool known = false;
-                for (const auto &e : _pendingRefreshResources) {
-                    if (e.name == r.name) {
-                        known = true;
-                        break;
-                    }
+                const auto known = std::ranges::find(_pendingRefreshResources, r.name, &Client::Scripting::ServerResourceInfo::name);
+                if (known != _pendingRefreshResources.end()) {
+                    *known = r;
                 }
-                if (!known) {
+                else {
                     _pendingRefreshResources.push_back(r);
                 }
             }
@@ -955,6 +988,9 @@ namespace Framework::Integrations::Client {
             return;
         }
         _connectionPhase = phase;
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "net.connection", .data = {{"phase", PhaseName(phase)}, {"reason", phase == ConnectionPhase::Disconnected ? _lastDisconnectionReason : std::string()}}});
+        }
         OnConnectionPhaseChanged(phase);
     }
 
@@ -1541,6 +1577,13 @@ namespace Framework::Integrations::Client {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Ignoring duplicate initial asset completion while generation {} is deferred", _deferredInitialAssetProcessingGeneration);
             return false;
         }
+        if (!success && _downloadStatus.failure.empty()) {
+            _downloadStatus.failure = "The server's files could not be downloaded.";
+        }
+        // Once for a download: one the mod deferred was recorded then, however its processing ends.
+        if (_devtools && !_resumingDeferredInitialAssetProcessing) {
+            _devtools->Events().Record({.kind = "delivery.finished", .data = {{"success", success}, {"failure", _downloadStatus.failure}}});
+        }
 
         const auto net = GetNetworkingEngine()->GetNetworkClient();
         if (success) {
@@ -1653,6 +1696,10 @@ namespace Framework::Integrations::Client {
 
                 PostScriptInit();
 
+                if (_devtools) {
+                    _devtools->Observe(*scriptingModule->GetResourceManager());
+                }
+
                 // Before anything is discovered or started. A package that fails verification is
                 // not a resource to skip: the server said it should run and its bytes are not what
                 // the server described, so the session is refused rather than left half-working.
@@ -1693,9 +1740,6 @@ namespace Framework::Integrations::Client {
         else {
             _deferredInitialAssetProcessingGeneration = 0;
             _resumingDeferredInitialAssetProcessing   = false;
-            if (_downloadStatus.failure.empty()) {
-                _downloadStatus.failure = "The server's files could not be downloaded.";
-            }
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("The asset download failed: {}", _downloadStatus.failure);
             // Before the disconnect, so the mod reads the reason off GetAssetDownloadStatus() while
             // the connection it belongs to is still the current one.

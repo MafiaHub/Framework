@@ -305,4 +305,11 @@ namespace Framework::Scripting {
             Request(*state);
         }
     }
+
+    void InterruptIsolates(v8::InterruptCallback callback, void *data) {
+        std::lock_guard lock(gIsolatesMutex);
+        for (const auto &[isolate, state] : gIsolates) {
+            isolate->RequestInterrupt(callback, data);
+        }
+    }
 } // namespace Framework::Scripting

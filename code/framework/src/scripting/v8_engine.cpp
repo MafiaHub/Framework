@@ -173,10 +173,8 @@ namespace Framework::Scripting {
         if (resourceName.empty()) {
             return;
         }
+        // The errors it still has waiting are of the run before, and will only be logged.
         ++_resourceGenerations[resourceName];
-        std::erase_if(_runtimeErrors, [&](const RuntimeError &error) {
-            return error.resource == resourceName;
-        });
         for (auto &[id, timer] : _timers) {
             if (timer->ownerResource == resourceName) {
                 RetireTimer(*timer);
@@ -428,10 +426,8 @@ namespace Framework::Scripting {
             v8::MaybeLocal<v8::Value> result = callback->Call(context, v8::Undefined(_isolate), static_cast<int>(args.size()), args.empty() ? nullptr : args.data());
 
             if (tryCatch.HasCaught()) {
-                std::string error = FormatV8Exception(_isolate, tryCatch, "Timer callback error");
-                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("{}", error);
-                if (!owner.empty())
-                    _runtimeErrors.push_back({owner, std::move(error), {}, generation});
+                // Logged with the others, by DispatchRuntimeErrors.
+                _runtimeErrors.push_back({owner, FormatV8Exception(_isolate, tryCatch, "Timer callback error"), {}, generation});
             }
 
             // Re-lookup: callback may have mutated _timers.
@@ -743,12 +739,24 @@ namespace Framework::Scripting {
         // Cleanup may execute JS and enqueue another failure for the next tick.
         auto errors = std::move(_runtimeErrors);
         _runtimeErrors.clear();
-        std::vector<std::string> reported;
+        // Those of no resource, or of a run that is over, are only logged; the others are as they are reported. Told
+        // apart first, for handling one error may end the run the next ones came from too.
+        std::erase_if(errors, [this](const auto &error) {
+            const bool reported = _resourceManager && !error.resource.empty() && error.generation == GetResourceGeneration(error.resource) && _resourceManager->GetResource(error.resource) != nullptr;
+            if (!reported) {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("{}", error.message);
+            }
+            return !reported;
+        });
+        std::vector<std::string> handled;
         for (const auto &error : errors) {
-            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("{}", error.message);
-            if (!_resourceManager || error.resource.empty() || error.generation != GetResourceGeneration(error.resource) || std::ranges::contains(reported, error.resource))
+            // A resource's first error stops it, or what its errorBehavior says; the others are only reported, as is one
+            // of a run that a listener ended meanwhile: the run that replaced it is not to pay for it.
+            if (std::ranges::contains(handled, error.resource) || error.generation != GetResourceGeneration(error.resource)) {
+                ResourceManager::ReportScriptError(_resourceManager, error.resource, "Runtime error: " + error.message);
                 continue;
-            reported.push_back(error.resource);
+            }
+            handled.push_back(error.resource);
             _resourceManager->HandleResourceRuntimeError(error.resource, error.message);
         }
     }

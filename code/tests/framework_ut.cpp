@@ -121,9 +121,12 @@ void operator delete(void *block, std::size_t) noexcept {
 #include "modules/value_classes_ut.h"
 // Starts and stops whole servers, which shuts the logger down with each: kept last.
 #include "modules/packet_drain_ut.h"
+#include "modules/devtools_ut.h"
+#include "modules/client_inspection_ut.h"
 #include "modules/server_threading_ut.h"
 #include "modules/server_script_thread_ut.h"
 #include "modules/server_packet_thread_ut.h"
+#include "modules/server_inspection_ut.h"
 
 int main() {
     UNIT_CREATE("FrameworkTests");
@@ -216,10 +219,13 @@ int main() {
     UNIT_MODULE(connection_admission);
     UNIT_MODULE(nametag);
     UNIT_MODULE(entity_handle);
+    UNIT_MODULE(devtools);
+    UNIT_MODULE(client_inspection);
     UNIT_MODULE(packet_drain);
     UNIT_MODULE(server_threading);
     UNIT_MODULE(server_script_thread);
     UNIT_MODULE(server_packet_thread);
+    UNIT_MODULE(server_inspection);
 
     return UNIT_RUN();
 }

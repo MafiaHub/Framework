@@ -530,6 +530,35 @@ MODULE(resource_isolation, {
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
+    IT("leaves alone a resource that a script error listener reloaded", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("reloaded", "__record('reloads', __recorded('reloads') + 1);");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        int added = 0;
+        manager.AddOnScriptError([&](const std::string &name, const std::string &) {
+            // Enough to move the listeners while they are being called.
+            for (int i = 0; i < 16; ++i) {
+                manager.AddOnScriptError([&added](const std::string &, const std::string &) {
+                    ++added;
+                });
+            }
+            manager.RefreshResource(name);
+        });
+        EQUALS(manager.DiscoverResources(), 1u);
+        EQUALS((bool)manager.StartResource("reloaded"), true);
+        manager.HandleResourceRuntimeError("reloaded", "reloading fixture");
+        EQUALS(manager.IsResourceRunning("reloaded"), true);
+        EQUALS(TestManagerHelper::RecordedValue("reloads"), 1);
+        EQUALS(added, 0);
+        manager.StopAll();
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
     IT("keeps a failed handler's error out of an emitter that does not await the emission", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("listener", R"(

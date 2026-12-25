@@ -1,0 +1,26 @@
+{
+    "name": "fwdev-mcp",
+    "version": "0.1.0",
+    "private": true,
+    "description": "MCP gateway exposing live MafiaHub dev-process commands as MCP tools",
+    "type": "module",
+    "bin": {
+        "fwdev-mcp": "src/index.ts"
+    },
+    "engines": {
+        "node": ">=24.12"
+    },
+    "scripts": {
+        "start": "node src/index.ts",
+        "check": "tsc",
+        "test": "tsc && vitest run"
+    },
+    "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.32.2"
+    },
+    "devDependencies": {
+        "@types/node": "^24.19.2",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.1"
+    }
+}

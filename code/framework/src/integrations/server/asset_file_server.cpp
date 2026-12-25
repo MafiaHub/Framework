@@ -21,6 +21,8 @@
 #include <array>
 #include <fstream>
 #include <memory>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace Framework::Integrations::Server {
@@ -223,6 +225,34 @@ namespace Framework::Integrations::Server {
         if (--held->second.open == 0) {
             held->second.idleSince = std::chrono::steady_clock::now();
         }
+    }
+
+    std::vector<AssetFileServer::Peer> AssetFileServer::GetPeers(std::chrono::steady_clock::time_point now) {
+        std::vector<std::pair<uint64_t, std::string>> granted;
+        {
+            std::lock_guard lock(_tokensMutex);
+            granted.assign(_tokens.begin(), _tokens.end());
+        }
+        std::lock_guard lock(_slotsMutex);
+        // Those that stopped asking are dropped when somebody next asks; until then they hold no place.
+        std::unordered_map<std::string_view, size_t> places;
+        for (const auto &[token, askedAt] : _queue) {
+            if (now - askedAt <= kQueueEntryLifetime) {
+                places.emplace(token, places.size());
+            }
+        }
+        std::vector<Peer> peers;
+        for (const auto &[guid, token] : granted) {
+            Peer peer {.guid = guid};
+            if (const auto slot = _slots.find(token); slot != _slots.end()) {
+                peer.openTransfers = slot->second.open;
+            }
+            if (const auto place = places.find(token); place != places.end()) {
+                peer.queuePosition = place->second;
+            }
+            peers.push_back(peer);
+        }
+        return peers;
     }
 
     size_t AssetFileServer::GetActiveClients() {

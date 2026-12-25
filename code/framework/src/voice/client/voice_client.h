@@ -252,6 +252,11 @@ namespace Framework::Voice {
             return _sourceRunning.load(std::memory_order_acquire);
         }
 
+        // Whether the built-in output has its sound card: false outside a session, without a card, and while
+        // an engine sink plays instead.
+        bool HasPlaybackDevice() const {
+            return _localSink.IsRunning();
+        }
         bool IsTransmitting() const {
             return _transmitting;
         }
@@ -348,6 +353,21 @@ namespace Framework::Voice {
         // source is called no more and may be destroyed.
         void SetSource(IVoiceSource *source);
 
+        // Holds the capture thread between two frames for as long as it lives, so the main thread
+        // can change what that thread owns: the source, the encoder, the denoiser, the session. Also for a
+        // caller whose changes must not be heard one by one.
+        // Waits for at most the frame in hand. Nests.
+        class CapturePause final {
+          public:
+            explicit CapturePause(const VoiceClient &client);
+            ~CapturePause();
+            CapturePause(const CapturePause &)            = delete;
+            CapturePause &operator=(const CapturePause &) = delete;
+
+          private:
+            const VoiceClient &_client;
+        };
+
         IVoiceSource *GetSource() const {
             return _source;
         }
@@ -408,20 +428,6 @@ namespace Framework::Voice {
         // host game has chosen its own apartment. See Init.
         void StartDevices();
         void StopDevices();
-
-        // Holds the capture thread between two frames for as long as it lives, so the main thread
-        // can change what that thread owns: the source, the encoder, the denoiser, the session.
-        // Waits for at most the frame in hand. Nests.
-        class CapturePause final {
-          public:
-            explicit CapturePause(const VoiceClient &client);
-            ~CapturePause();
-            CapturePause(const CapturePause &)            = delete;
-            CapturePause &operator=(const CapturePause &) = delete;
-
-          private:
-            const VoiceClient &_client;
-        };
 
         // What the capture thread takes from the main thread's settings for one frame.
         struct CaptureView {

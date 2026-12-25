@@ -36,7 +36,17 @@ namespace Framework::Integrations::Server {
         thread_local bool tTookWorldToEnter = false;
     } // namespace
 
-    ScriptThread::ScriptThread(double tickIntervalSeconds): _tickInterval(std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(tickIntervalSeconds > 0.0 ? tickIntervalSeconds : 1.0 / 60.0))) {
+    namespace {
+        std::chrono::steady_clock::duration IntervalOf(double seconds) {
+            return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds > 0.0 ? seconds : 1.0 / 60.0));
+        }
+    } // namespace
+
+    void ScriptThread::SetTickInterval(double seconds) {
+        _tickInterval = IntervalOf(seconds);
+    }
+
+    ScriptThread::ScriptThread(double tickIntervalSeconds): _tickInterval(IntervalOf(tickIntervalSeconds)) {
         _world.SetOwedTurn(kOwedTurn);
         _world.SetContendedHook([] {
             Framework::Scripting::RequestSafePoint();
@@ -226,7 +236,7 @@ namespace Framework::Integrations::Server {
                     _hooks.round();
                 }
                 // From now, not from when it was due: a round that ran long is not followed by a burst of them.
-                nextRound = std::chrono::steady_clock::now() + _tickInterval;
+                nextRound = std::chrono::steady_clock::now() + _tickInterval.load();
             }
             if (!Checkpoint()) {
                 break;

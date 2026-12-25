@@ -19,7 +19,6 @@
 #include "scripting/node_engine.h"
 #include "scripting/scripting_catalog.h"
 #include "scripting/resource/resource_manager.h"
-#include "utils/path.h"
 
 #include <httplib.h>
 #include <v8pp/convert.hpp>
@@ -194,7 +193,6 @@ namespace ServerScriptThreadTest {
             }
             Shutdown();
             std::error_code code;
-            std::filesystem::remove_all(std::filesystem::path(Framework::Utils::GetAbsolutePathA((root / "resources").string())).parent_path(), code);
             std::filesystem::remove_all(root, code);
         }
 

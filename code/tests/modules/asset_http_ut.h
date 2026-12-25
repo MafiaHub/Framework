@@ -28,6 +28,7 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -564,6 +565,31 @@ MODULE(asset_http, {
         Framework::CoreModules::SetWebserver(nullptr);
         Framework::Integrations::Server::AssetFileServer files;
         EQUALS(files.Register(8), false);
+    });
+
+    IT("tells a waiting peer its place among those that still ask", {
+        AssetHttpTest::Fixture fixture("", false, 1);
+        auto &files              = fixture.files;
+        const std::string gone   = files.Grant(2);
+        const std::string asking = files.Grant(3);
+        EQUALS(files.Acquire(fixture.token).granted, true);
+        EQUALS(files.Acquire(gone).granted, false);
+        const auto left = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EQUALS(files.Acquire(asking).queuePosition, size_t {1});
+        const auto placeOf = [&files](uint64_t guid, std::chrono::steady_clock::time_point now) {
+            for (const auto &peer : files.GetPeers(now)) {
+                if (peer.guid == guid) {
+                    return peer.queuePosition;
+                }
+            }
+            return std::optional<size_t> {};
+        };
+        EQUALS(placeOf(3, left) == size_t {1}, true);
+        // The first stopped asking.
+        const auto later = left + std::chrono::seconds(Framework::Integrations::Server::AssetFileServer::kRetryAfterSeconds * 4) + std::chrono::milliseconds(10);
+        EQUALS(placeOf(2, later).has_value(), false);
+        EQUALS(placeOf(3, later) == size_t {0}, true);
     });
 
     IT("declares its route on the webserver registered in core modules", {

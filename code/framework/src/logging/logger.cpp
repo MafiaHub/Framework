@@ -16,6 +16,9 @@
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
+#include <algorithm>
+#include <deque>
+#include <utility>
 #include <vector>
 
 namespace Framework::Logging {
@@ -53,6 +56,57 @@ namespace Framework::Logging {
         };
     } // namespace
 
+    class RecordingSink final: public spdlog::sinks::base_sink<std::mutex> {
+      public:
+        void Keep(size_t capacity) {
+            {
+                const std::lock_guard lock(mutex_);
+                _capacity = capacity;
+                while (_records.size() > _capacity) {
+                    _records.pop_front();
+                }
+            }
+            // Off, a line does not reach the lock.
+            set_level(capacity > 0 ? spdlog::level::trace : spdlog::level::off);
+        }
+
+        std::vector<LogRecord> Newest(size_t limit, const std::function<bool(const LogRecord &)> &matches, bool &truncated) {
+            std::vector<LogRecord> found;
+            truncated = false;
+            const std::lock_guard lock(mutex_);
+            for (auto record = _records.rbegin(); record != _records.rend(); ++record) {
+                if (!matches(*record)) {
+                    continue;
+                }
+                if (found.size() == limit) {
+                    truncated = true;
+                    break;
+                }
+                found.push_back(*record);
+            }
+            std::ranges::reverse(found);
+            return found;
+        }
+
+      protected:
+        void sink_it_(const spdlog::details::log_msg &msg) override {
+            if (_capacity == 0) {
+                return;
+            }
+            if (_records.size() == _capacity) {
+                _records.pop_front();
+            }
+            _records.push_back({++_sequence, std::chrono::time_point_cast<std::chrono::system_clock::duration>(msg.time), msg.level, std::string(msg.logger_name.data(), msg.logger_name.size()), std::string(msg.payload.data(), std::min(msg.payload.size(), Logger::kMaxRecordBytes))});
+        }
+
+        void flush_() override {}
+
+      private:
+        size_t _capacity   = 0;
+        uint64_t _sequence = 0;
+        std::deque<LogRecord> _records;
+    };
+
     Logger::Logger() {
         _sessionStart = std::chrono::system_clock::now();
 
@@ -64,6 +118,9 @@ namespace Framework::Logging {
         // The queue is what a stalled output or a burst can cost before lines are dropped; its slots are allocated
         // up front, about 256 bytes each.
         spdlog::init_thread_pool(kQueuedLines, 1);
+
+        _recordingSink = std::make_shared<RecordingSink>();
+        _recordingSink->Keep(0);
 
         _forwardingSink = std::make_shared<ForwardingSink>(this);
         _forwardingSink->set_level(spdlog::level::off); // opened by SetLogForwarder
@@ -112,7 +169,7 @@ namespace Framework::Logging {
         }
 
         EnsureSharedSinks();
-        std::vector<spdlog::sink_ptr> sinks {_consoleSink, _fileSink, _ringbufferSink, _countingSink, _forwardingSink};
+        std::vector<spdlog::sink_ptr> sinks {_consoleSink, _fileSink, _ringbufferSink, _countingSink, _recordingSink, _forwardingSink};
 
         // Create our logging instance
         std::shared_ptr<spdlog::logger> spdLogger;
@@ -188,6 +245,14 @@ namespace Framework::Logging {
             logger->flush();
         });
         spdlog::shutdown();
+    }
+
+    void Logger::RecordLines(size_t capacity) {
+        _recordingSink->Keep(capacity);
+    }
+
+    std::vector<LogRecord> Logger::GetRecords(size_t limit, const std::function<bool(const LogRecord &)> &matches, bool &truncated) const {
+        return _recordingSink->Newest(limit, matches, truncated);
     }
 
     void Logger::SetLogForwarder(LogForwarder forwarder, int threshold) {

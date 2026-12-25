@@ -8,6 +8,8 @@
 
 #include "account_key.h"
 
+#include <utils/owner_only_file.h>
+
 #include <fmt/format.h>
 
 #include <algorithm>
@@ -16,12 +18,9 @@
 #include <fstream>
 #include <sstream>
 #include <system_error>
-#include <vector>
 
 #ifdef _WIN32
 #include <utils/safe_win32.h>
-
-#include <sddl.h>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -63,67 +62,6 @@ namespace Framework::Networking {
             Failed,
             Exists
         };
-
-        // A new file only its owner can open, created with that protection rather than given it after
-        // the seed is in: a protected DACL on Windows, mode 0600 on POSIX, whatever the umask.
-        bool WriteOwnerOnly(const std::filesystem::path &staging, const std::string &contents) {
-#ifdef _WIN32
-            // Protected (no inherited entries), full access for this user and SYSTEM only. The user by
-            // SID rather than as the file's owner: an elevated run makes Administrators the owner, and
-            // the same user's next, unelevated run could not read its own account.
-            std::wstring user;
-            {
-                HANDLE token = nullptr;
-                if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-                    return false;
-                }
-                DWORD size = 0;
-                GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-                std::vector<uint8_t> buffer(size);
-                LPWSTR sid    = nullptr;
-                const bool ok = size > 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size) && ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer.data())->User.Sid, &sid);
-                CloseHandle(token);
-                if (!ok) {
-                    return false;
-                }
-                user = sid;
-                LocalFree(sid);
-            }
-            PSECURITY_DESCRIPTOR descriptor = nullptr;
-            const std::wstring sddl         = L"D:P(A;;FA;;;" + user + L")(A;;FA;;;SY)";
-            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) {
-                return false;
-            }
-            SECURITY_ATTRIBUTES attributes {sizeof(attributes), descriptor, FALSE};
-            const HANDLE file = CreateFileW(staging.c_str(), GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-            LocalFree(descriptor);
-            if (file == INVALID_HANDLE_VALUE) {
-                return false;
-            }
-            DWORD written = 0;
-            const bool ok = WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) && written == contents.size() && FlushFileBuffers(file);
-            CloseHandle(file);
-            return ok;
-#else
-            const int file = open(staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-            if (file < 0) {
-                return false;
-            }
-            size_t done = 0;
-            while (done < contents.size()) {
-                const ssize_t written = write(file, contents.data() + done, contents.size() - done);
-                if (written < 0 && errno == EINTR) {
-                    continue;
-                }
-                if (written <= 0) {
-                    break;
-                }
-                done += static_cast<size_t>(written);
-            }
-            const bool ok = done == contents.size() && fsync(file) == 0;
-            return close(file) == 0 && ok;
-#endif
-        }
 
         // Commits the key's name, and the name of every folder above it, so none of them is lost to a
         // crash: fsync() on a file does not commit its directory entry. Run after creating a key, and
@@ -192,7 +130,7 @@ namespace Framework::Networking {
             std::filesystem::path staging = path;
             staging += "." + Utils::Crypto::ToHex(suffix, sizeof(suffix)) + ".new";
             std::string line   = fmt::format("{} {}\n", kKeyFileTag, Utils::Crypto::ToHex(seed.data(), seed.size()));
-            const bool written = WriteOwnerOnly(staging, line);
+            const bool written = Utils::WriteOwnerOnlyFile(staging, line);
             Utils::Crypto::SecureZero(line.data(), line.size());
             std::error_code ignored;
             if (!written) {

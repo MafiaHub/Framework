@@ -10,11 +10,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <spdlog/sinks/ringbuffer_sink.h>
 #include <spdlog/spdlog.h>
 #include <string>
+#include <vector>
 
 #define FRAMEWORK_INNER_NETWORKING   "Networking"
 #define FRAMEWORK_INNER_SCRIPTING    "Scripting"
@@ -33,8 +36,21 @@ namespace Framework::Logging {
     // level is the raw spdlog::level value.
     using LogForwarder = std::function<void(int level, const std::string &name, const std::string &message)>;
 
+    // A logged line as it was logged, for whoever asks for lines by level, logger or time.
+    struct LogRecord {
+        uint64_t sequence = 0; // 1, 2, 3...
+        std::chrono::system_clock::time_point time;
+        spdlog::level::level_enum level = spdlog::level::info;
+        std::string logger;
+        std::string message;
+    };
+
+    class RecordingSink;
+
     class Logger final {
       public:
+        // What is kept of a line by RecordLines.
+        static constexpr size_t kMaxRecordBytes = 8192;
         // Lines the outputs can fall behind by before the oldest are dropped.
         static constexpr size_t kQueuedLines = 32768;
 
@@ -64,6 +80,7 @@ namespace Framework::Logging {
         std::atomic<uint64_t> _reportedDrops {0};
         std::atomic<int64_t> _nextDropCheck {0};
 
+        std::shared_ptr<RecordingSink> _recordingSink;
         std::shared_ptr<spdlog::sinks::sink> _forwardingSink;
         std::mutex _forwarderMutex;
         LogForwarder _forwarder;
@@ -86,6 +103,12 @@ namespace Framework::Logging {
 
         void SetLogForwarder(LogForwarder forwarder, int threshold = spdlog::level::warn);
         void ForwardLog(int level, const std::string &name, const std::string &message);
+
+        // Keeps the last `capacity` lines of every logger as records, from now on; 0 stops and drops them. Off
+        // until asked for.
+        void RecordLines(size_t capacity);
+        // The newest `limit` records `matches` accepts, oldest first; `truncated` tells whether older ones match too.
+        std::vector<LogRecord> GetRecords(size_t limit, const std::function<bool(const LogRecord &)> &matches, bool &truncated) const;
 
         // The name/folder/size settings only apply to loggers created afterwards; call
         // them before the first Get().

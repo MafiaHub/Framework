@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace Framework::Voice {
     // Opus operates natively at 48kHz; 20ms frames are the standard trade-off between
@@ -85,6 +86,13 @@ namespace Framework::Voice {
         Shout,
         Count,
     };
+
+    // What tools and logs call each tier, indexed by VoiceTier.
+    inline constexpr std::array<std::string_view, static_cast<size_t>(VoiceTier::Count)> kVoiceTierNames = {"whisper", "normal", "shout"};
+
+    constexpr std::string_view TierName(VoiceTier tier) {
+        return tier < VoiceTier::Count ? kVoiceTierNames[static_cast<size_t>(tier)] : std::string_view("unknown");
+    }
 
     // Each tier's radius, indexed by VoiceTier; 0 carries the proximity range, which is what
     // Normal starts on. A server overrides them through VoiceServer::SetTierRange. A shout

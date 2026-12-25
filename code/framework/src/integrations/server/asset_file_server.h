@@ -13,8 +13,10 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Framework::Integrations::Server {
     // Declares GET /files/<name> on the framework's webserver and serves the client resource packages
@@ -68,6 +70,13 @@ namespace Framework::Integrations::Server {
         Admission Acquire(const std::string &token);
         void Release(const std::string &token);
 
+        struct Peer {
+            uint64_t guid        = 0;
+            size_t openTransfers = 0;
+            std::optional<size_t> queuePosition; // its place in line, when it was refused and still asks
+        };
+        // Every peer that may download.
+        std::vector<Peer> GetPeers(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
         // Peers with a transfer open now, and peers refused and still asking.
         size_t GetActiveClients();
         size_t GetQueuedClients();

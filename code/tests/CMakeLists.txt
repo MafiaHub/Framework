@@ -31,6 +31,8 @@ add_executable(FrameworkTests
         # The transport half of the client, for the admission handshake over loopback. It needs
         # nothing of FrameworkClient beyond itself.
         ../framework/src/networking/network_client.cpp
+        ../framework/src/integrations/client/devtools/client_commands.cpp
+        ../framework/src/integrations/client/devtools/simulated_speech.cpp
         # Key name <-> code table; its Windows layout lookups sit behind _WIN32.
         ../framework/src/utils/key_names.cpp)
 
@@ -66,6 +68,11 @@ endif()
 target_include_directories(FrameworkTests PRIVATE . ../framework/src)
 target_link_libraries(FrameworkTests Framework FrameworkServer libnode)
 target_link_libraries(FrameworkTests SpeexDSP::SpeexDSP MafiaNet::opus MafiaNet::rnnoise)
+
+# What tools/fwdev-mcp's end-to-end test runs (docs/devtools.md).
+add_executable(FrameworkDevtoolsHost devtools_host.cpp)
+target_include_directories(FrameworkDevtoolsHost PRIVATE ../framework/src)
+target_link_libraries(FrameworkDevtoolsHost Framework FrameworkServer libnode)
 
 # Not a test: what a server tick's replication costs as players gather (see the file). Build it in
 # RelWithDebInfo or Release.

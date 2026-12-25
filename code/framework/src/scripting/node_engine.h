@@ -247,6 +247,7 @@ namespace Framework::Scripting {
         // One runtime per resource: see docs/scripting_resource_isolation.md.
         bool CreateResourceRuntime(const std::string &resourceName) override;
         void DestroyResourceRuntime(const std::string &resourceName) override;
+        v8::Isolate *GetResourceIsolate(const std::string &resourceName) const override;
         bool ExecuteResourceFile(const std::string &resourceName, std::string_view filepath) override;
         std::string GetResourceForIsolate(v8::Isolate *isolate) const override;
         FunctionReferences *GetFunctionReferences() const override {

@@ -18,6 +18,8 @@
 
 #include <logging/logger.h>
 
+#include <fmt/format.h>
+
 namespace Framework::Scripting::Builtins {
 
     std::map<std::string, std::map<std::string, Messages::Handler>> Messages::_handlers;
@@ -229,7 +231,7 @@ namespace Framework::Scripting::Builtins {
 
         if (tryCatch.HasCaught()) {
             v8::String::Utf8Value error(isolate, tryCatch.Exception());
-            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Message handler '{}' error: {}", targetResource, messageType, *error ? *error : "Unknown error");
+            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
 
             // Only reject the promise if reply() wasn't already called before the error
             std::scoped_lock lock(_pendingRequestsMutex);
@@ -307,7 +309,7 @@ namespace Framework::Scripting::Builtins {
 
         if (tryCatch.HasCaught()) {
             v8::String::Utf8Value error(isolate, tryCatch.Exception());
-            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->error("[{}] Message handler '{}' error: {}", targetResource, messageType, *error ? *error : "Unknown error");
+            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
         }
 
         // Restore previous resource context

@@ -84,7 +84,9 @@ namespace Framework::Integrations::Server {
         Pending &pending = _pending[guid.g];
         pending.guid     = guid;
         pending.nickname = identity.name;
-        pending.deadline = std::chrono::steady_clock::now() + _timeout;
+        pending.address  = address;
+        pending.since    = std::chrono::steady_clock::now();
+        pending.deadline = pending.since + _timeout;
 
         // Before the emit: a handler that answers synchronously logs its answer inside it.
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} is waiting on {}", identity.name, guid.g, kEventName);
@@ -103,6 +105,17 @@ namespace Framework::Integrations::Server {
     bool ConnectionGate::IsPending(uint64_t guid) const {
         const auto it = _pending.find(guid);
         return it != _pending.end() && !it->second.refusal.has_value();
+    }
+
+    std::vector<ConnectionGate::Waiting> ConnectionGate::List() const {
+        const auto now = std::chrono::steady_clock::now();
+        std::vector<Waiting> waiting;
+        for (const auto &[guid, pending] : _pending) {
+            if (!pending.refusal.has_value()) {
+                waiting.push_back({guid, pending.nickname, pending.address, pending.status, std::chrono::duration_cast<std::chrono::milliseconds>(now - pending.since), std::chrono::duration_cast<std::chrono::milliseconds>(pending.deadline - now)});
+            }
+        }
+        return waiting;
     }
 
     void ConnectionGate::Refuse(uint64_t guid, std::string reason) {
@@ -125,6 +138,7 @@ namespace Framework::Integrations::Server {
         // a script still talking to the player is still working on them.
         _server->SendSessionStatus(it->second.guid, message);
         it->second.deadline = std::chrono::steady_clock::now() + _timeout;
+        it->second.status   = std::move(message);
         return true;
     }
 
@@ -170,21 +184,23 @@ namespace Framework::Integrations::Server {
             const v8::Local<v8::Promise> verdict  = pending.verdict.Get(isolate);
             const v8::Promise::PromiseState state = verdict.IsEmpty() ? v8::Promise::PromiseState::kPending : verdict->State();
 
-            AdmissionDecision decision {pending.guid, false, {}};
+            AdmissionDecision decision {pending.guid, AdmissionOutcome::Refused, {}};
             if (pending.refusal.has_value()) {
                 decision.reason = *pending.refusal;
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} refused: {}", pending.nickname, it->first, decision.reason);
             }
             else if (state == v8::Promise::PromiseState::kFulfilled) {
-                decision.admitted = true;
+                decision.outcome = AdmissionOutcome::Admitted;
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} admitted", pending.nickname, it->first);
             }
             else if (state == v8::Promise::PromiseState::kRejected) {
-                decision.reason = kHandlerFailedReason;
+                decision.outcome = AdmissionOutcome::HandlerFailed;
+                decision.reason  = kHandlerFailedReason;
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Player {} guid {} refused: a {} handler failed:\n{}", pending.nickname, it->first, kEventName, DescribeRejection(isolate, context, verdict->Result()));
             }
             else if (now >= pending.deadline) {
-                decision.reason = kTimedOutReason;
+                decision.outcome = AdmissionOutcome::TimedOut;
+                decision.reason  = kTimedOutReason;
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Player {} guid {} refused: {} handlers did not settle within {} ms", pending.nickname, it->first, kEventName, _timeout.count());
             }
             else {
