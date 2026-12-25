@@ -79,12 +79,14 @@ namespace Framework::Integrations::Client {
         if (_voice.GetVoiceActivationThreshold() == kThreshold) {
             _voice.SetVoiceActivationThreshold(_previousThreshold);
         }
+        // Replaced by the game meanwhile: `source` is no longer ours to touch, and may be gone.
+        if (_voice.GetSource() != this) {
+            return;
+        }
         if (source != nullptr && source->GetSelectedDevice() != _device) {
             source->SelectDevice(_device);
         }
-        if (_voice.GetSource() == this) {
-            _voice.SetSource(source);
-        }
+        _voice.SetSource(source);
     }
 
     bool SimulatedSpeech::Start() {

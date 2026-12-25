@@ -155,6 +155,16 @@ MODULE(client_inspection, {
         EQUALS(talker.microphone.IsRunning(), true);
         EQUALS(talker.voice.GetTransmitMode() == Framework::Voice::TransmitMode::PushToTalk, true);
 
+        // A microphone the game takes back meanwhile may be gone: it is not touched again.
+        EQUALS(rig.Call("voice.audio.speak", {{"seconds", 10}})["ok"].get<bool>(), true);
+        talker.voice.SetCaptureDevice("webcam");
+        talker.voice.SetSource(nullptr);
+        EQUALS(run([&] {
+            return rig.Call("voice.status")["result"].value("simulatedFramesLeft", -1) == 0;
+        }), true);
+        STREQUALS(talker.microphone.GetSelectedDevice().c_str(), "headset");
+        talker.voice.SetSource(&talker.microphone);
+
         // Gone in the middle of a sentence: the voice client is left with no source of ours.
         EQUALS(rig.Call("voice.audio.speak", {{"seconds", 10}})["ok"].get<bool>(), true);
         const auto *speech = talker.voice.GetSource();
