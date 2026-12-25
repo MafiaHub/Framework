@@ -755,15 +755,26 @@ namespace Framework::Scripting {
         if (toRestart.empty()) {
             toRestart.push_back(std::string(name));
         }
+        return StartStopped(toRestart, name);
+    }
+
+    ResourceOperationResult ResourceManager::StartStopped(const std::vector<std::string> &names, std::string_view restarted) {
         std::vector<std::string> affected;
-        for (const auto &n : toRestart) {
-            auto result = StartResource(n);
+        std::string error;
+        for (const auto &name : names) {
+            const auto result = StartResource(name);
             if (result) {
-                const auto &a = result.GetValue();
-                affected.insert(affected.end(), a.begin(), a.end());
+                const auto &started = result.GetValue();
+                affected.insert(affected.end(), started.begin(), started.end());
+            }
+            else if (name == restarted) {
+                error = result.GetError();
+            }
+            else {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' did not start again with '{}': {}", name, restarted, result.GetError());
             }
         }
-        return ResourceOperationResult::Ok(affected);
+        return error.empty() ? ResourceOperationResult::Ok(affected) : ResourceOperationResult(error);
     }
 
     bool ResourceManager::HasDependencyCycle() const {
@@ -836,16 +847,8 @@ namespace Framework::Scripting {
         }
 
         // Restart the resource plus the dependents that cascaded down.
-        std::vector<std::string> affected;
-        for (const auto &stoppedName : toRestart) {
-            const std::string startName = (stoppedName == oldName) ? newName : stoppedName;
-            auto result                 = StartResource(startName);
-            if (result) {
-                const auto &a = result.GetValue();
-                affected.insert(affected.end(), a.begin(), a.end());
-            }
-        }
-        return ResourceOperationResult::Ok(affected);
+        std::ranges::replace(toRestart, oldName, newName);
+        return StartStopped(toRestart, newName);
     }
 
     ResourceOperationResult ResourceManager::RefreshAll() {
@@ -909,6 +912,9 @@ namespace Framework::Scripting {
             if (result) {
                 const auto &a = result.GetValue();
                 affected.insert(affected.end(), a.begin(), a.end());
+            }
+            else {
+                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' did not start again: {}", startName, result.GetError());
             }
         }
         return ResourceOperationResult::Ok(affected);

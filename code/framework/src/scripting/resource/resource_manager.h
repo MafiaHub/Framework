@@ -388,6 +388,10 @@ namespace Framework::Scripting {
         void ProcessFileWatch();
 
       private:
+        // Starts again what a stop took down. Fails when the resource it was all stopped for does not start; one of the
+        // others that does not is logged.
+        ResourceOperationResult StartStopped(const std::vector<std::string> &names, std::string_view restarted);
+
         // Internal resource access (mutable)
         Resource *GetResourceMutable(std::string_view name);
 

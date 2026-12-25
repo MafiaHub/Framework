@@ -1089,6 +1089,35 @@ MODULE(resource_lifecycle, {
         TestManagerHelper::Cleanup();
     });
 
+    IT("fails a restart and a refresh of a resource whose code no longer starts", {
+        TestManagerHelper::Cleanup();
+        TestManagerHelper::CreateTestResource("breaks", R"({"name":"breaks","version":"1.0.0","mafiahub":{"server":"main.js"}})");
+        TestManagerHelper::CreateTestScript("breaks", "main.js", "");
+
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 1u);
+        EQUALS((bool)manager.StartResource("breaks"), true);
+
+        TestManagerHelper::CreateTestScript("breaks", "main.js", "throw new Error('broken');");
+        EQUALS((bool)manager.RestartResource("breaks"), false);
+        EQUALS(manager.IsResourceRunning("breaks"), false);
+
+        TestManagerHelper::CreateTestScript("breaks", "main.js", "");
+        EQUALS((bool)manager.StartResource("breaks"), true);
+        TestManagerHelper::CreateTestScript("breaks", "main.js", "throw new Error('broken');");
+        EQUALS((bool)manager.RefreshResource("breaks"), false);
+        EQUALS(manager.IsResourceRunning("breaks"), false);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
+
     IT("awaits async resourceStart before starting dependents", {
         TestManagerHelper::Cleanup();
         TestManagerHelper::CreateTestResource("async-dependency", R"({
