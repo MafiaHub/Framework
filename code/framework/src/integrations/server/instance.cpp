@@ -23,6 +23,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -59,6 +60,7 @@
 #include "utils/config_schema.h"
 #include "utils/path.h"
 #include "utils/profiler.h"
+#include "utils/string_utils.h"
 #include "utils/thread_budget.h"
 #include "utils/time.h"
 #include "utils/version.h"
@@ -89,6 +91,8 @@ namespace Framework::Integrations::Server {
 
         // What a player reads when the server refuses without a script having said anything.
         constexpr const char *kServerFullReason   = "The server is full.";
+        // Bytes of a chat line the devtools' event log keeps.
+        constexpr size_t kMaxRecordedChat         = 256;
         constexpr const char *kUnidentifiedReason = "Your client could not be identified. Update it and try again.";
         constexpr double kTickHitchWarnIntervalMs = 1000.0;
 
@@ -259,7 +263,8 @@ namespace Framework::Integrations::Server {
 
         // From here to the end of Init() this thread has the world, as a tick has: what Init() sets up is
         // not seen half-made by a script that is already running.
-        _scriptThread = std::make_unique<ScriptThread>(_opts.worldConfig.tickInterval);
+        _tickInterval = _opts.worldConfig.tickInterval;
+        _scriptThread = std::make_unique<ScriptThread>(_tickInterval);
         _scriptThread->LockWorld();
         _worldHeld = true;
 
@@ -403,17 +408,26 @@ namespace Framework::Integrations::Server {
     }
 
     void Instance::InitDevtools() {
+        if (_opts.devtoolsFactory == nullptr) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("This build has no devtools: it was made without InstanceOptions::devtoolsFactory (docs/devtools.md)");
+            return;
+        }
         const auto replication = [this] {
             return _networkingEngine->GetNetworkServer()->GetReplicationManager();
         };
-        _devtools = std::make_unique<Framework::Devtools::Devtools>(Framework::Devtools::Devtools::Options {.role = "server", .name = _opts.devtoolsName, .replication = replication, .resources = [this] {
-                                                                                                                return _scriptingModule->GetResourceManager();
-                                                                                                            }});
         const ServerCommandSources sources {.options = _opts,
             .ticks                                   = _ticks,
             .network                                 = *_networkingEngine->GetNetworkServer(),
             .voice                                   = _voiceServer,
+            .gate                                    = _connectionGate,
+            .admissions                              = _admissionStats,
+            .chat                                    = _chatStats,
+            .files                                   = _assetFileServer,
             .replication                             = replication,
+            .resources =
+                [this] {
+                    return _scriptingModule->GetResourceManager();
+                },
             .engine =
                 [this] {
                     return _scriptingModule->GetEngine();
@@ -421,10 +435,35 @@ namespace Framework::Integrations::Server {
             .clientEventsDropped =
                 [this] {
                     return ClientEventsDropped();
+                },
+            .tickInterval =
+                [this] {
+                    return _tickInterval.load();
+                },
+            .setTickInterval =
+                [this](double seconds) {
+                    SetTickInterval(seconds);
+                },
+            .spawned =
+                [this](uint64_t guid) {
+                    const std::lock_guard guard(_connectionsMutex);
+                    return _readyPlayerGuids.contains(guid);
+                },
+            .offer =
+                [this] {
+                    return DescribeClientResources();
+                },
+            .refreshOffer =
+                [this] {
+                    return RepublishEverything();
                 }};
-        RegisterTickCommands(_devtools->Commands(), sources);
-        RegisterNetworkCommands(_devtools->Commands(), sources);
-        RegisterVoiceCommands(_devtools->Commands(), sources);
+        _devtools = _opts.devtoolsFactory(sources);
+    }
+
+    void Instance::SetTickInterval(double seconds) {
+        _tickInterval = seconds;
+        CoreModules::SetTickInterval(seconds);
+        _scriptThread->SetTickInterval(seconds);
     }
 
     std::string Instance::InitScripting(Framework::Networking::Replication::ReplicationManager *replication) {
@@ -825,6 +864,8 @@ namespace Framework::Integrations::Server {
 
         // A waiting request went away: the client gave up, or MafiaNet timed it out.
         net->SetOnSessionAbandonedCallback([this](MafiaNet::RakNetGUID guid) {
+            ++_admissionStats.abandoned;
+            RecordAdmission(guid.g, "abandoned");
             // The gate holds the handlers' promises: dropped where scripts run.
             PostToScripts([this, guid = guid.g] {
                 _connectionGate.Drop(guid);
@@ -838,7 +879,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Connection up for player guid {}, sending resource list", guid.g);
 
             Framework::Networking::RPC::ServerResources resources;
-            resources.tickRate = _opts.worldConfig.tickInterval;
+            resources.tickRate = static_cast<float>(_tickInterval.load());
             // Granted here, where the disconnection that revokes it is handled too: after it, never.
             resources.downloadToken = _assetFileServer.Grant(guid.g);
             resources.downloadUrl   = _opts.assetDownloadUrl;
@@ -990,6 +1031,12 @@ namespace Framework::Integrations::Server {
             if (senderId == 0) {
                 return;
             }
+            ++(payload.text.front() == '/' ? _chatStats.commands : _chatStats.lines);
+            if (_devtools) {
+                std::string text = payload.text;
+                Utils::StringUtils::TruncateUtf8(text, kMaxRecordedChat);
+                _devtools->Events().Record({.kind = "chat.said", .entity = senderId, .player = sender.Connection().g, .data = {{"text", std::move(text)}}});
+            }
             HandleIncomingChat(senderId, payload.text, world);
         });
 
@@ -1056,12 +1103,14 @@ namespace Framework::Integrations::Server {
         // Its address before anything else, malformed requests included, so one address cannot spend
         // the checks below or fill what they remember. Refused quietly: a flood is not worth a log line each.
         if (!_accountProofs->Admit(net->GetAddress(guid))) {
+            ++_admissionStats.rateLimited;
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Refusing a connection request from guid {}: its address asked too often", guid.g);
             net->RejectSession(guid, Framework::Networking::AccountProofVerifier::RefusalFor(Framework::Networking::AccountProofResult::RateLimited, {}, now).c_str());
             return;
         }
 
         if (!request) {
+            ++_admissionStats.badIdentity;
             // Not a framework client of this protocol: there is nobody to ask playerConnecting about.
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Refusing a connection request from {} that carried no identity", guid.g);
             net->RejectSession(guid, kUnidentifiedReason);
@@ -1072,6 +1121,7 @@ namespace Framework::Integrations::Server {
         // the signature covers. Nothing about a request that fails is worth a script's time.
         const auto accountProof = _accountProofs->Verify(*request, now);
         if (accountProof != Framework::Networking::AccountProofResult::Valid) {
+            ++_admissionStats.badIdentity;
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Refusing a connection request from guid {}: account proof failed ({})", guid.g, static_cast<int>(accountProof));
             net->RejectSession(guid, Framework::Networking::AccountProofVerifier::RefusalFor(accountProof, *request, now).c_str());
             return;
@@ -1105,6 +1155,9 @@ namespace Framework::Integrations::Server {
         net->SetPeerIdentity(guid, identity);
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} account {} is connecting", identity.name, guid.g, Framework::Networking::AccountIdOf(identity.publicKey));
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "admission.request", .player = guid.g, .data = {{"name", identity.name}, {"address", net->GetAddress(guid)}}});
+        }
         // playerConnecting is raised where scripts run; the request waits in MafiaNet's pool meanwhile.
         PostToScripts([this, guid, identity, address = net->GetAddress(guid)] {
             if (!_connectionGate.Begin(guid, identity, address)) {
@@ -1123,13 +1176,28 @@ namespace Framework::Integrations::Server {
         if (worldFull || connectionsFull) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: the server is full", guid.g);
             net->RejectSession(guid, kServerFullReason);
+            ++_admissionStats.full;
+            RecordAdmission(guid.g, "full");
             return;
         }
         // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
         // refuses it the same way as above instead.
-        if (net->AcceptSession(guid) == MafiaNet::SessionAcceptResult::Full) {
+        const MafiaNet::SessionAcceptResult accepted = net->AcceptSession(guid);
+        if (accepted == MafiaNet::SessionAcceptResult::Accepted) {
+            ++_admissionStats.admitted;
+            RecordAdmission(guid.g, "admitted");
+        }
+        else if (accepted == MafiaNet::SessionAcceptResult::Full) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
             net->RejectSession(guid, kServerFullReason);
+            ++_admissionStats.full;
+            RecordAdmission(guid.g, "full");
+        }
+    }
+
+    void Instance::RecordAdmission(uint64_t guid, const char *outcome, const std::string &reason) {
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "admission.decision", .player = guid, .data = {{"outcome", outcome}, {"reason", reason}}});
         }
     }
 
@@ -1138,11 +1206,24 @@ namespace Framework::Integrations::Server {
         _connectionGate.Collect(_admissionDecisions);
         auto *net = _networkingEngine->GetNetworkServer();
         for (const AdmissionDecision &decision : _admissionDecisions) {
-            if (decision.admitted) {
+            if (decision.outcome == AdmissionOutcome::Admitted) {
                 AdmitSession(decision.guid);
+                continue;
             }
-            else {
-                net->RejectSession(decision.guid, decision.reason);
+            net->RejectSession(decision.guid, decision.reason);
+            switch (decision.outcome) {
+            case AdmissionOutcome::HandlerFailed:
+                ++_admissionStats.handlerFailed;
+                RecordAdmission(decision.guid.g, "handlerFailed", decision.reason);
+                break;
+            case AdmissionOutcome::TimedOut:
+                ++_admissionStats.timedOut;
+                RecordAdmission(decision.guid.g, "timedOut", decision.reason);
+                break;
+            default:
+                ++_admissionStats.refused;
+                RecordAdmission(decision.guid.g, "refused", decision.reason);
+                break;
             }
         }
     }
@@ -1434,23 +1515,46 @@ namespace Framework::Integrations::Server {
         }
     }
 
+    std::vector<std::string> Instance::RepublishEverything(const std::string &restarted) {
+        // This can change what resources that did not restart ship: their manifests drop or gain dependencies with
+        // the server-only set, and their files may have been edited. Clients are told about each one that changed.
+        const auto offered = [this] {
+            std::map<std::string, std::string> resources;
+            for (const auto &[name, hash] : _packageHashes) {
+                resources[name] = hash;
+            }
+            for (const auto &[name, paks] : _assetPaks) {
+                for (const auto &pak : paks) {
+                    resources[name] += ' ' + pak.lane + ':' + pak.sha256;
+                }
+            }
+            return resources;
+        };
+        const auto before = offered();
+        PublishClientAssets();
+        std::vector<std::string> changed;
+        for (const auto &[name, files] : offered()) {
+            const auto was = before.find(name);
+            if (name != restarted && (was == before.end() || was->second != files)) {
+                changed.push_back(name);
+            }
+        }
+        if (!restarted.empty()) {
+            changed.insert(changed.begin(), restarted);
+        }
+        for (const std::string &name : changed) {
+            AnnounceResourceRefresh(name);
+        }
+        return changed;
+    }
+
     void Instance::RepublishClientResource(const std::string &name) {
         const auto scripting       = GetScriptingModule();
         const auto resourceManager = scripting ? scripting->GetResourceManager() : nullptr;
         // A manifest edit that moved a resource in or out of the server-only set changes what other
         // packages may depend on; so does a first publish that never happened.
         if (!resourceManager || !_packageKeyReady || CollectServerOnlyResources() != _serverOnlyResources) {
-            // Publishing everything again can change packages of resources that did not restart: their manifests
-            // drop or gain dependencies with the server-only set. Clients are told about each one that changed.
-            const std::unordered_map<std::string, std::string> before = _packageHashes;
-            PublishClientAssets();
-            AnnounceResourceRefresh(name);
-            for (const auto &[other, hash] : _packageHashes) {
-                const auto was = before.find(other);
-                if (other != name && (was == before.end() || was->second != hash)) {
-                    AnnounceResourceRefresh(other);
-                }
-            }
+            RepublishEverything(name);
             return;
         }
 
@@ -1866,6 +1970,14 @@ namespace Framework::Integrations::Server {
         if (_voiceTalkingChanges.empty() && _voiceTierChanges.empty()) {
             return;
         }
+        if (_devtools) {
+            for (const Voice::TalkingChange &change : _voiceTalkingChanges) {
+                _devtools->Events().Record({.kind = "voice.talking", .player = change.guid, .data = {{"talking", change.talking}}});
+            }
+            for (const Voice::TierChange &change : _voiceTierChanges) {
+                _devtools->Events().Record({.kind = "voice.tier", .player = change.guid, .data = {{"tier", Voice::TierName(change.tier)}}});
+            }
+        }
 
         auto *engine          = _scriptingModule ? _scriptingModule->GetEngine() : nullptr;
         auto *resourceManager = _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
@@ -2056,7 +2168,7 @@ namespace Framework::Integrations::Server {
 
             // Tick work consumes the interval; overruns leave no wait and no catch-up backlog.
             const auto endTick = [this, start] {
-                _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_opts.worldConfig.tickInterval));
+                _nextTick = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(_tickInterval));
                 // The world is the scripts' again until the next tick.
                 _worldHeld = false;
                 _scriptThread->UnlockWorld();
@@ -2144,13 +2256,13 @@ namespace Framework::Integrations::Server {
             if (tickMs >= kTickHitchWarnMs) {
                 ++_suppressedHitches;
                 if (std::chrono::duration<double, std::milli>(end - _lastHitchWarnAt).count() >= kTickHitchWarnIntervalMs) {
-                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server tick took {:.0f} ms against a {:.0f} ms budget ({} slow tick(s) since the last warning): {}", tickMs, Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval), _suppressedHitches, tick.Describe());
+                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server tick took {:.0f} ms against a {:.0f} ms budget ({} slow tick(s) since the last warning): {}", tickMs, Utils::Time::SecondsToMs(_tickInterval.load()), _suppressedHitches, tick.Describe());
                     _lastHitchWarnAt   = end;
                     _suppressedHitches = 0;
                 }
             }
 
-            const double budgetMs = Utils::Time::SecondsToMs(_opts.worldConfig.tickInterval);
+            const double budgetMs = Utils::Time::SecondsToMs(_tickInterval.load());
             if (tickMs > budgetMs) {
                 if (_overrunTicks++ == 0) {
                     _overrunSince = start;

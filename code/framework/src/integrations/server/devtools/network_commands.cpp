@@ -144,6 +144,11 @@ namespace Framework::Integrations::Server {
         const auto source   = sources.replication;
         const nlohmann::json player {{"type", "string"}, {"minLength", 1}, {"description", "a connection's guid, as net.clients gives it"}};
 
+        registry.Add({"host.info", "What this server runs: the mod and its version, the game's, the port, whether it accepts connections, its tick rate and whether it is in development mode.", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads,
+            [network, options, tickInterval = sources.tickInterval](const nlohmann::json &) -> nlohmann::json {
+                return {{"role", "server"}, {"mod", options->modName}, {"modVersion", options->modVersion}, {"game", options->gameName}, {"gameVersion", options->gameVersion}, {"listening", network->GetPeer()->IsActive()}, {"port", options->bindPort},
+                    {"tickRateHz", 1.0 / tickInterval()}, {"developmentMode", options->developmentMode}};
+            }});
         registry.Add({"net.status", "The server's session: address, connections (downloading ones included), players joined, limits, and what was dropped since the start: messages over a client's rate, script events over theirs, payloads cut short.",
             Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [network, options, dropped = sources.clientEventsDropped](const nlohmann::json &) -> nlohmann::json {
                 return {{"host", options->bindHost}, {"port", options->bindPort}, {"passworded", !options->bindPassword.empty()}, {"connections", network->GetPlayerCount()}, {"joined", network->GetJoinedPlayerCount()}, {"maxPlayers", options->maxPlayers},

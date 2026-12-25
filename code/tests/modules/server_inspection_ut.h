@@ -40,6 +40,14 @@ Events.on('hello', (value) => { globalThis.seen.push(value); });
 Events.on('broken', () => { throw new Error('handler broke'); });
 Events.on('brokenLater', async () => { throw new Error('rejected later'); });
 )";
+
+    // Lets nobody in, and never says no.
+    inline constexpr const char *kDoorman = R"(
+Events.on('playerConnecting', (connection) => {
+    connection.update('in the queue');
+    return new Promise(() => {});
+});
+)";
 } // namespace ServerInspectionTest
 
 MODULE(server_inspection, {
@@ -47,6 +55,88 @@ MODULE(server_inspection, {
         ServerInspectionTest::Server server;
         EQUALS(server.Start("fw_devtools_off"), true);
         EQUALS(server.GetDevtools() == nullptr, true);
+    });
+
+    IT("has none in a build that was given no factory, whatever it is asked", {
+        ServerInspectionTest::Server server;
+        server.devtools        = true;
+        server.devtoolsFactory = nullptr;
+        EQUALS(server.Start("fw_devtools_absent"), true);
+        EQUALS(server.GetDevtools() == nullptr, true);
+    });
+
+    IT("changes the tick rate while it runs", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools = true;
+        EQUALS(server.Start("fw_devtools_rate", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        EQUALS(ServerInspectionTest::Call(server, "tick.setRate", {{"hz", 0}})["ok"].get<bool>(), false);
+        const auto rate = ServerInspectionTest::Call(server, "tick.setRate", {{"hz", 200}})["result"].value("rateHz", 0.0);
+        EQUALS(rate > 199.9 && rate < 200.1, true);
+        const auto info = ServerInspectionTest::Call(server, "host.info")["result"];
+        EQUALS(info.value("role", std::string()) == "server" && info.value("listening", false) && info.value("tickRateHz", 0.0) > 199.0, true);
+        EQUALS(Framework::CoreModules::GetTickInterval() < 0.0051, true);
+        // Other modules read it too.
+        Framework::CoreModules::SetTickInterval(1.0 / 60.0);
+    });
+
+    IT("shows who waits to be let in, refuses them, and counts how it ended", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools = true;
+        EQUALS(server.Start("fw_devtools_admission", ServerInspectionTest::kDoorman), true);
+        if (!server.started) {
+            break;
+        }
+        ServerInspectionTest::Client client;
+        EQUALS(client.Connect(server.port), true);
+        nlohmann::json waiting;
+        EQUALS(ServerPacketThreadTest::Pump(server, {&client}, [&] {
+            waiting = ServerInspectionTest::Call(server, "admission.list", nlohmann::json::object(), {&client})["result"]["requests"];
+            return waiting.size() == 1 && waiting[0]["status"] == "in the queue";
+        }), true);
+        if (waiting.size() != 1) {
+            break;
+        }
+        const std::string guid = waiting[0]["guid"].get<std::string>();
+        EQUALS(waiting[0]["name"] == "tester" && waiting[0]["leftMs"].get<int64_t>() > 0, true);
+        const auto call = [&](const char *name, nlohmann::json params = nlohmann::json::object()) {
+            return ServerInspectionTest::Call(server, name, std::move(params), {&client});
+        };
+        EQUALS(call("admission.refuse", {{"guid", "12"}})["ok"].get<bool>(), false);
+        EQUALS(call("admission.refuse", {{"guid", guid}, {"reason", "not today"}})["ok"].get<bool>(), true);
+        EQUALS(ServerPacketThreadTest::Pump(server, {&client}, [&] {
+            return call("admission.stats")["result"].value("refused", 0) == 1;
+        }), true);
+        EQUALS(call("admission.list")["result"]["requests"].empty(), true);
+        const auto log = call("events.query", {{"kinds", {"admission."}}})["result"]["events"];
+        EQUALS(log.size(), size_t {2});
+        EQUALS(log.size() == 2 && log[0]["kind"] == "admission.request" && log[1]["data"]["outcome"] == "refused" && log[1]["data"]["reason"] == "not today", true);
+    });
+
+    IT("offers what is on disk, again when asked to", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools     = true;
+        server.clientScript = "console.log('first');";
+        EQUALS(server.Start("fw_devtools_delivery", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        const auto offered = [&server] {
+            return ServerInspectionTest::Call(server, "delivery.offer")["result"]["resources"];
+        };
+        const auto before = offered();
+        EQUALS(before.size(), size_t {1});
+        EQUALS(ServerInspectionTest::Call(server, "delivery.refresh")["result"]["changed"].empty(), true);
+        server.WriteClientScript("console.log('edited');");
+        const auto changed = ServerInspectionTest::Call(server, "delivery.refresh")["result"]["changed"];
+        EQUALS(changed.size() == 1 && changed[0] == "demo", true);
+        const auto after = offered();
+        EQUALS(before.size() == 1 && after.size() == 1 && before[0]["package"] != after[0]["package"], true);
     });
 
     IT("evaluates, emits and reports what scripts throw", {
@@ -160,6 +250,28 @@ MODULE(server_inspection, {
         const auto voices = call("voice.players")["result"]["players"];
         EQUALS(voices.size() == 1 && voices[0]["guid"] == guid && voices[0]["tier"] == "normal", true);
         EQUALS(call("voice.status")["ok"].get<bool>(), true);
+        EQUALS(call("voice.set", {{"player", guid}, {"tier", "shout"}, {"range", 12.5}, {"muted", true}})["ok"].get<bool>(), true);
+        const auto shouting = call("voice.players")["result"]["players"];
+        EQUALS(shouting.size() == 1 && shouting[0]["tier"] == "shout" && shouting[0]["muted"] == true && shouting[0]["deaf"] == false, true);
+        EQUALS(call("voice.set", {{"player", guid}})["ok"].get<bool>(), false);
+        EQUALS(call("voice.set", {{"player", "12"}, {"muted", true}})["ok"].get<bool>(), false);
+
+        EQUALS(call("admission.stats")["result"].value("admitted", 0), 1);
+        const auto peers = call("delivery.peers")["result"]["peers"];
+        EQUALS(peers.size() == 1 && peers[0]["guid"] == guid && peers[0]["spawned"] == true && peers[0]["queuePosition"].is_null(), true);
+
+        EQUALS(call("chat.broadcast", {{"text", "hello all"}})["result"].value("connections", 0), 1);
+        EQUALS(ServerPacketThreadTest::Pump(server, {&client}, [&] {
+            return client.chat.size() == 1 && client.chat[0] == "hello all";
+        }), true);
+        client.Say("hi there");
+        client.Say("/help");
+        EQUALS(ServerPacketThreadTest::Pump(server, {&client}, [&] {
+            const auto stats = call("chat.status")["result"];
+            return stats.value("lines", 0) == 1 && stats.value("commands", 0) == 1;
+        }), true);
+        const auto said = call("events.query", {{"kinds", {"chat.said"}}})["result"]["events"];
+        EQUALS(said.size() == 2 && said[0]["data"]["text"] == "hi there", true);
         EQUALS(call("net.kick", {{"player", "12"}})["ok"].get<bool>(), false);
 
         // The owner writes its own pose: the server's value is forced on it.

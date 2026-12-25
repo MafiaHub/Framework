@@ -225,6 +225,29 @@ namespace Framework::Integrations::Server {
         }
     }
 
+    std::vector<AssetFileServer::Peer> AssetFileServer::GetPeers() {
+        std::vector<std::pair<uint64_t, std::string>> granted;
+        {
+            std::lock_guard lock(_tokensMutex);
+            granted.assign(_tokens.begin(), _tokens.end());
+        }
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard lock(_slotsMutex);
+        std::vector<Peer> peers;
+        for (const auto &[guid, token] : granted) {
+            Peer peer {.guid = guid};
+            if (const auto slot = _slots.find(token); slot != _slots.end()) {
+                peer.openTransfers = slot->second.open;
+            }
+            const auto place = std::ranges::find(_queue, token, &std::pair<std::string, std::chrono::steady_clock::time_point>::first);
+            if (place != _queue.end() && now - place->second <= kQueueEntryLifetime) {
+                peer.queuePosition = static_cast<size_t>(std::distance(_queue.begin(), place));
+            }
+            peers.push_back(peer);
+        }
+        return peers;
+    }
+
     size_t AssetFileServer::GetActiveClients() {
         std::lock_guard lock(_slotsMutex);
         return static_cast<size_t>(std::count_if(_slots.begin(), _slots.end(), [](const auto &entry) {

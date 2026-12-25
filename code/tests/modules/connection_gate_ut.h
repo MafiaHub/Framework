@@ -176,7 +176,7 @@ MODULE(connection_gate, {
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].guid.g, 2ull);
-            EQUALS(decisions[0].admitted, true);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Admitted, true);
             EQUALS(gate.IsPending(2), false);
         });
 
@@ -189,7 +189,7 @@ MODULE(connection_gate, {
             EQUALS(gate.Begin(Rig::Guid(3), Rig::Identity("refuse"), "10.0.0.3"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, false);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
             STREQUALS(decisions[0].reason.c_str(), "Not on the whitelist");
         });
 
@@ -197,7 +197,7 @@ MODULE(connection_gate, {
             EQUALS(gate.Begin(Rig::Guid(4), Rig::Identity("refuse-default"), "10.0.0.4"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, false);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
             STREQUALS(decisions[0].reason.c_str(), "The server refused the connection.");
         });
 
@@ -205,7 +205,7 @@ MODULE(connection_gate, {
             EQUALS(gate.Begin(Rig::Guid(5), Rig::Identity("refuse-long"), "10.0.0.5"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, false);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
             EQUALS(decisions[0].reason.size(), Framework::Integrations::Server::ConnectionGate::kMaxReasonLength);
         });
 
@@ -213,7 +213,7 @@ MODULE(connection_gate, {
             EQUALS(gate.Begin(Rig::Guid(6), Rig::Identity("throw"), "10.0.0.6"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, false);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::HandlerFailed, true);
             // The player is not shown the script's error.
             EQUALS(!decisions[0].reason.contains("database"), true);
         });
@@ -222,14 +222,14 @@ MODULE(connection_gate, {
             EQUALS(gate.Begin(Rig::Guid(7), Rig::Identity("async-admit"), "10.0.0.7"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, true);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Admitted, true);
         });
 
         IT("takes a refusal made after an await", {
             EQUALS(gate.Begin(Rig::Guid(8), Rig::Identity("async-refuse"), "10.0.0.8"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, false);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
             STREQUALS(decisions[0].reason.c_str(), "Banned until Friday");
         });
 
@@ -238,7 +238,7 @@ MODULE(connection_gate, {
             EQUALS(gate.Begin(Rig::Guid(9), Rig::Identity("hang"), "10.0.0.9"), true);
             const auto decisions = Rig::Settle(module, gate, 2000);
             EQUALS(decisions.size(), 1u);
-            EQUALS(decisions[0].admitted, false);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::TimedOut, true);
             EQUALS(std::chrono::steady_clock::now() - begun >= std::chrono::milliseconds(200), true);
         });
 

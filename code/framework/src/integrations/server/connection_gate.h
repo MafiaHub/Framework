@@ -29,11 +29,18 @@ namespace Framework::Integrations::Server::Scripting {
 } // namespace Framework::Integrations::Server::Scripting
 
 namespace Framework::Integrations::Server {
+    enum class AdmissionOutcome {
+        Admitted,
+        Refused,       // a handler said so
+        HandlerFailed, // one threw or rejected
+        TimedOut,
+    };
+
     // What the gate settled for one connection. reason is the text the player is shown on a
     // refusal, and empty on an admission.
     struct AdmissionDecision {
         MafiaNet::RakNetGUID guid;
-        bool admitted = false;
+        AdmissionOutcome outcome = AdmissionOutcome::Refused;
         std::string reason;
     };
 
@@ -70,6 +77,17 @@ namespace Framework::Integrations::Server {
 
         bool IsPending(uint64_t guid) const;
 
+        // A connection the handlers are still deciding on.
+        struct Waiting {
+            uint64_t guid = 0;
+            std::string nickname;
+            std::string address;
+            std::string status; // the last line update() sent
+            std::chrono::milliseconds waited {};
+            std::chrono::milliseconds left {}; // until it is refused for want of an answer
+        };
+        std::vector<Waiting> List() const;
+
         // PendingConnection.reject(). No-op once the connection is decided or gone.
         void Refuse(uint64_t guid, std::string reason);
 
@@ -90,7 +108,10 @@ namespace Framework::Integrations::Server {
       private:
         struct Pending {
             MafiaNet::RakNetGUID guid;
-            std::string nickname; // for the log lines only
+            std::string nickname; // this and the next two only to be told about
+            std::string address;
+            std::string status;
+            std::chrono::steady_clock::time_point since;
             v8::Global<v8::Promise> verdict;
             std::chrono::steady_clock::time_point deadline;
             std::optional<std::string> refusal;

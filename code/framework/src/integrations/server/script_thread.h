@@ -56,6 +56,9 @@ namespace Framework::Integrations::Server {
         void Stop();
 
         // --- Any thread ---
+        // From the next round on.
+        void SetTickInterval(double seconds);
+
         // Runs `task` on the script thread, with the world.
         void Post(Task task) override;
         // The same, and waits for it. A thread that has the world gives it up while it waits, so the world may have
@@ -88,7 +91,7 @@ namespace Framework::Integrations::Server {
         // Only a queue here: no background workers. Drained by the script thread.
         Utils::TaskScheduler _tasks {0};
         Hooks _hooks;
-        std::chrono::steady_clock::duration _tickInterval;
+        std::atomic<std::chrono::steady_clock::duration> _tickInterval;
         Utils::StackThread _thread;
         std::atomic<std::thread::id> _threadId {};
         std::atomic<bool> _running {false};

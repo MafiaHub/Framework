@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cassert>
 
 #include <scripting/module.h>
@@ -214,6 +215,6 @@ namespace Framework {
         static inline HTTP::Webserver *_webserver {};
         static inline Utils::TaskScheduler *_taskScheduler {};
         static inline Utils::ForkJoinPool *_tickWorkers {};
-        static inline double _tickInterval {1.0 / 60.0};
+        static inline std::atomic<double> _tickInterval {1.0 / 60.0};
     };
 } // namespace Framework

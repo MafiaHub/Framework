@@ -10,9 +10,18 @@
 
 #include <devtools/commands.h>
 #include <devtools/registry.h>
+#include <networking/rpc/server_resources.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace Framework::Devtools {
+    class Devtools;
+} // namespace Framework::Devtools
 
 namespace Framework::Networking {
     class NetworkServer;
@@ -27,7 +36,11 @@ namespace Framework::Voice {
 } // namespace Framework::Voice
 
 namespace Framework::Integrations::Server {
+    struct AdmissionStats;
+    struct ChatStats;
     struct InstanceOptions;
+    class AssetFileServer;
+    class ConnectionGate;
     class TickControl;
 
     // What the commands only a server has read. All of it outlives them.
@@ -36,15 +49,34 @@ namespace Framework::Integrations::Server {
         TickControl &ticks;
         Framework::Networking::NetworkServer &network;
         Framework::Voice::VoiceServer &voice;
+        ConnectionGate &gate;
+        const AdmissionStats &admissions;
+        const ChatStats &chat;
+        AssetFileServer &files;
         Framework::Devtools::ReplicationSource replication;
+        Framework::Devtools::ResourceSource resources;
         std::function<Framework::Scripting::NodeEngine *()> engine;
         std::function<uint64_t()> clientEventsDropped;
+        std::function<double()> tickInterval; // seconds
+        std::function<void(double)> setTickInterval;
+        // Whether the player finished loading and spawned.
+        std::function<bool(uint64_t guid)> spawned;
+        // Where scripts run: what a client that connects now is told to download, and building all of it again
+        // (the names of what changed, which connected clients were told).
+        std::function<std::vector<Framework::Networking::RPC::ResourceInfo>()> offer;
+        std::function<std::vector<std::string>()> refreshOffer;
     };
 
-    // tick.stats, tick.pause, tick.resume, tick.step, script.resmon
+    // tick.stats, tick.pause, tick.resume, tick.step, tick.setRate, script.resmon
     void RegisterTickCommands(Framework::Devtools::Registry &registry, const ServerCommandSources &sources);
-    // net.status, net.clients, net.kick, net.interest.player, net.interest.grid
+    // host.info, net.status, net.clients, net.kick, net.interest.player, net.interest.grid
     void RegisterNetworkCommands(Framework::Devtools::Registry &registry, const ServerCommandSources &sources);
-    // voice.status, voice.players
+    // admission.list, admission.refuse, admission.stats, delivery.offer, delivery.peers, delivery.refresh, chat.status,
+    // chat.broadcast
+    void RegisterSessionCommands(Framework::Devtools::Registry &registry, const ServerCommandSources &sources);
+    // voice.status, voice.players, voice.set
     void RegisterVoiceCommands(Framework::Devtools::Registry &registry, const ServerCommandSources &sources);
+
+    // InstanceOptions::devtoolsFactory: a server's devtools, with every command above.
+    std::unique_ptr<Framework::Devtools::Devtools> CreateDevtools(const ServerCommandSources &sources);
 } // namespace Framework::Integrations::Server

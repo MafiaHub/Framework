@@ -9,6 +9,7 @@
 #include "networking/replication/entity_registry.h"
 #include "networking/replication/world.h"
 
+#include "integrations/server/devtools/server_commands.h"
 #include "integrations/server/instance.h"
 
 #include <cstdio>
@@ -51,6 +52,7 @@ int main(int argc, char **argv) {
     options.enableSignals    = true;
     options.verifyBuildToken = false;
     options.devtools         = true;
+    options.devtoolsFactory  = Framework::Integrations::Server::CreateDevtools;
     options.argc             = argc;
     options.argv             = argv;
 

@@ -32,6 +32,7 @@ add_executable(FrameworkTests
         # nothing of FrameworkClient beyond itself.
         ../framework/src/networking/network_client.cpp
         ../framework/src/integrations/client/devtools/client_commands.cpp
+        ../framework/src/integrations/client/devtools/simulated_speech.cpp
         # Key name <-> code table; its Windows layout lookups sit behind _WIN32.
         ../framework/src/utils/key_names.cpp)
 

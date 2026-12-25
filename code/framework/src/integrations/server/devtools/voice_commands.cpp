@@ -15,15 +15,12 @@
 
 #include <mafianet/ecs.h>
 
+#include <algorithm>
+#include <iterator>
 #include <utility>
 #include <vector>
 
 namespace Framework::Integrations::Server {
-    namespace {
-        // By VoiceTier.
-        constexpr const char *kTiers[] = {"whisper", "normal", "shout"};
-    } // namespace
-
     void RegisterVoiceCommands(Framework::Devtools::Registry &registry, const ServerCommandSources &sources) {
         using Framework::Devtools::Affinity;
         using Framework::Devtools::Effect;
@@ -51,7 +48,7 @@ namespace Framework::Integrations::Server {
                             for (const uint64_t recipient : recipients) {
                                 heardBy.push_back(Framework::Devtools::GuidText(recipient));
                             }
-                            return {{"guid", Framework::Devtools::GuidText(guid)}, {"tier", kTiers[static_cast<size_t>(router.GetPlayerTier(guid))]}, {"range", router.GetEffectivePlayerRange(guid)}, {"muted", router.IsPlayerMuted(guid)}, {"deaf", router.IsPlayerDeaf(guid)},
+                            return {{"guid", Framework::Devtools::GuidText(guid)}, {"tier", Framework::Voice::TierName(router.GetPlayerTier(guid))}, {"range", router.GetEffectivePlayerRange(guid)}, {"muted", router.IsPlayerMuted(guid)}, {"deaf", router.IsPlayerDeaf(guid)},
                                 {"voiceDisabled", router.IsPlayerVoiceDisabled(guid)}, {"heardBy", std::move(heardBy)}};
                         });
                         player["talking"]     = voice->IsPlayerTalking(guid);
@@ -59,6 +56,35 @@ namespace Framework::Integrations::Server {
                     }
                     return {{"players", std::move(players)}};
                 });
+            }});
+        registry.Add({"voice.set",
+            "Change how the relay treats a player (`player`, a guid as net.clients gives it): `tier`, `range` in world units (0: back to the tier's), `muted` (nobody hears them), `deaf` (they hear nobody). What is left out stays; voice.players shows the result.",
+            Framework::Devtools::ObjectSchema(
+                {{"player", {{"type", "string"}, {"minLength", 1}}}, {"tier", {{"enum", Framework::Voice::kVoiceTierNames}}}, {"range", {{"type", "number"}, {"minimum", 0}, {"maximum", 1000000}}}, {"muted", {{"type", "boolean"}}}, {"deaf", {{"type", "boolean"}}}}, {"player"}),
+            Affinity::Tick, Effect::Changes, [voice, network = &sources.network](const nlohmann::json &params) -> nlohmann::json {
+                const auto guid = Framework::Devtools::ParseGuid(params.at("player").get<std::string>());
+                if (!guid || !network->IsPlayer(MafiaNet::RakNetGUID(*guid))) {
+                    throw Framework::Devtools::CommandError("no player has that guid; net.clients lists them");
+                }
+                if (params.size() < 2) {
+                    throw Framework::Devtools::CommandError("nothing to change: give tier, range, muted or deaf");
+                }
+                if (params.contains("tier")) {
+                    const auto tier = std::ranges::find(Framework::Voice::kVoiceTierNames, params.at("tier").get<std::string>());
+                    voice->SetPlayerTier(*guid, static_cast<Framework::Voice::VoiceTier>(std::distance(Framework::Voice::kVoiceTierNames.begin(), tier)));
+                }
+                if (params.contains("range")) {
+                    voice->SetPlayerRange(*guid, params.at("range").get<float>());
+                }
+                voice->WithRouter([&](Framework::Voice::VoiceRouter &router) {
+                    if (params.contains("muted")) {
+                        router.SetPlayerMuted(*guid, params.at("muted").get<bool>());
+                    }
+                    if (params.contains("deaf")) {
+                        router.SetPlayerDeaf(*guid, params.at("deaf").get<bool>());
+                    }
+                });
+                return {{"player", params.at("player")}};
             }});
     }
 } // namespace Framework::Integrations::Server

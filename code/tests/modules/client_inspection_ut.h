@@ -1,0 +1,147 @@
+/*
+ * MafiaHub source-available license
+ * Copyright (c) 2026, MafiaHub. All rights reserved.
+ *
+ * This file comes from MafiaHub, hosted at https://github.com/MafiaHub/Framework.
+ * See LICENSE.txt file in the source repository for information regarding licensing.
+ */
+
+#pragma once
+
+#include "devtools_ut.h"
+#include "voice_client_ut.h"
+
+#include "devtools/devtools.h"
+#include "integrations/client/devtools/client_commands.h"
+
+#include <chrono>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+// The client's own commands, on a client's network and voice without the game around them.
+namespace ClientInspectionTest {
+    struct Rig final {
+        VoiceClientTest::Player &player;
+        Framework::Integrations::Client::ClientState state;
+        std::vector<std::string> said;
+        std::unique_ptr<Framework::Devtools::Devtools> devtools;
+        uint64_t ticks = 0;
+
+        explicit Rig(VoiceClientTest::Player &of): player(of) {
+            const auto replication = [this] {
+                return player.client->GetReplicationManager();
+            };
+            const auto resources = []() -> Framework::Scripting::ResourceManager * {
+                return nullptr;
+            };
+            devtools = Framework::Devtools::MakeDevtools({.role = "client", .name = "client", .replication = replication, .resources = resources});
+            Framework::Integrations::Client::RegisterClientCommands(*devtools, {.network = *player.client,
+                .voice                                                                   = player.voice,
+                .replication                                                             = replication,
+                .state =
+                    [this] {
+                        return state;
+                    },
+                .sendChat =
+                    [this](const std::string &text) {
+                        said.push_back(text);
+                    }});
+        }
+
+        void Tick() {
+            devtools->ServiceTick(++ticks);
+            devtools->ServiceScripts();
+        }
+        nlohmann::json Call(const std::string &name, nlohmann::json params = nlohmann::json::object()) {
+            auto ticket = devtools->Commands().Submit(name, std::move(params));
+            Tick();
+            return ticket.result.get();
+        }
+    };
+} // namespace ClientInspectionTest
+
+MODULE(client_inspection, {
+    IT("tells what a client that is not connected knows, and refuses what needs a server", {
+        VoiceClientTest::Player player;
+        ClientInspectionTest::Rig rig(player);
+        rig.state.mod                    = "demo";
+        rig.state.phase                  = Framework::Integrations::Client::ConnectionPhase::Downloading;
+        rig.state.download.downloading   = true;
+        rig.state.download.queuePosition = 2;
+        rig.state.download.bytesTotal    = 100;
+        rig.state.consentBytes           = 7;
+
+        const auto info = rig.Call("host.info")["result"];
+        EQUALS(info["role"] == "client" && info["mod"] == "demo", true);
+        const auto status = rig.Call("net.status")["result"];
+        EQUALS(status["state"] == "disconnected" && status["phase"] == "downloading", true);
+        const auto delivery = rig.Call("delivery.status")["result"];
+        EQUALS(delivery["join"]["queuePosition"] == 2 && delivery["join"]["bytesTotal"] == 100 && delivery["deferred"]["queuePosition"].is_null() && delivery["consentBytes"] == 7, true);
+
+        rig.devtools->Events().Record({.kind = "chat.received", .entity = 9, .data = {{"author", "someone"}, {"text", "first"}, {"color", 0}}});
+        rig.devtools->Events().Record({.kind = "chat.received", .data = {{"author", ""}, {"text", "second"}, {"color", 0}}});
+        const auto lines = rig.Call("chat.log")["result"]["lines"];
+        EQUALS(lines.size() == 2 && lines[0]["text"] == "first" && lines[0]["entity"] == 9 && lines[1]["entity"].is_null(), true);
+        const auto last = rig.Call("chat.log", {{"limit", 1}})["result"]["lines"];
+        EQUALS(last.size() == 1 && last[0]["text"] == "second", true);
+
+        EQUALS(rig.Call("chat.say", {{"text", "hello"}})["ok"].get<bool>(), false);
+        EQUALS(rig.said.empty(), true);
+        EQUALS(rig.Call("net.replication.entities")["ok"].get<bool>(), false);
+        EQUALS(rig.Call("voice.audio.speak", {{"seconds", 1}})["ok"].get<bool>(), false);
+    });
+
+    IT("changes the audio settings it is given and leaves the others", {
+        VoiceClientTest::Player player;
+        ClientInspectionTest::Rig rig(player);
+        const auto before = rig.Call("voice.audio.status")["result"];
+        const auto after  = rig.Call("voice.audio.set", {{"mode", "voiceActivation"}, {"threshold", 0.25}, {"volume", 2}, {"tier", "whisper"}})["result"];
+        EQUALS(after["mode"] == "voiceActivation" && after["threshold"] == 0.25 && after["volume"] == 2.0, true);
+        EQUALS(after["noiseSuppression"] == before["noiseSuppression"] && after["enabled"] == before["enabled"], true);
+        EQUALS(rig.Call("voice.status")["result"]["tier"] == "whisper", true);
+        EQUALS(rig.Call("voice.audio.set", {{"volume", 5}})["ok"].get<bool>(), false);
+    });
+
+    IT("talks without a microphone, is heard, and gives the microphone back", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(1, true), true);
+        if (world.players.size() != 2) {
+            break;
+        }
+        // This thread runs the talker's game from here on.
+        world.StopGames();
+        VoiceClientTest::Player &talker = *world.players[1];
+        ClientInspectionTest::Rig rig(talker);
+        const auto run = [&](auto done) {
+            return world.PumpUntil([&] {
+                VoiceClientTest::World::Tick(talker);
+                rig.Tick();
+                return done();
+            });
+        };
+        EQUALS(rig.Call("chat.say", {{"text", "hello"}})["ok"].get<bool>(), true);
+        EQUALS(rig.said.size(), size_t {1});
+
+        // The key is up: nothing but the command can open the gate.
+        EQUALS(rig.Call("voice.audio.speak", {{"seconds", 1.5}})["result"].value("frames", 0), 75);
+        EQUALS(rig.Call("voice.audio.set", {{"mode", "pushToTalk"}})["ok"].get<bool>(), false);
+        EQUALS(run([&] {
+            return world.Listener().engine.HeardMs(talker.Guid()) >= 1000;
+        }), true);
+        EQUALS(run([&] {
+            return talker.voice.GetSource() == &talker.microphone;
+        }), true);
+        EQUALS(talker.voice.GetTransmitMode() == Framework::Voice::TransmitMode::PushToTalk, true);
+        EQUALS(talker.microphone.IsRunning(), true);
+        EQUALS(rig.Call("voice.audio.status")["result"].value("simulatedFramesLeft", -1), 0);
+
+        // Gone in the middle of a sentence: the voice client is left with no source of ours.
+        EQUALS(rig.Call("voice.audio.speak", {{"seconds", 10}})["ok"].get<bool>(), true);
+        const auto *speech = talker.voice.GetSource();
+        rig.devtools.reset();
+        EQUALS(talker.voice.GetSource() != speech, true);
+    });
+})

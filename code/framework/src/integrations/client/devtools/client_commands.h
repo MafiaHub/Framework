@@ -8,8 +8,16 @@
 
 #pragma once
 
+#include "../connection_state.h"
+
+#include <devtools/commands.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+
 namespace Framework::Devtools {
-    class Registry;
+    class Devtools;
 } // namespace Framework::Devtools
 
 namespace Framework::Networking {
@@ -21,6 +29,40 @@ namespace Framework::Voice {
 } // namespace Framework::Voice
 
 namespace Framework::Integrations::Client {
-    // net.status, voice.status: what a client knows of its connection and its voice. Both outlive the commands.
-    void RegisterClientCommands(Framework::Devtools::Registry &registry, Framework::Networking::NetworkClient &network, Framework::Voice::VoiceClient &voice);
+    class Instance;
+
+    // What the commands read of an Instance, so that they run without one, and without the game it is made for.
+    struct ClientState {
+        std::string mod;
+        std::string modVersion;
+        std::string game;
+        std::string gameVersion;
+        std::string server; // "host:port", empty before the first connection
+        ConnectionPhase phase = ConnectionPhase::Disconnected;
+        std::string lastDisconnection; // why
+        std::string admissionStatus;   // the server's last line while this client waits to be let in
+        AssetDownloadStatus download;
+        AssetDownloadStatus deferred; // the paks the join does not wait for
+        uint64_t consentBytes = 0;    // a download waiting for the player to agree to it
+    };
+
+    // All of it outlives the commands.
+    struct ClientCommandSources {
+        Framework::Networking::NetworkClient &network;
+        Framework::Voice::VoiceClient &voice;
+        Framework::Devtools::ReplicationSource replication;
+        std::function<ClientState()> state;
+        std::function<void(const std::string &)> sendChat;
+    };
+
+    // host.info, net.status, net.replication.entities, delivery.status, chat.log, chat.say, voice.status,
+    // voice.audio.status, voice.audio.set, voice.audio.speak
+    void RegisterClientCommands(Framework::Devtools::Devtools &devtools, const ClientCommandSources &sources);
+
+    // overlay.state, overlay.set, overlay.cef.views, overlay.cef.view.set, overlay.cef.devtools, nametag.state, nametag.set.
+    // Before the mod initializes the web manager, whose Chromium is then told to accept its own devtools.
+    void RegisterOverlayCommands(Framework::Devtools::Registry &registry, Instance &instance);
+
+    // InstanceOptions::devtoolsFactory: a client's devtools, with every command above.
+    std::unique_ptr<Framework::Devtools::Devtools> CreateDevtools(Instance &instance);
 } // namespace Framework::Integrations::Client

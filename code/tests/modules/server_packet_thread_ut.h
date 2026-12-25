@@ -10,6 +10,7 @@
 
 #include "../free_port.h"
 
+#include "integrations/server/devtools/server_commands.h"
 #include "integrations/server/instance.h"
 #include "integrations/shared/rpc/emit_script_event.h"
 #include "networking/account_key.h"
@@ -19,6 +20,7 @@
 #include "networking/replication/entity_registry.h"
 #include "networking/replication/state_bag.h"
 #include "networking/replication/world.h"
+#include "networking/rpc/chat_message.h"
 #include "networking/rpc/client_identity.h"
 #include "networking/rpc/client_join.h"
 #include "networking/rpc/client_spawn_ready.h"
@@ -144,6 +146,10 @@ namespace ServerPacketThreadTest {
         std::atomic<bool> claimForDemo {false};
         // Set before Start: InstanceOptions::devtools.
         bool devtools = false;
+        // Set before Start: InstanceOptions::devtoolsFactory.
+        decltype(Framework::Integrations::Server::InstanceOptions::devtoolsFactory) devtoolsFactory = Framework::Integrations::Server::CreateDevtools;
+        // Set before Start: the resource also has this client script.
+        std::string clientScript;
         // Set before Start to replace the script-event limits: rate, burst.
         double eventLimits[2] = {-1.0, -1.0};
         // Set before Start to replace the byte limit on script events: rate, burst.
@@ -393,6 +399,10 @@ namespace ServerPacketThreadTest {
             std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
         }
 
+        void WriteClientScript(const std::string &text) const {
+            Write(root / "resources" / "demo" / "client.js", text);
+        }
+
         std::string Marker(const char *name) const {
             return (root / name).generic_string();
         }
@@ -403,7 +413,13 @@ namespace ServerPacketThreadTest {
 
             root = std::filesystem::temp_directory_path() / name;
             std::filesystem::remove_all(root);
-            Write(root / "resources" / "demo" / "package.json", R"({"name":"demo","version":"1.0.0","main":"server.js","mafiahub":{"server":"server.js"}})");
+            if (clientScript.empty()) {
+                Write(root / "resources" / "demo" / "package.json", R"({"name":"demo","version":"1.0.0","main":"server.js","mafiahub":{"server":"server.js"}})");
+            }
+            else {
+                Write(root / "resources" / "demo" / "package.json", R"({"name":"demo","version":"1.0.0","main":"server.js","mafiahub":{"server":"server.js","client":"client.js"}})");
+                WriteClientScript(clientScript);
+            }
             std::string script = serverScript;
             for (size_t at = script.find("$ROOT"); at != std::string::npos; at = script.find("$ROOT")) {
                 script.replace(at, 5, root.generic_string());
@@ -429,6 +445,7 @@ namespace ServerPacketThreadTest {
             opts.replicationThreads = replicationThreads;
             opts.backgroundThreads  = 1;
             opts.devtools           = devtools;
+            opts.devtoolsFactory    = devtoolsFactory;
             // Several clients of the storm come from this one address at once.
             opts.pendingConnectionsPerAddress = 16;
             opts.connectionAttemptBurst       = attemptBurst;
@@ -486,6 +503,7 @@ namespace ServerPacketThreadTest {
         // Set before connecting: the client joins and never reports its world loaded.
         bool neverReady = false;
         std::vector<uint32_t> pongs;
+        std::vector<std::string> chat; // the lines it was sent
         // Messages sent with an acknowledgement asked for that the server has acknowledged.
         int acknowledged            = 0;
         MafiaNet::RakNetGUID server = MafiaNet::UNASSIGNED_RAKNET_GUID;
@@ -510,6 +528,9 @@ namespace ServerPacketThreadTest {
             });
             net.RegisterRPC<Pong>([this](const Pong &pong, MafiaNet::Packet *) {
                 pongs.push_back(pong.value);
+            });
+            net.RegisterRPC<Framework::Networking::RPC::ChatMessage>([this](const Framework::Networking::RPC::ChatMessage &line, MafiaNet::Packet *) {
+                chat.push_back(line.text);
             });
             net.SetUnknownPacketHandler([this](MafiaNet::Packet *packet) {
                 if (packet->data[0] != ID_SND_RECEIPT_ACKED) {
@@ -580,6 +601,12 @@ namespace ServerPacketThreadTest {
             Framework::Integrations::Shared::RPC::EmitScriptEvent event;
             event.FromParameters(name, payloadJson);
             net.SendRPC(event, server);
+        }
+
+        void Say(const std::string &text) {
+            Framework::Networking::RPC::ChatMessage line;
+            line.text = text;
+            net.SendRPC(line, server);
         }
 
         template <typename T>

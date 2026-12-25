@@ -8,8 +8,6 @@
 
 #include "instance.h"
 
-#include "devtools/client_commands.h"
-
 #include "external/sentry/crash_trail.h"
 
 #include "integrations/shared/rpc/emit_script_event.h"
@@ -191,6 +189,9 @@ namespace Framework::Integrations::Client {
     } // namespace
 
     void Instance::DispatchReceivedChat(const Framework::Networking::RPC::ChatMessage &msg) {
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "chat.received", .entity = msg.senderNetworkId, .data = {{"author", msg.author}, {"text", msg.text}, {"color", msg.color}}});
+        }
         EmitChatMessageEvent(msg);
         if (_chatBox.IsVisible()) {
             _chatBox.AddMessage(msg.author, msg.text, msg.color);
@@ -315,13 +316,12 @@ namespace Framework::Integrations::Client {
 
         // A client without networking has no loop of the Framework's to run commands on.
         if (_opts.devtools && _networkingEngine) {
-            const auto replication = [this] {
-                return _networkingEngine->GetNetworkClient()->GetReplicationManager();
-            };
-            _devtools = std::make_unique<Framework::Devtools::Devtools>(Framework::Devtools::Devtools::Options {.role = "client", .name = _opts.devtoolsName, .replication = replication, .resources = [this]() -> Framework::Scripting::ResourceManager * {
-                                                                                                                    return _scriptingModule ? _scriptingModule->GetResourceManager() : nullptr;
-                                                                                                                }});
-            RegisterClientCommands(_devtools->Commands(), *_networkingEngine->GetNetworkClient(), _voiceClient);
+            if (_opts.devtoolsFactory != nullptr) {
+                _devtools = _opts.devtoolsFactory(*this);
+            }
+            else {
+                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("This build has no devtools: it was made without InstanceOptions::devtoolsFactory (docs/devtools.md)");
+            }
         }
 
         PostInit();
@@ -640,6 +640,9 @@ namespace Framework::Integrations::Client {
             return;
         }
         _voiceLocalTalking = talking;
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "voice.talking", .data = {{"talking", talking}}});
+        }
 
         OnLocalVoiceStateChanged(talking);
 
@@ -980,6 +983,9 @@ namespace Framework::Integrations::Client {
             return;
         }
         _connectionPhase = phase;
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "net.connection", .data = {{"phase", PhaseName(phase)}, {"reason", phase == ConnectionPhase::Disconnected ? _lastDisconnectionReason : std::string()}}});
+        }
         OnConnectionPhaseChanged(phase);
     }
 
@@ -1565,6 +1571,9 @@ namespace Framework::Integrations::Client {
         if (success && _deferredInitialAssetProcessingGeneration != 0 && !_resumingDeferredInitialAssetProcessing) {
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->warn("Ignoring duplicate initial asset completion while generation {} is deferred", _deferredInitialAssetProcessingGeneration);
             return false;
+        }
+        if (_devtools) {
+            _devtools->Events().Record({.kind = "delivery.finished", .data = {{"success", success}, {"failure", _downloadStatus.failure}}});
         }
 
         const auto net = GetNetworkingEngine()->GetNetworkClient();

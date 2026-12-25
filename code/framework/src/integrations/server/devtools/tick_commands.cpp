@@ -24,13 +24,13 @@ namespace Framework::Integrations::Server {
         registry.Add({"tick.stats",
             "How the server's ticks go: `ticks` run, `overruns` (over `budgetUs`), whether they are paused, and, in microseconds over the last `window` (300) ticks, the whole tick (`total`) and each phase of it: `waitForScripts` (taking the world from a running script), `replication`, `network`, `game` (the mod's "
             "PostUpdate), `other`. `scriptsWaited`, not part of the tick: the longest the scripts waited for the world.",
-            Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [ticks, options = &sources.options](const nlohmann::json &) -> nlohmann::json {
+            Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [ticks, tickInterval = sources.tickInterval](const nlohmann::json &) -> nlohmann::json {
                 const auto stats = [](const Framework::Devtools::SampleWindow &window) -> nlohmann::json {
                     const auto computed = window.Compute();
                     return {{"lastUs", computed.lastUs}, {"p50Us", computed.p50Us}, {"p95Us", computed.p95Us}, {"p99Us", computed.p99Us}, {"maxUs", computed.maxUs}};
                 };
                 const TickControl::Windows &phases = ticks->Phases();
-                const double interval              = options->worldConfig.tickInterval;
+                const double interval              = tickInterval();
                 return {{"ticks", ticks->Count()}, {"overruns", ticks->Overruns()}, {"paused", ticks->Paused()}, {"rateHz", 1.0 / interval}, {"budgetUs", interval * 1e6}, {"window", Framework::Devtools::SampleWindow::kSize}, {"total", stats(phases.total)},
                     {"phases", {{"waitForScripts", stats(phases.waitForScripts)}, {"replication", stats(phases.replication)}, {"network", stats(phases.network)}, {"game", stats(phases.game)}, {"other", stats(phases.other)}}}, {"scriptsWaited", stats(phases.scriptsWaited)}};
             }});
@@ -51,6 +51,12 @@ namespace Framework::Integrations::Server {
                 const auto count = params.at("count").get<uint32_t>();
                 ticks->Step(count);
                 return {{"steps", count}, {"ticks", ticks->Count()}};
+            }});
+
+        registry.Add({"tick.setRate", "Change how often the server ticks, and gives scripts their round, until it stops: `hz`, 1 to 1000. Clients already connected keep the rate they were told when they joined.",
+            Framework::Devtools::ObjectSchema({{"hz", {{"type", "number"}, {"minimum", 1}, {"maximum", 1000}}}}, {"hz"}), Affinity::Tick, Effect::Changes, [set = sources.setTickInterval, tickInterval = sources.tickInterval](const nlohmann::json &params) -> nlohmann::json {
+                set(1.0 / params.at("hz").get<double>());
+                return {{"rateHz", 1.0 / tickInterval()}};
             }});
 
         registry.Add({"script.resmon",

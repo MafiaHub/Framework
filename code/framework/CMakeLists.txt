@@ -110,6 +110,8 @@ set(FRAMEWORK_SERVER_SRC
     src/integrations/server/script_thread.cpp
     src/integrations/server/networking/engine.cpp
     src/integrations/server/devtools/network_commands.cpp
+    src/integrations/server/devtools/server_devtools.cpp
+    src/integrations/server/devtools/session_commands.cpp
     src/integrations/server/devtools/tick_commands.cpp
     src/integrations/server/devtools/tick_control.cpp
     src/integrations/server/devtools/voice_commands.cpp
@@ -144,6 +146,9 @@ set(FRAMEWORK_CLIENT_SRC
     src/integrations/client/resource_packages.cpp
     src/integrations/client/networking/engine.cpp
     src/integrations/client/devtools/client_commands.cpp
+    src/integrations/client/devtools/client_devtools.cpp
+    src/integrations/client/devtools/overlay_commands.cpp
+    src/integrations/client/devtools/simulated_speech.cpp
     src/integrations/client/ui/chat_box.cpp
 
     # JavaScript scripting (V8 engine for client)
