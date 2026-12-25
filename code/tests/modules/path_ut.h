@@ -16,6 +16,14 @@
 #include <string>
 
 MODULE(path, {
+    IT("GetAbsolutePath puts a relative path beside the program, and leaves an absolute one where it is", {
+        const std::filesystem::path beside = Framework::Utils::GetAbsolutePathA("fw_absent");
+        EQUALS(beside.is_absolute() && std::filesystem::is_directory(beside.parent_path()), true);
+        const std::filesystem::path absolute = std::filesystem::temp_directory_path() / "fw_absent";
+        EQUALS(std::filesystem::path(Framework::Utils::GetAbsolutePathA(absolute.string())) == absolute, true);
+        EQUALS(std::filesystem::path(Framework::Utils::GetAbsolutePathW(absolute.wstring())) == absolute, true);
+    });
+
     IT("PathForNarrowApi keeps an ASCII path as it is, existing or not", {
         EQUALS(Framework::Utils::PathForNarrowApi("C:\\Some\\ascii path") == "C:\\Some\\ascii path", true);
     });

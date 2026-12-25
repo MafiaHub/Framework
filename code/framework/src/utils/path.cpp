@@ -81,7 +81,7 @@ namespace Framework::Utils {
         }
 
         wchar_t buf[MAX_PATH];
-        lstrcpyW(buf, executable_path);
+        lstrcpyW(buf, std::filesystem::path(relative).is_absolute() ? L"" : executable_path);
         lstrcatW(buf, relative.c_str());
 
         wchar_t final_buf[MAX_PATH] = {'\0'};
@@ -106,7 +106,7 @@ namespace Framework::Utils {
         }
 
         char buf[MAX_PATH];
-        strcpy(buf, executable_path);
+        strcpy(buf, PathFromUtf8(relative).is_absolute() ? "" : executable_path);
         std::string relStr(relative);
         strcat(buf, relStr.c_str());
 
@@ -148,9 +148,8 @@ namespace Framework::Utils {
             strcat(executable_path, "/");
         }
 
-        // Combine executable path with relative path
         char combined_path[PATH_MAX];
-        strcpy(combined_path, executable_path);
+        strcpy(combined_path, PathFromUtf8(relative).is_absolute() ? "" : executable_path);
         std::string relStr(relative);
         strcat(combined_path, relStr.c_str());
 

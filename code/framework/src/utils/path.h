@@ -29,7 +29,8 @@ namespace Framework::Utils {
     // narrow APIs take UTF-8 and the path is returned as it is.
     std::string PathForNarrowApi(std::string_view utf8);
 
-    std::wstring GetAbsolutePathW(const std::wstring &);
+    // Against the directory of the process executable, not the working directory. An absolute path stays where it is.
+    std::wstring GetAbsolutePathW(const std::wstring &relative);
     std::string GetAbsolutePathA(std::string_view relative);
     std::wstring GetAppDataPathW();
     // UTF-8, like every narrow path (see PathFromUtf8).
