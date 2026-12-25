@@ -440,6 +440,12 @@ MODULE(js_features, {
         RunJS(engine, "globalThis.unsub(); 0");
         EQUALS(manager.GetEvents().GetListenerCount("unsubTest"), (size_t)0);
 
+        EQUALS(RunJS(engine, "globalThis.same = () => {}; globalThis.first = Events.on('duplicate', same); Events.on('duplicate', same); Events.once('duplicate', same); 0"), 0);
+        EQUALS(RunJS(engine, "first(); first(); 0"), 0);
+        EQUALS(manager.GetEvents().GetListenerCount("duplicate"), (size_t)2);
+        EQUALS(RunJS(engine, "Events.off('duplicate', same); Events.on('duplicate', same); first(); 0"), 0);
+        EQUALS(manager.GetEvents().GetListenerCount("duplicate"), (size_t)1);
+
         {
             v8::Isolate *isolate = engine.GetIsolate();
             v8::Locker locker(isolate);
@@ -666,6 +672,8 @@ MODULE(js_features, {
             Events.onClient('e', globalThis.h);
             0
         )");
+        EQUALS(manager.GetEvents().GetClientListenerCount("e"), (size_t)1);
+        EQUALS(RunJS(engine, "globalThis.removeCopy = Events.onClient('e', globalThis.h); removeCopy(); removeCopy(); 0"), 0);
         EQUALS(manager.GetEvents().GetClientListenerCount("e"), (size_t)1);
         RunJS(engine, "Events.offClient('e', globalThis.h); 0");
         EQUALS(manager.GetEvents().GetClientListenerCount("e"), (size_t)0);
