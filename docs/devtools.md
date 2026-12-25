@@ -65,6 +65,9 @@ warning. Never turn them on where players connect.
   `$FW_DEV_DIR/fwdev/instances/<pid>.json`, or under the temporary directory
   when `FW_DEV_DIR` is not set. The file and its directories are closed to other
   users, and nothing is written into a directory that cannot be.
+  On Windows, set `FW_DEV_DIR` only to a directory of your own: the server
+  refuses one of another account, but the gateway cannot tell, and would offer
+  your agent whatever process that account announces there.
 - Any process of the same user can read that file.
 - A client with its devtools on also has Chromium answer its own DevTools
   protocol, on a free port of 127.0.0.1 and **with no token**: any program on
