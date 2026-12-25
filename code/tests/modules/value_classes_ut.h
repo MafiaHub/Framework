@@ -580,7 +580,10 @@ namespace ValueClassesTest {
 
 // Uses TestManagerHelper (resource_manager_ut.h), ResourceIsolationTest (resource_isolation_ut.h), ValueTransferTest
 // (value_transfer_ut.h) and EntityWrapRig (entity_handle_ut.h), included before this file.
+#include "entity_handle_ut.h"
 #include "node_test_helpers.h"
+#include "resource_isolation_ut.h"
+#include "value_transfer_ut.h"
 
 namespace ValueClassesTest {
     inline Eval In(Framework::Scripting::NodeRuntime &runtime) {
@@ -899,7 +902,7 @@ MODULE(value_classes, {
         EQUALS(TestManagerHelper::RecordedValue("usable"), 1);
         EQUALS(TestManagerHelper::RecordedValue("sentBack"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });

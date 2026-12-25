@@ -73,11 +73,16 @@ env:
     # build of develop is what keeps PRs warm. Set the VCPKG_BINARY_SOURCES repository variable
     # to an S3/R2 or NuGet store to share one cache across every project and architecture instead.
     VCPKG_BINARY_SOURCES_OVERRIDE: ${{ vars.VCPKG_BINARY_SOURCES }}
+    # Compiled objects, in the same Actions cache (cmake/FrameworkCompilerCache.cmake finds sccache by itself). The server
+    # must not leave while the tests run: it would take the statistics with it.
+    SCCACHE_GHA_ENABLED: "true"
+    SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
   build:
     name: Test ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -100,7 +105,11 @@ jobs:
           ref: ${{ inputs.ref }}
           submodules: ${{ secrets.FW_SERVICES_PAT != '' && 'recursive' || 'false' }}
           token: ${{ secrets.FW_SERVICES_PAT || github.token }}
-                              
+          # The clang-tidy step compares with the base branch.
+          fetch-depth: 0
+
+      - uses: mozilla-actions/sccache-action@v0.0.11
+
       - uses: maxim-lobanov/setup-xcode@v1
         with:
             xcode-version: '26.3'
@@ -130,17 +139,24 @@ jobs:
         if: runner.os == 'Windows'
         uses: egor-tensin/vs-shell@v2
 
+      # vcpkg names a package by everything it was built with, the compiler included, and that comes with the runner image.
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
       - name: Restore the vcpkg binary cache
         if: env.VCPKG_BINARY_SOURCES_OVERRIDE == ''
         uses: actions/cache@v4
         with:
           path: .vcpkg-cache
-          # One entry per run so new packages are saved; restore-keys picks the newest
-          # entry for this OS and manifest, then any for this OS.
-          key: vcpkg-${{ runner.os }}-${{ matrix.arch || 'default' }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/**') }}-${{ github.run_id }}
+          # One entry for everything that decides the packages, and none per run: a repository has 10 GB of cache, and
+          # copies of the same packages push out the compiled objects. restore-keys picks the newest entry for this OS
+          # when one of those things changed.
+          key: vcpkg-${{ runner.os }}-default-${{ hashFiles('vcpkg.json', 'cmake/VcpkgBootstrap.cmake', 'cmake/vcpkg-triplets/**', 'cmake/vcpkg-ports/**') }}-${{ steps.image.outputs.version }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ matrix.arch || 'default' }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/**') }}-
-            vcpkg-${{ runner.os }}-${{ matrix.arch || 'default' }}-
+            vcpkg-${{ runner.os }}-default-${{ hashFiles('vcpkg.json', 'cmake/VcpkgBootstrap.cmake', 'cmake/vcpkg-triplets/**', 'cmake/vcpkg-ports/**') }}-
+            vcpkg-${{ runner.os }}-default-
 
       - name: Point vcpkg at the binary cache
         shell: bash
@@ -163,8 +179,14 @@ jobs:
       - name: Configure CMake (Unix)
         if: runner.os != 'Windows'
         run: |
-          cmake -G "${{ matrix.cmake_generator }}" -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ${{ matrix.extra_cmake_args }}
+          cmake -G "${{ matrix.cmake_generator }}" -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DFW_WARNINGS_AS_ERRORS=ON ${{ matrix.extra_cmake_args }}
 
+      # -k 0: one run reports every file that does not compile, not the first alone.
+      - name: Build the tests
+        run: |
+          cmake --build build --target FrameworkTests FrameworkClientScriptingTests -- -k 0
+
+      # Each module is a ctest test of its own, several at once; the log has the time each took.
       - name: Run the tests
         run: |
           cmake --build build --target RunFrameworkTests
@@ -173,7 +195,22 @@ jobs:
       - name: Build the client library
         if: runner.os == 'Windows'
         run: |
-          cmake --build build --target FrameworkClient
+          cmake --build build --target FrameworkClient -- -k 0
+
+      # Lines this pull request changes, with the checks of .clang-tidy.
+      - name: Run clang-tidy on the changed lines
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -o pipefail
+          pipx install clang-tidy==23.1.3
+          git diff -U0 "origin/${BASE_REF}...HEAD" -- 'code/framework/src/*.cpp' |
+            clang-tidy-diff.py -p1 -path build -j "$(nproc)" -quiet -only-check-in-db -warnings-as-errors='*'
+
+      - name: Show what the compiler cache did
+        if: ${{ !cancelled() }}
+        run: sccache --show-stats
 
       # The devtools gateway against a real server: agent <-> tools/fwdev-mcp <-> process.
       - name: Set up Node
@@ -231,6 +268,8 @@ jobs:
           submodules: ${{ secrets.FW_SERVICES_PAT != '' && 'recursive' || 'false' }}
           token: ${{ secrets.FW_SERVICES_PAT || github.token }}
 
+      - uses: mozilla-actions/sccache-action@v0.0.11
+
       - name: Install tools
         run: |
           sudo apt-get update
@@ -262,9 +301,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .vcpkg-cache
-          key: vcpkg-${{ runner.os }}-default-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/**') }}-${{ github.run_id }}
+          key: vcpkg-${{ runner.os }}-default-${{ hashFiles('vcpkg.json', 'cmake/VcpkgBootstrap.cmake', 'cmake/vcpkg-triplets/**', 'cmake/vcpkg-ports/**') }}-
           restore-keys: |
-            vcpkg-${{ runner.os }}-default-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/**') }}-
             vcpkg-${{ runner.os }}-default-
 
       - name: Point vcpkg at the binary cache
@@ -276,14 +314,15 @@ jobs:
             echo "VCPKG_BINARY_SOURCES=clear;files,${GITHUB_WORKSPACE}/.vcpkg-cache,read" >> "$GITHUB_ENV"
           fi
 
+      # FW_UNITY_BUILD: this is the job that keeps the unity build compiling.
       - name: Configure CMake
         run: |
           cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
-            -DFW_MAFIANET_ROOT="${RUNNER_TEMP}/mafianet-prefix" -DFW_SANITIZE=thread -DFW_PROFILING=OFF
+            -DFW_MAFIANET_ROOT="${RUNNER_TEMP}/mafianet-prefix" -DFW_SANITIZE=thread -DFW_PROFILING=OFF -DFW_UNITY_BUILD=ON
 
       - name: Build the tests
-        run: cmake --build build --target FrameworkTests
+        run: cmake --build build --target FrameworkTests -- -k 0
 
       # TSAN_OPTIONS takes one suppressions file, so the two are joined.
       # halt_on_error=0 so one run lists every report; the runtime still exits non-zero when it

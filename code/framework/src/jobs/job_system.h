@@ -301,7 +301,6 @@ namespace Framework::Jobs {
         std::queue<CompletedCallback> _completedCallbacks;
 
         JobSystemConfig _config;
-        bool _profilingEnabled = false;
 
         void QueueCallback(fu2::function<void()> callback);
     };

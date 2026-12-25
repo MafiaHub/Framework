@@ -14,6 +14,7 @@
 #include "scripting/node_engine.h"
 #include "scripting/resource/resource_manager.h"
 
+#include <filesystem>
 #include <cppfs/FileHandle.h>
 #include <cppfs/fs.h>
 
@@ -31,14 +32,7 @@
 class ConnectionGateTestRig {
   public:
     static std::string ResourcesPath() {
-#ifdef _WIN32
-        const char *temp = std::getenv("TEMP");
-        if (!temp) temp = std::getenv("TMP");
-        if (!temp) temp = "C:\\Temp";
-        return std::string(temp) + "\\framework_gate_test_resources";
-#else
-        return "/tmp/framework_gate_test_resources";
-#endif
+        return (std::filesystem::temp_directory_path() / "framework_gate_test_resources").string();
     }
 
     static void WriteResource() {
@@ -258,7 +252,7 @@ MODULE(connection_gate, {
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__probe.reject('late'); 7"), 7);
         });
 
-        resources->StopAll();
+        static_cast<void>(resources->StopAll());
     }
 
     // Before the module's destructor takes the engine the gate's Promises belong to.

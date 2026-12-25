@@ -31,7 +31,7 @@ namespace Framework::Devtools {
 
         uint64_t sequence = 0; // 1, 2, 3...: never twice in a process
         uint64_t tick     = 0;
-        std::chrono::system_clock::time_point time;
+        std::chrono::system_clock::time_point time {};
     };
 
     // What happened in this process, in order: the last kCapacity events. The tick, script and packet threads

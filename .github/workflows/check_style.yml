@@ -19,6 +19,8 @@ jobs:
         # no need to fetch the private services-adapter submodule, which
         # the default GITHUB_TOKEN cannot access.
         submodules: false
+        # The format check compares with the base.
+        fetch-depth: 0
     
     - name: Check if the code adheres to the standard style
       env:
@@ -26,3 +28,20 @@ jobs:
       run: |
         chmod +x scripts/check_style_ci.sh
         ./scripts/check_style_ci.sh $DISCORD_WEBHOOK
+
+    # The clang-format pinned in mise.toml, on the lines changed under code/framework.
+    - name: Check the format of the changed lines
+      if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+      env:
+        BASE_REF: ${{ github.base_ref }}
+        BEFORE: ${{ github.event.before }}
+      run: |
+        pipx install clang-format==23.1.3
+        if [ -n "$BASE_REF" ]; then
+            BASE=$(git merge-base "origin/$BASE_REF" HEAD)
+        else
+            # What the branch was before the push. After a force-push no branch has it, so it was not fetched.
+            BASE=$BEFORE
+            git fetch --no-tags origin "$BASE"
+        fi
+        ./scripts/check_format.sh "$BASE"

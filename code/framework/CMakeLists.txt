@@ -342,7 +342,7 @@ macro(link_shared_deps target_name)
     )
 
     # Headers for the still-vendored trees. Everything from vcpkg arrives on its imported target.
-    target_include_directories(${target_name} PRIVATE
+    target_include_directories(${target_name} SYSTEM PRIVATE
         ${Framework_SOURCE_DIR}/vendors/physfs/src
         ${Framework_SOURCE_DIR}/vendors/semver
         ${Framework_SOURCE_DIR}/vendors/ftl/include
@@ -467,7 +467,7 @@ if(LIBNODE_AVAILABLE)
         $<$<OR:$<BOOL:${FW_NODE_INSPECTOR}>,$<CONFIG:Debug>>:FW_NODE_INSPECTOR>)
 
     # FrameworkServer-specific includes
-    target_include_directories(FrameworkServer PRIVATE
+    target_include_directories(FrameworkServer SYSTEM PRIVATE
         ${Framework_SOURCE_DIR}/vendors/libsig
     )
 endif()
@@ -620,6 +620,24 @@ if(WIN32)
     if(TARGET FrameworkServer AND MSVC)
         target_link_options(FrameworkServer INTERFACE "/STACK:4194304")
     endif()
+endif()
+
+foreach(_fw_lib Framework FrameworkClient FrameworkServer FrameworkLoader FrameworkNodeEngine FrameworkV8Engine)
+    if(TARGET ${_fw_lib})
+        fw_apply_warnings(${_fw_lib})
+    endif()
+endforeach()
+if(FW_UNITY_BUILD)
+    foreach(_fw_lib Framework FrameworkServer)
+        if(TARGET ${_fw_lib})
+            set_target_properties(${_fw_lib} PROPERTIES UNITY_BUILD ON)
+        endif()
+    endforeach()
+endif()
+
+# A dedicated server has no browser, window or sound card.
+if(TARGET FrameworkServer)
+    fw_assert_not_linked(FrameworkServer FrameworkClient CEF imgui::imgui miniaudio DiscordSDK)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -31,7 +31,7 @@ namespace Framework::Jobs {
         delete wrapper;
     }
 
-    JobSystem::JobSystem(const JobSystemConfig &config): _profilingEnabled(config.enableProfiling), _config(config) {
+    JobSystem::JobSystem(const JobSystemConfig &config): _config(config) {
         _scheduler = std::make_unique<ftl::TaskScheduler>();
     }
 

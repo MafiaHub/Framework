@@ -16,8 +16,6 @@
 
 namespace Framework::Voice {
     namespace {
-        constexpr int64_t kFrameMs = (kFrameSamples * 1000) / kSampleRate;
-
         // Opus's concealment extrapolates the last sound and fades; past this many frames in a row
         // there is nothing left of it worth playing.
         constexpr uint32_t kMaxConcealedFrames = 5;

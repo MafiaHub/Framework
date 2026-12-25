@@ -59,13 +59,13 @@ namespace Framework::Integrations::Server {
         }
     } // namespace
 
-    void ConnectionGate::Init(Scripting::ServerScriptingModule *scripting, Networking::NetworkServer *server, std::chrono::milliseconds timeout) {
+    void ConnectionGate::Init(Scripting::ServerScriptingModule *scripting, Framework::Networking::NetworkServer *server, std::chrono::milliseconds timeout) {
         _scripting = scripting;
         _server    = server;
         _timeout   = timeout;
     }
 
-    bool ConnectionGate::Begin(MafiaNet::RakNetGUID guid, const Networking::RPC::ClientIdentity &identity, const std::string &address) {
+    bool ConnectionGate::Begin(MafiaNet::RakNetGUID guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address) {
         auto *engine          = _scripting ? _scripting->GetEngine() : nullptr;
         auto *resourceManager = _scripting ? _scripting->GetResourceManager() : nullptr;
         if (!engine || !resourceManager || !engine->IsInitialized()) {

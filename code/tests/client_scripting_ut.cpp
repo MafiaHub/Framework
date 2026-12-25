@@ -223,7 +223,7 @@ MODULE(client_scripting, {
                 EQUALS(engine.ExecuteFile("/resources/restart-other/client.js"), true);
                 EQUALS(engine.Execute("if (globalThis['restart-other'].loads !== 1) throw Error('unrelated module evicted');"), true);
             }
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("restart.zip");
@@ -279,7 +279,7 @@ MODULE(client_scripting, {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             engine.Tick();
             EQUALS(engine.Execute("if (healthyTicks <= currentTicks) throw Error('stale rejection stopped new timer');"), true);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("timer-failure.zip");
@@ -344,7 +344,7 @@ MODULE(client_scripting, {
             Framework::Logging::GetInstance()->RecordLines(0);
             Framework::Logging::GetInstance()->PauseLogging(true);
             EQUALS(stopped, 1);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("twice.zip");
@@ -386,7 +386,7 @@ MODULE(client_scripting, {
             engine.Tick();
             STREQUALS(reported.c_str(), "a-fails b-restarted ");
             EQUALS(manager.GetResourceState("b-restarted") == Framework::Scripting::ResourceState::Running, true);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("a-fails.zip");
@@ -430,7 +430,7 @@ MODULE(client_scripting, {
             // Churn allocations so a dangling record would likely be overwritten.
             EQUALS(engine.Execute("for (let i = 0; i < 2000; ++i) { try { require('./missing-' + i); } catch (e) {} }"), true);
             EQUALS(engine.Execute("if (staleRequire('./helper') !== 2) throw Error('stale require did not load the current helper');"), true);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("stale.zip");
@@ -474,7 +474,7 @@ MODULE(client_scripting, {
             // Measured about 22000 before the script-owner cache and about 4000 after: the bound sits between
             // the two, so a return to resolving the script path for every promise fails it.
             EQUALS(allocations < 8000, true);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("spinner.zip");
@@ -684,7 +684,7 @@ MODULE(client_scripting, {
             EQUALS(engine.Execute("if (cleared.join() !== 'interval') throw Error('cleared: ' + cleared.join());"), true);
             EQUALS(engine.Execute("if (stopped.join() !== 'interval') throw Error('stopped: ' + stopped.join());"), true);
             EQUALS(engine.Execute("if (bystander !== 3) throw Error('bystander: ' + bystander);"), true);
-            manager.StopAll();
+            static_cast<void>(manager.StopAll());
         }
         engine.Shutdown();
         vfs.Unmount("a-clearer.zip");

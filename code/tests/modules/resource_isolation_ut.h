@@ -14,6 +14,7 @@
 #include "scripting/resource/resource_manager.h"
 
 #include "node_test_helpers.h"
+#include "resource_manager_ut.h"
 
 #include <v8pp/class.hpp>
 
@@ -84,7 +85,7 @@ namespace ResourceIsolationTest {
     static void InstallStop(v8::Isolate *isolate, v8::Local<v8::Context> context) {
         auto stop = [](const v8::FunctionCallbackInfo<v8::Value> &info) {
             v8::String::Utf8Value name(info.GetIsolate(), info[0]);
-            StopTarget()->StopResource(*name ? *name : "");
+            static_cast<void>(StopTarget()->StopResource(*name ? *name : ""));
         };
         context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "__stop"), v8::Function::New(context, stop).ToLocalChecked()).Check();
     }
@@ -140,7 +141,11 @@ MODULE(resource_isolation, {
             setInterval(() => __record('ticks', ++ticks), 2);
             const server = require('node:http').createServer();
             server.on('error', (error) => __record('listenError', 1));
-            server.listen(47311, '127.0.0.1', () => __record('listening', __recorded('listening') + 1));
+            // Any free port at first, then the same one again.
+            server.listen(__recorded('port'), '127.0.0.1', () => {
+                __record('port', server.address().port);
+                __record('listening', __recorded('listening') + 1);
+            });
         )");
 
         Framework::Scripting::NodeEngine engine;
@@ -150,6 +155,7 @@ MODULE(resource_isolation, {
         Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         TestManagerHelper::Recorded()["listening"] = 0;
+        TestManagerHelper::Recorded()["port"]      = 0;
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("ticker"), true);
         EQUALS(ResourceIsolationTest::TickUntilRecorded(engine, "ticks"), true);
@@ -178,7 +184,7 @@ MODULE(resource_isolation, {
         EQUALS(TestManagerHelper::RecordedValue("listening"), 2);
         EQUALS(TestManagerHelper::RecordedValue("listenError"), -1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -253,7 +259,7 @@ MODULE(resource_isolation, {
         EQUALS((bool)manager.StartResource("globals-second"), true);
         EQUALS(TestManagerHelper::RecordedValue("sawShared"), 0);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -286,7 +292,7 @@ MODULE(resource_isolation, {
         EQUALS(ResourceIsolationTest::TickUntilRecorded(engine, "restockSettled"), true);
         EQUALS(TestManagerHelper::RecordedValue("restockSettled"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -319,7 +325,7 @@ MODULE(resource_isolation, {
         // The teller changed its copy; the bank's own state only moved through deposit().
         EQUALS(TestManagerHelper::RecordedValue("balance"), 15);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -342,7 +348,7 @@ MODULE(resource_isolation, {
         EQUALS(ResourceIsolationTest::TickUntilRecorded(engine, "answer"), true);
         EQUALS(TestManagerHelper::RecordedValue("answer"), 2);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -371,7 +377,7 @@ MODULE(resource_isolation, {
         STREQUALS(errors[0].resourceName.c_str(), "faulty");
         EQUALS(errors[0].errorMessage.contains("boom"), true);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -449,7 +455,7 @@ MODULE(resource_isolation, {
         EQUALS(TestManagerHelper::RecordedValue("oldBeats"), oldBeats);
         EQUALS(TestManagerHelper::RecordedValue("bystanderBeats") > bystanderBeats, true);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -502,7 +508,7 @@ MODULE(resource_isolation, {
         }
         EQUALS(TestManagerHelper::RecordedValue("stoppedBeats"), stoppedBeats);
         EQUALS(TestManagerHelper::RecordedValue("continueBeats") > continueBeats, true);
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -526,7 +532,7 @@ MODULE(resource_isolation, {
         EQUALS(manager.IsResourceRunning("inline-recovery"), true);
         EQUALS(TestManagerHelper::RecordedValue("inlineLoads"), 1);
         EQUALS(TestManagerHelper::EvalIntIn(engine, "inline-recovery", "Exports.get('inline-recovery', 'version')"), 1);
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -547,7 +553,7 @@ MODULE(resource_isolation, {
                     ++added;
                 });
             }
-            manager.RefreshResource(name);
+            static_cast<void>(manager.RefreshResource(name));
         });
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("reloaded"), true);
@@ -555,7 +561,7 @@ MODULE(resource_isolation, {
         EQUALS(manager.IsResourceRunning("reloaded"), true);
         EQUALS(TestManagerHelper::RecordedValue("reloads"), 1);
         EQUALS(added, 0);
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -599,7 +605,7 @@ MODULE(resource_isolation, {
         EQUALS(errors.size(), 0u);
         EQUALS(manager.IsResourceRunning("announcer"), true);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -657,7 +663,7 @@ MODULE(resource_isolation, {
         STREQUALS(stopped[0].c_str(), "dependent");
         STREQUALS(stopped[1].c_str(), "base");
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -703,7 +709,7 @@ MODULE(resource_isolation, {
         // Still counted, so a resource that keeps failing soon after each start runs out of restarts.
         EQUALS(manager.GetResource("flaky")->GetRestartAttemptCount(), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -742,7 +748,7 @@ MODULE(resource_isolation, {
         EQUALS(manager.IsResourceRunning("follower"), true);
         EQUALS(TestManagerHelper::RecordedValue("followerLoads"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -783,7 +789,7 @@ MODULE(resource_isolation, {
         EQUALS(TestManagerHelper::RecordedValue("keptLoads"), 1);
         EQUALS(manager.IsResourceRunning("dropped"), false);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -814,7 +820,7 @@ MODULE(resource_isolation, {
 
         // Stopped again by its own start listener: its dependent is not started against it, and still waits.
         relapse = true;
-        manager.StartResource("relapse");
+        static_cast<void>(manager.StartResource("relapse"));
         EQUALS(manager.IsResourceRunning("relapse"), false);
         EQUALS(manager.IsResourceRunning("patient"), false);
 
@@ -822,7 +828,7 @@ MODULE(resource_isolation, {
         EQUALS(manager.IsResourceRunning("patient"), true);
         EQUALS(TestManagerHelper::RecordedValue("patientLoads"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -848,7 +854,7 @@ MODULE(resource_isolation, {
         EQUALS(manager.GetResourceState("retired") == Framework::Scripting::ResourceState::Error, true);
         STREQUALS(manager.GetResource("retired")->GetErrorMessage().c_str(), "first error");
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -877,7 +883,7 @@ MODULE(resource_isolation, {
         EQUALS((bool)manager.RestartResource("replaced"), true);
         EQUALS(engine.IsFromCurrentRuntime(errors[0]), false);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -893,7 +899,7 @@ MODULE(resource_isolation, {
         Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         manager.AddOnResourceError([&](const std::string &name, const std::string &) {
-            manager.StartResource(name);
+            static_cast<void>(manager.StartResource(name));
         });
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("leaner"), true);
@@ -904,7 +910,7 @@ MODULE(resource_isolation, {
         EQUALS(TestManagerHelper::RecordedValue("revivedLoads"), 1);
         EQUALS(TestManagerHelper::RecordedValue("leanerLoads"), 1);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -941,7 +947,7 @@ MODULE(resource_isolation, {
         }
         EQUALS(TestManagerHelper::RecordedValue("beats") > beats, true);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -993,7 +999,7 @@ MODULE(resource_isolation, {
         EQUALS((bool)manager.StartResource("fd-checker"), true);
         EQUALS(TestManagerHelper::RecordedValue("open"), 0);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -1023,7 +1029,7 @@ MODULE(resource_isolation, {
         EQUALS(TestManagerHelper::RecordedValue("scheduled"), 1);
         EQUALS(ResourceIsolationTest::TickUntilRecorded(engine, "fired"), true);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
@@ -1071,7 +1077,7 @@ MODULE(resource_isolation, {
         EQUALS(disposed, true);
         EQUALS(disposedDuringDispatch, false);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         ResourceIsolationTest::StopTarget() = nullptr;
         TestManagerHelper::Cleanup();
@@ -1116,7 +1122,7 @@ MODULE(resource_isolation, {
         EQUALS((bool)manager.StartResource("stop-quitter"), true);
 
         const auto began = std::chrono::steady_clock::now();
-        manager.StopResource("stop-quitter");
+        static_cast<void>(manager.StopResource("stop-quitter"));
         const auto took = std::chrono::steady_clock::now() - began;
         EQUALS(took < std::chrono::milliseconds(config.resourceStopTimeoutMs / 2), true);
         engine.Tick();
@@ -1142,7 +1148,7 @@ MODULE(resource_isolation, {
         TestManagerHelper::RegisterEvents(engine, manager);
         EQUALS(manager.DiscoverResources(), 2u);
         EQUALS((bool)manager.StartResource("bystander"), true);
-        manager.StartResource("start-quitter");
+        static_cast<void>(manager.StartResource("start-quitter"));
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while ((manager.IsResourceRunning("start-quitter") || engine.GetResourceRuntime("start-quitter") != nullptr) && std::chrono::steady_clock::now() < deadline) {
@@ -1160,7 +1166,7 @@ MODULE(resource_isolation, {
         }
         EQUALS(TestManagerHelper::RecordedValue("beats") > beats, true);
 
-        manager.StopAll();
+        static_cast<void>(manager.StopAll());
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });

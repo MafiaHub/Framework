@@ -162,7 +162,7 @@ namespace Framework::Integrations::Server::Scripting {
 
     bool ServerScriptingModule::PreShutdown() {
         if (_resourceManager) {
-            _resourceManager->StopAll();
+            static_cast<void>(_resourceManager->StopAll());
         }
         return true;
     }

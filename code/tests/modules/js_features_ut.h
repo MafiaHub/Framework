@@ -25,6 +25,7 @@
 
 #include "text_label_ut.h" // TextLabelWorld
 
+#include <filesystem>
 #include <cppfs/FileHandle.h>
 #include <cppfs/fs.h>
 
@@ -151,14 +152,7 @@ static std::string RunJSErrorName(Framework::Scripting::NodeEngine &engine, cons
 class EventsTestHelper {
   public:
     static std::string GetTestPath() {
-#ifdef _WIN32
-        const char *temp = std::getenv("TEMP");
-        if (!temp) temp = std::getenv("TMP");
-        if (!temp) temp = "C:\\Temp";
-        return std::string(temp) + "\\framework_events_test";
-#else
-        return "/tmp/framework_events_test";
-#endif
+        return (std::filesystem::temp_directory_path() / "framework_events_test").string();
     }
 
     static void Setup() {

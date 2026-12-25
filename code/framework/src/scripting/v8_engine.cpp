@@ -423,7 +423,8 @@ namespace Framework::Scripting {
                 args.push_back(arg.Get(_isolate));
             }
 
-            v8::MaybeLocal<v8::Value> result = callback->Call(context, v8::Undefined(_isolate), static_cast<int>(args.size()), args.empty() ? nullptr : args.data());
+            // Whether it failed is the TryCatch's to say.
+            static_cast<void>(callback->Call(context, v8::Undefined(_isolate), static_cast<int>(args.size()), args.empty() ? nullptr : args.data()));
 
             if (tryCatch.HasCaught()) {
                 // Logged with the others, by DispatchRuntimeErrors.

@@ -974,7 +974,7 @@ MODULE(resource_package, {
                     seen.first        = manager.GetDependencies("ut_chars");
                     const auto result = manager.StartAll();
                     seen.second       = static_cast<bool>(result) ? std::string() : result.GetError();
-                    manager.StopAll();
+                    static_cast<void>(manager.StopAll());
                 }
             }
             vfs.Unmount("ut_chars.zip");

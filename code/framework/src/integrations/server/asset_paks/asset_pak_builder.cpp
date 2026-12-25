@@ -32,7 +32,7 @@ namespace Framework::Integrations::Server {
         _stagingDir = std::move(stagingDir);
     }
 
-    std::vector<Networking::RPC::AssetPakInfo> AssetPakBuilder::Build(const std::string &resource, const std::filesystem::path &folder) {
+    std::vector<Framework::Networking::RPC::AssetPakInfo> AssetPakBuilder::Build(const std::string &resource, const std::filesystem::path &folder) {
         return Adopt(resource, Prepare(resource, folder));
     }
 
@@ -69,8 +69,8 @@ namespace Framework::Integrations::Server {
         return prepared;
     }
 
-    std::vector<Networking::RPC::AssetPakInfo> AssetPakBuilder::Adopt(const std::string &resource, Prepared prepared) {
-        std::vector<Networking::RPC::AssetPakInfo> paks;
+    std::vector<Framework::Networking::RPC::AssetPakInfo> AssetPakBuilder::Adopt(const std::string &resource, Prepared prepared) {
+        std::vector<Framework::Networking::RPC::AssetPakInfo> paks;
         // A client mid-download of a retired pak simply re-syncs.
         std::error_code code;
         for (const std::filesystem::path &retired : prepared._retired) {
@@ -89,7 +89,7 @@ namespace Framework::Integrations::Server {
         return paks;
     }
 
-    std::filesystem::path AssetPakBuilder::PathOf(const std::string &resource, const Networking::RPC::AssetPakInfo &pak) const {
+    std::filesystem::path AssetPakBuilder::PathOf(const std::string &resource, const Framework::Networking::RPC::AssetPakInfo &pak) const {
         return _stagingDir / Utils::StreamedAssets::PakFileName(resource, pak.lane, pak.sha256);
     }
 

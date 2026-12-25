@@ -2,11 +2,8 @@
   zpl - Unit testing framework
 
 Usage:
-  #include "unit.h" in EXACTLY one source file, usually the one containing your testing app's entry point.
-
-  There really is no need to include this file multiple times within a project, unless you wish to run
-  multiple tests within a single executable or split test cases to multiple compilation units, in such case
-  define UNIT_STATIC to ensure the library won't leak symbols outside compilation units.
+  #include "unit.h" in each source file that includes test modules. Those files share one run: the counters are inline
+  variables. A file other than the entry point registers its modules in a UNIT_GROUP the entry point calls.
 
   and cover your beautiful code already!
 
@@ -14,7 +11,8 @@ GitHub:
   https://github.com/zpl-c/tester
 
 Version History:
-  MafiaHub - typed failure values, FW_TEST_FILTER, failure summary, NO_COLOR, bounds-checked module table (see below)
+  MafiaHub - typed failure values, FW_TEST_FILTER, FW_TEST_MODULE, FW_TEST_LIST, failure summary, NO_COLOR, module
+             groups across source files, bounds-checked module table (see below)
   1.1.1 - ensure memory arena only works with zpl present
   1.1.0 - introduce memory arena for per-module allocations
   1.0.1 - Small tweaks
@@ -90,13 +88,8 @@ License:
 #define UNIT_JOIN2(a, b) a##b
 #endif
 
-/* Isolates test results within compilation units, this allows for running
-    multiple test suites per single binary. */
-#ifdef UNIT_STATIC
-#define UNIT_DEF static
-#else
-#define UNIT_DEF
-#endif
+/* Shared by every source file of a test binary. */
+#define UNIT_DEF inline
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -148,6 +141,8 @@ License:
 /* MafiaHub: failure output for people and agents reading a log.
    - A failed assertion prints the expression and both values, rendered by type (unit__describe).
    - FW_TEST_FILTER=voice,state_bag runs only the modules whose name contains one of the substrings.
+   - FW_TEST_MODULE=voice_router runs that one module, by its whole name (what ctest runs, ctest_discover.cmake).
+   - FW_TEST_LIST=1 prints the names of the modules FW_TEST_FILTER selects, one per line, and runs nothing.
    - The run ends with a list of every failure, so the tail of a log is enough to act on.
    - Colors only on a terminal, and never with NO_COLOR set. */
 
@@ -156,8 +151,10 @@ License:
 #define UNIT_AMBER unit__color("\x1B[33m")
 #define UNIT_RESET unit__color("\x1B[0m")
 
+/* Static, since a module's header may be included for its helpers by another source file, which then leaves the module
+   itself unregistered. */
 #define MODULE(name, ...)                                                                                              \
-    int32_t UNIT_JOIN2(module__, name)() {                                                                             \
+    [[maybe_unused]] static int32_t UNIT_JOIN2(module__, name)() {                                                     \
         printf("--------------------------------------\n");                                                            \
         printf(" module: %s\n", #name);                                                                                \
         printf("--------------------------------------\n");                                                            \
@@ -292,18 +289,29 @@ typedef int32_t (*unit_case)();
     abort();
 }
 
-#define UNIT_CREATE(name)                                                                                              \
-    const char *unit_name                               = name;                                                        \
-    unit_case unit_modules[UNIT_MAX_MODULES]            = {0};                                                         \
-    const char *unit_module_names[UNIT_MAX_MODULES]     = {0};                                                         \
-    int32_t unit_count                                  = 0;
+struct unit_suite {
+    const char *name                       = nullptr;
+    unit_case modules[UNIT_MAX_MODULES]    = {};
+    const char *names[UNIT_MAX_MODULES]    = {};
+    int32_t count                          = 0;
+};
 
-#define UNIT_MODULE(name)                                                                                              \
-    (unit_count < UNIT_MAX_MODULES                                                                                     \
-            ? (void)(unit_module_names[unit_count] = #name, unit_modules[unit_count++] = UNIT_JOIN2(module__, name))   \
-            : unit__too_many_modules(#name))
+#define UNIT_CREATE(suite_name)                                                                                        \
+    unit_suite unit_current;                                                                                           \
+    unit_current.name = suite_name
 
-#define UNIT_RUN() unit_main(unit_name, unit_modules, unit_module_names, unit_count)
+#define UNIT_MODULE(module_name)                                                                                       \
+    (unit_current.count < UNIT_MAX_MODULES                                                                             \
+            ? (void)(unit_current.names[unit_current.count]     = #module_name,                                        \
+                     unit_current.modules[unit_current.count++] = UNIT_JOIN2(module__, module_name))                   \
+            : unit__too_many_modules(#module_name))
+
+/* The modules of one source file: UNIT_GROUP(voice) { UNIT_MODULE(voice_router); }, which the entry point declares with
+   UNIT_GROUP(voice); and registers with UNIT_ADD_GROUP(voice). */
+#define UNIT_GROUP(group_name)     void UNIT_JOIN2(unit_group__, group_name)(unit_suite &unit_current)
+#define UNIT_ADD_GROUP(group_name) UNIT_JOIN2(unit_group__, group_name)(unit_current)
+
+#define UNIT_RUN() unit_main(unit_current.name, unit_current.modules, unit_current.names, unit_current.count)
 
 /* INTERNALS */
 
@@ -382,8 +390,22 @@ static inline bool unit__selected(const char *filter, const char *module) {
 
 UNIT_DEF int32_t unit_main(const char *name, unit_case *cases, const char **names, int32_t count) {
     const char *filter = getenv("FW_TEST_FILTER");
+    const char *only   = getenv("FW_TEST_MODULE");
+    const auto selected = [&](const char *module) {
+        return only && *only ? !strcmp(only, module) : unit__selected(filter, module);
+    };
     int32_t err = 0, cnt = 0;
-    for (int32_t i = 0; i < count; ++i) { cnt += unit__selected(filter, names[i]); }
+    for (int32_t i = 0; i < count; ++i) { cnt += selected(names[i]); }
+
+    const char *list = getenv("FW_TEST_LIST");
+    if (list && *list && cnt > 0) {
+        for (int32_t i = 0; i < count; ++i) {
+            if (selected(names[i])) {
+                printf("%s\n", names[i]);
+            }
+        }
+        return 0;
+    }
 
     printf("> testing suite:\n\n");
     printf("   *   suite: %s\n", name);
@@ -394,13 +416,13 @@ UNIT_DEF int32_t unit_main(const char *name, unit_case *cases, const char **name
     printf("\n");
 
     if (cnt == 0) {
-        printf("FW_TEST_FILTER=%s matches no module. Modules:\n", filter);
+        printf("%s=%s matches no module. Modules:\n", only && *only ? "FW_TEST_MODULE" : "FW_TEST_FILTER", only && *only ? only : filter ? filter : "");
         for (int32_t i = 0; i < count; ++i) { printf("  %s\n", names[i]); }
         return 1;
     }
 
     for (int32_t i = 0; i < count; ++i) {
-        if (unit__selected(filter, names[i])) {
+        if (selected(names[i])) {
             err += cases[i]();
         }
     }
@@ -418,7 +440,8 @@ UNIT_DEF int32_t unit_main(const char *name, unit_case *cases, const char **name
     }
     printf("\n");
 
-    return -err;
+    // Not the count: a shell keeps its low byte only, and 256 failures would read as success.
+    return err == 0 ? 0 : 1;
 }
 
 #if defined(_MSC_VER)
