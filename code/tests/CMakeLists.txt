@@ -139,6 +139,7 @@ endfunction()
 
 fw_discover_unit_tests(FrameworkTests LONG "^(server_packet_thread|server_script_thread|asset_http|voice_relay_delivery|server_inspection)$")
 fw_discover_unit_tests(FrameworkClientScriptingTests)
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/ctest_require_modules.cmake")
 add_test(NAME download_cef
     COMMAND ${CMAKE_COMMAND} "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/download-cef-ut" -P "${CMAKE_CURRENT_SOURCE_DIR}/download_cef_ut.cmake")
 

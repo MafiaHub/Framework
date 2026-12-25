@@ -14,16 +14,19 @@ execute_process(COMMAND "${FW_TEST_BINARY}" OUTPUT_VARIABLE _modules ERROR_VARIA
 unset(ENV{FW_TEST_LIST})
 
 if(NOT _result EQUAL 0)
-    # A test that fails with what went wrong: an error raised here would leave ctest running nothing, and succeeding. A
-    # filter may well name modules of one binary only.
+    # A filter may well name modules of one binary only: ctest_require_modules.cmake looks at all of them.
     if(_modules MATCHES "matches no module")
         return()
     endif()
+    # An error raised here would leave ctest running nothing, and succeeding. The whole binary as one test instead: it
+    # fails with what went wrong, or does run every module.
     message("${FW_TEST_BINARY} could not list its modules (${_result}):\n${_modules}${_errors}")
-    add_test("${FW_TEST_SUITE}.list_modules" "${FW_TEST_BINARY}")
-    set_tests_properties("${FW_TEST_SUITE}.list_modules" PROPERTIES ENVIRONMENT "FW_TEST_LIST=1")
+    set(FW_TEST_MODULES_FOUND TRUE)
+    add_test("${FW_TEST_SUITE}" "${FW_TEST_BINARY}")
+    set_tests_properties("${FW_TEST_SUITE}" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1500)
     return()
 endif()
+set(FW_TEST_MODULES_FOUND TRUE)
 
 file(REMOVE_RECURSE "${FW_TEST_SCRATCH}")
 string(REGEX MATCHALL "[^\r\n]+" _modules "${_modules}")
@@ -40,8 +43,8 @@ foreach(_module IN LISTS _modules)
     if(FW_TEST_LONG AND _module MATCHES "${FW_TEST_LONG}")
         set_tests_properties("${_test}" PROPERTIES COST 100)
     endif()
-    # Rooms of voice clients on a real clock, judged by what was heard when: a busy neighbour is heard in the result.
-    if(_module MATCHES "^voice_(client|capture|classroom)$")
+    # Judged on a real clock, by what was heard when or by how much was done in a window: a busy neighbour shows.
+    if(_module MATCHES "^(voice_client|voice_capture|voice_classroom|run_until)$")
         set_tests_properties("${_test}" PROPERTIES RUN_SERIAL TRUE)
     endif()
     # They share the desktop's one keyboard, cursor and foreground window.

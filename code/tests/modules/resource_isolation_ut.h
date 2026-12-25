@@ -141,7 +141,11 @@ MODULE(resource_isolation, {
             setInterval(() => __record('ticks', ++ticks), 2);
             const server = require('node:http').createServer();
             server.on('error', (error) => __record('listenError', 1));
-            server.listen(47311, '127.0.0.1', () => __record('listening', __recorded('listening') + 1));
+            // Any free port at first, then the same one again.
+            server.listen(__recorded('port'), '127.0.0.1', () => {
+                __record('port', server.address().port);
+                __record('listening', __recorded('listening') + 1);
+            });
         )");
 
         Framework::Scripting::NodeEngine engine;
@@ -151,6 +155,7 @@ MODULE(resource_isolation, {
         Framework::Scripting::ResourceManager manager(&engine, config);
         TestManagerHelper::RegisterEvents(engine, manager);
         TestManagerHelper::Recorded()["listening"] = 0;
+        TestManagerHelper::Recorded()["port"]      = 0;
         EQUALS(manager.DiscoverResources(), 1u);
         EQUALS((bool)manager.StartResource("ticker"), true);
         EQUALS(ResourceIsolationTest::TickUntilRecorded(engine, "ticks"), true);
