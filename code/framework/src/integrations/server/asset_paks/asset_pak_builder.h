@@ -37,7 +37,7 @@ namespace Framework::Integrations::Server {
     class AssetPakBuilder final {
       private:
         struct BuiltLane {
-            Networking::RPC::AssetPakInfo info;
+            Framework::Networking::RPC::AssetPakInfo info;
             std::vector<Utils::StreamedAssets::PakEntry> entries;
         };
 
@@ -68,7 +68,7 @@ namespace Framework::Integrations::Server {
         }
 
         /** Builds (or reuses) every lane of one resource. Empty when it ships none, or a lane breaks the policy. */
-        std::vector<Networking::RPC::AssetPakInfo> Build(const std::string &resource, const std::filesystem::path &folder);
+        std::vector<Framework::Networking::RPC::AssetPakInfo> Build(const std::string &resource, const std::filesystem::path &folder);
 
         /**
          * The slow half of Build, for a worker thread: writes each changed lane's pak under its new
@@ -79,10 +79,10 @@ namespace Framework::Integrations::Server {
         Prepared Prepare(const std::string &resource, const std::filesystem::path &folder) const;
 
         /** The fast half, on the tick thread: makes what Prepare built the resource's paks and removes the ones they replace. */
-        std::vector<Networking::RPC::AssetPakInfo> Adopt(const std::string &resource, Prepared prepared);
+        std::vector<Framework::Networking::RPC::AssetPakInfo> Adopt(const std::string &resource, Prepared prepared);
 
         /** The staged file of a pak Build returned. */
-        std::filesystem::path PathOf(const std::string &resource, const Networking::RPC::AssetPakInfo &pak) const;
+        std::filesystem::path PathOf(const std::string &resource, const Framework::Networking::RPC::AssetPakInfo &pak) const;
 
         void Forget(const std::string &resource);
 

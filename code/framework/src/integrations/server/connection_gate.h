@@ -69,11 +69,11 @@ namespace Framework::Integrations::Server {
         // Longest status line (PendingConnection.update()); one sentence on a connecting screen.
         static constexpr std::size_t kMaxStatusLength = 256;
 
-        void Init(Scripting::ServerScriptingModule *scripting, Networking::NetworkServer *server, std::chrono::milliseconds timeout);
+        void Init(Scripting::ServerScriptingModule *scripting, Framework::Networking::NetworkServer *server, std::chrono::milliseconds timeout);
 
         // Start deciding on a connection request. False when nothing listens for playerConnecting, in
         // which case the caller admits at once.
-        bool Begin(MafiaNet::RakNetGUID guid, const Networking::RPC::ClientIdentity &identity, const std::string &address);
+        bool Begin(MafiaNet::RakNetGUID guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address);
 
         bool IsPending(uint64_t guid) const;
 
@@ -121,7 +121,7 @@ namespace Framework::Integrations::Server {
         static std::string DescribeRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> reason);
 
         Scripting::ServerScriptingModule *_scripting = nullptr;
-        Networking::NetworkServer *_server           = nullptr;
+        Framework::Networking::NetworkServer *_server = nullptr;
         std::chrono::milliseconds _timeout {30000};
         std::unordered_map<uint64_t, Pending> _pending;
     };
