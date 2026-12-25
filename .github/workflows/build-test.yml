@@ -169,6 +169,12 @@ jobs:
         run: |
           cmake --build build --target RunFrameworkTests
 
+      # The tests link the parts of the client that need no game, not the client: compile the rest.
+      - name: Build the client library
+        if: runner.os == 'Windows'
+        run: |
+          cmake --build build --target FrameworkClient
+
       # The devtools gateway against a real server: agent <-> tools/fwdev-mcp <-> process.
       - name: Set up Node
         uses: actions/setup-node@v5
