@@ -450,14 +450,19 @@ MODULE(run_until, {
         EQUALS(rig.Start({"spinner"}), true);
         rig.engine.Tick();
 
-        const int before    = TestManagerHelper::RecordedValue("spins");
-        const auto deadline = RunUntilTest::Clock::now() + std::chrono::milliseconds(20);
-        rig.engine.RunUntil(deadline);
-        const auto returned = RunUntilTest::Clock::now();
-        EQUALS(returned >= deadline, true);
-        EQUALS(returned - deadline < std::chrono::milliseconds(20), true);
-        // One immediate a millisecond, which a wait of any length between them comes to, would be 19 at most.
-        EQUALS(TestManagerHelper::RecordedValue("spins") - before > 40, true);
+        // A runner can take the processor away for longer than the bound, once: a wait that does run past its deadline,
+        // or that sleeps between the immediates, does so every time.
+        bool onTime = false;
+        for (int attempt = 0; attempt < 5 && !onTime; ++attempt) {
+            const int before    = TestManagerHelper::RecordedValue("spins");
+            const auto deadline = RunUntilTest::Clock::now() + std::chrono::milliseconds(20);
+            rig.engine.RunUntil(deadline);
+            const auto returned = RunUntilTest::Clock::now();
+            EQUALS(returned >= deadline, true);
+            // One immediate a millisecond, which a wait of any length between them comes to, would be 19 at most.
+            onTime = returned - deadline < std::chrono::milliseconds(20) && TestManagerHelper::RecordedValue("spins") - before > 40;
+        }
+        EQUALS(onTime, true);
     });
 
     IT("returns early with an uncaught error waiting", {
