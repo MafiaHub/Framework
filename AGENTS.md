@@ -168,6 +168,13 @@ CompileFlags:
   CompilationDatabase: builds/build-64
 ```
 
+## Inspecting a Running Process
+
+A server started with `--devtools` (or a client built with `InstanceOptions::devtools`) can be inspected and driven
+through the `fwdev` MCP server (`.mcp.json`; run `npm ci` in `tools/fwdev-mcp` once): ECS, scripts, logs, events,
+tick timing, replication, voice. `FrameworkDevtoolsHost` is a server without a game to try it on. They run code in the
+process: never turn them on where players connect. Commands, and how a mod adds its own: `docs/devtools.md`.
+
 ## Agent Hooks
 
 `.claude/settings.json` registers two hooks (Node scripts in `.claude/hooks/`, Node pinned in
@@ -190,6 +197,7 @@ Other agents do not run these hooks; the rules still apply to them as written.
   - Structure and coding rules for these are normative in `docs/project_architecture.md`
   - Bringing up a new one: `docs/starting_a_new_project.md`
 - `code/tests/` - Framework tests
+- `tools/fwdev-mcp/` - MCP gateway to the devtools of running processes (TypeScript; `docs/devtools.md`)
 - `vendors/` - Third-party dependencies that are not on vcpkg: MafiaNet, CEF, libnode, v8pp,
   FTL, steamworks, discord, and a handful of small hand-rolled libs. Four are kept here on
   purpose despite having ports - physfs (the port builds every archiver), tracy (the port forces
