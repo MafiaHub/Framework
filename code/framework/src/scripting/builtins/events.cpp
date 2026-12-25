@@ -558,17 +558,23 @@ namespace Framework::Scripting::Builtins {
         };
         uint64_t key = 0;
         std::optional<std::vector<TransferredValue>> copied;
+        ScriptEnd end(isolate);
+        bool ended = false;
 
         for (size_t i = 0; i < handlers.size(); ++i) {
             const std::string &logContext = handlers[i].resourceName;
             FW_PROFILE_SCOPE_N("Scripting::EventHandler");
             FW_PROFILE_TEXT(eventName.c_str(), eventName.size());
             FW_PROFILE_TEXT(logContext.c_str(), logContext.size());
+            if (ended && handlers[i].isolate == isolate) {
+                continue;
+            }
 
             v8::TryCatch tryCatch(isolate);
             v8::MaybeLocal<v8::Value> maybeResult = InvokeHandler(isolate, context, handlers[i], args, copied, eventName);
 
             if (tryCatch.HasCaught()) {
+                ended = end.Caught(tryCatch);
                 // FormatV8Exception pulls the JS stack trace when available and otherwise falls back to
                 // "<message>\n    at <file>:<line>:<col>", so the script author sees where the throw happened.
                 std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
@@ -941,6 +947,8 @@ namespace Framework::Scripting::Builtins {
         // Made for the first handler that returns a promise.
         std::shared_ptr<PendingEmission> emission;
         uint64_t key = 0;
+        ScriptEnd end(isolate);
+        bool ended = false;
 
         for (size_t i = 0; i < handlersToCall.size(); ++i) {
             auto &handler                 = handlersToCall[i];
@@ -948,11 +956,15 @@ namespace Framework::Scripting::Builtins {
             FW_PROFILE_SCOPE_N("Scripting::EventHandler");
             FW_PROFILE_TEXT(eventName.c_str(), eventName.size());
             FW_PROFILE_TEXT(logContext.c_str(), logContext.size());
+            if (ended && handler.isolate == isolate) {
+                continue;
+            }
             v8::TryCatch tryCatch(isolate);
 
             v8::MaybeLocal<v8::Value> maybeResult = InvokeHandler(isolate, context, handler, args, copied, eventName);
 
             if (tryCatch.HasCaught()) {
+                ended                = end.Caught(tryCatch);
                 std::string errorStr = FormatV8Exception(isolate, tryCatch, "Unknown error in event handler");
                 ResourceManager::ReportScriptError(Manager(), logContext, fmt::format("Event '{}' handler error: {}", eventName, errorStr));
                 tryCatch.Reset();

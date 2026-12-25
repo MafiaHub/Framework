@@ -330,8 +330,6 @@ Two things are not supported:
   was raised; a synchronous emit waits for the script thread.
 - Two more runtimes (`"tick"` and `"packet"`) are kept for the life of the
   server.
-- The resource monitor charges a script for the time it stood at a safe
-  point, so a script that was interrupted reads slower than it ran.
 - `tick.scriptsMs` in the slow-tick warning is now the time the tick waited
   for scripts to reach a safe point, or to use the turn they were owed.
 

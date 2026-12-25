@@ -913,6 +913,20 @@ MODULE(server_script_thread, {
         LESSER(stopMs, 3000.0);
     });
 
+    IT("writes a limit its options turned off as one the next start accepts", {
+        ServerScriptThreadTest::Server server;
+        server.maxScriptMs = -1;
+        const bool up      = server.Start("fw_script_thread_limit_off", "");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        nlohmann::json written;
+        std::ifstream(server.root / "server.json") >> written;
+        EQUALS(written["max-script-ms"].get<int>(), 0);
+        server.Stop();
+    });
+
     IT("shuts down while a script is in the middle of computing", {
         ServerScriptThreadTest::Server server;
         const bool up = server.Start("fw_script_thread_shutdown", ServerScriptThreadTest::kBusyScript);

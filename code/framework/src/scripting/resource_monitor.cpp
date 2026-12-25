@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <ranges>
 #include <thread>
 
 namespace Framework::Scripting {
@@ -79,6 +80,18 @@ namespace Framework::Scripting {
         frame.since = now;
     }
 
+    ResourceMonitor::Frame *ResourceMonitor::FindFrame(const Slot *slot) {
+        if (slot == nullptr) {
+            return nullptr;
+        }
+        for (Frame &frame : std::views::reverse(_stack)) {
+            if (frame.slot == slot) {
+                return &frame;
+            }
+        }
+        return nullptr;
+    }
+
     void ResourceMonitor::PublishRunning() {
         const bool running = !_stack.empty() && _stack.back().slot != nullptr;
         if (running) {
@@ -104,7 +117,12 @@ namespace Framework::Scripting {
             Charge(_stack.back(), now);
         }
         const auto it = _slots.find(key);
-        _stack.push_back({it == _slots.end() ? nullptr : it->second.get(), now, key});
+        Frame frame {it == _slots.end() ? nullptr : it->second.get(), now, key};
+        // Entered again within itself, it goes on from the time it has run for already.
+        if (const Frame *outer = FindFrame(frame.slot)) {
+            frame.own = outer->own;
+        }
+        _stack.push_back(frame);
         PublishRunning();
     }
 
@@ -113,7 +131,11 @@ namespace Framework::Scripting {
             return;
         }
         Charge(_stack.back(), now);
+        const Frame left = _stack.back();
         _stack.pop_back();
+        if (Frame *outer = FindFrame(left.slot)) {
+            outer->own = left.own;
+        }
         if (!_stack.empty()) {
             _stack.back().since = now;
         }

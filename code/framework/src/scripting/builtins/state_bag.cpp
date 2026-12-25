@@ -237,8 +237,10 @@ namespace Framework::Scripting::Builtins {
             };
 
             // A throwing listener is its own bug and must not take down the write that raised it.
+            ScriptEnd end(isolate);
             v8::TryCatch tryCatch(isolate);
             (void)listener->Call(context, v8::Undefined(isolate), 3, args);
+            static_cast<void>(end.Caught(tryCatch));
             tryCatch.Reset();
         }
         if (monitor) {

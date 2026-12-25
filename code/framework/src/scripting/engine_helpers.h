@@ -19,6 +19,34 @@
 
 namespace Framework::Scripting {
 
+    // For native code that calls a script and may itself have been called by one of the same isolate. Its TryCatch also
+    // catches the end of a script stopped from outside (process.exit(), a limit), and the caller would carry on: this
+    // ends it as well, at the first function it calls or loop it turns once the native code is done. Declare it before
+    // the TryCatch.
+    class ScriptEnd final {
+      public:
+        explicit ScriptEnd(v8::Isolate *isolate): _isolate(isolate) {}
+
+        ~ScriptEnd() {
+            if (_ended) {
+                _isolate->TerminateExecution();
+            }
+        }
+
+        ScriptEnd(const ScriptEnd &)            = delete;
+        ScriptEnd &operator=(const ScriptEnd &) = delete;
+
+        // Call before `tryCatch` is reset or read again. Whether a script was stopped, now or at an earlier call.
+        bool Caught(const v8::TryCatch &tryCatch) {
+            _ended = _ended || tryCatch.HasTerminated();
+            return _ended;
+        }
+
+      private:
+        v8::Isolate *_isolate;
+        bool _ended = false;
+    };
+
     // Formats a V8 exception with stack trace for better error messages
     inline std::string FormatV8Exception(v8::Isolate *isolate, v8::TryCatch &tryCatch, const char *fallbackMessage) {
         // Ended from outside (process.exit(), a limit): there is no exception to read.

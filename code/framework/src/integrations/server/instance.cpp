@@ -845,9 +845,10 @@ namespace Framework::Integrations::Server {
         frameworkKeys["pending-connections-per-address"] = _opts.pendingConnectionsPerAddress;
         frameworkKeys["package-secret"]  = _opts.packageSecret;
         frameworkKeys["slow-script-ms"]  = _opts.slowScriptWarnMs;
-        frameworkKeys["max-script-ms"]                   = _opts.maxScriptMs;
-        frameworkKeys["max-script-heap-mb"]              = _opts.maxScriptHeapMb;
-        frameworkKeys["max-script-workers"]              = _opts.maxScriptWorkers;
+        // Options turn a limit off with 0 or less, the file only with 0.
+        frameworkKeys["max-script-ms"]          = std::max(_opts.maxScriptMs, 0);
+        frameworkKeys["max-script-heap-mb"]     = std::max(_opts.maxScriptHeapMb, 0);
+        frameworkKeys["max-script-workers"]     = std::max(_opts.maxScriptWorkers, 0);
         frameworkKeys["slow-packet-handler-ms"] = _opts.slowPacketHandlerWarnMs;
         frameworkKeys["replication-threads"] = _opts.replicationThreads;
         frameworkKeys["background-threads"]  = _opts.backgroundThreads;

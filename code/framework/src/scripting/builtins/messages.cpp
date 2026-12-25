@@ -226,10 +226,12 @@ namespace Framework::Scripting::Builtins {
         manager->SetCurrentResourceContext(targetResource);
 
         // Call the handler with (payload, reply)
+        ScriptEnd end(isolate);
         v8::TryCatch tryCatch(isolate);
         static_cast<void>(CallHandler(isolate, context, manager, handler, payload, replyFn, messageType));
 
         if (tryCatch.HasCaught()) {
+            static_cast<void>(end.Caught(tryCatch));
             v8::String::Utf8Value error(isolate, tryCatch.Exception());
             ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
 
@@ -304,10 +306,12 @@ namespace Framework::Scripting::Builtins {
         }
 
         // Call the handler with (payload, reply)
+        ScriptEnd end(isolate);
         v8::TryCatch tryCatch(isolate);
         (void)CallHandler(isolate, context, manager, handler, payload, replyFn, messageType);
 
         if (tryCatch.HasCaught()) {
+            static_cast<void>(end.Caught(tryCatch));
             v8::String::Utf8Value error(isolate, tryCatch.Exception());
             ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
         }

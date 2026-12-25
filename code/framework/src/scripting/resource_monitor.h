@@ -95,8 +95,8 @@ namespace Framework::Scripting {
         // gives the runtime's own time in that call. 0 for an untracked key.
         double ChargedMs(const void *key, Clock::time_point now);
 
-        // How long the innermost open frame has run for, if it is `key`'s: its own time, without what it spent in the
-        // runtimes it entered. 0 for any other key.
+        // How long the runtime being charged now has run for, if it is `key`'s: its own time since the outermost frame
+        // it has open, without what it spent in the runtimes it entered. 0 for any other key.
         double RunningMs(const void *key, Clock::time_point now) const;
 
         // The runtime being charged now, null for none, and when it would have been entered had it run without a pause.
@@ -163,7 +163,7 @@ namespace Framework::Scripting {
             Slot *slot = nullptr;
             Clock::time_point since;
             const void *key = nullptr;
-            Clock::duration own {0}; // charged so far
+            Clock::duration own {0}; // charged to the runtime since its outermost open frame
         };
 
         struct ReportState {
@@ -172,6 +172,8 @@ namespace Framework::Scripting {
         };
 
         void Charge(Frame &frame, Clock::time_point now);
+        // The innermost open frame of `slot`, null if it has none.
+        Frame *FindFrame(const Slot *slot);
         void CloseSecond(Clock::time_point now);
         // Shows the innermost frame to GetRunning(). Called whenever another frame becomes it.
         void PublishRunning();

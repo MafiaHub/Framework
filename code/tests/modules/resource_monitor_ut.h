@@ -80,6 +80,33 @@ MODULE(resource_monitor, {
         EQUALS(monitor.GetRunning().key == nullptr, true);
     });
 
+    IT("counts a runtime entered again within itself as one run, whatever runs between", {
+        Framework::Scripting::ResourceMonitor monitor;
+        monitor.Track(&a, "a");
+        monitor.Track(&b, "b");
+        const auto t0 = Framework::Scripting::ResourceMonitor::Clock::now();
+        const auto at = [t0](int ms) {
+            return t0 + std::chrono::milliseconds(ms);
+        };
+        monitor.Enter(&a, at(0));
+        monitor.Enter(&a, at(10));
+        EQUALS(monitor.RunningMs(&a, at(30)), 30.0);
+        monitor.Leave(at(30));
+        EQUALS(monitor.RunningMs(&a, at(35)), 35.0);
+        // Through b, whose 100 ms are its own.
+        monitor.Enter(&b, at(40));
+        monitor.Enter(&a, at(140));
+        EQUALS(monitor.RunningMs(&a, at(150)), 50.0);
+        EQUALS(monitor.GetRunning().since == at(100), true);
+        monitor.Leave(at(150));
+        monitor.Leave(at(150));
+        monitor.Leave(at(150));
+        // The next run starts from nothing.
+        monitor.Enter(&a, at(200));
+        EQUALS(monitor.RunningMs(&a, at(205)), 5.0);
+        monitor.Leave(at(205));
+    });
+
     IT("pauses the caller while an untracked runtime runs", {
         Framework::Scripting::ResourceMonitor monitor;
         monitor.Track(&a, "a");

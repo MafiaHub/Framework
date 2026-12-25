@@ -61,7 +61,7 @@ namespace Framework::Integrations::Server {
             }});
 
         registry.Add({"script.resmon",
-            "What each resource costs, over the last minute: script time per tick (mean and worst), time collecting garbage, heap used, its limit and memory outside it, and how many times it was reported slow (over `slowMs`). `tick` and `packet` are the runtimes those threads build their script values in. `limits`: what a resource is stopped for reaching, 0 for none.",
+            "What each resource costs, over the last minute: script time per tick (mean and worst), time collecting garbage, heap used, its limit and memory outside it, and how many times it was reported slow (over `slowMs`). `tick` and `packet` are the runtimes those threads build their script values in. `limits`, 0 for none: reaching `scriptMs` or `heapBytes` stops a resource; past `workers`, `new Worker()` throws.",
             Framework::Devtools::ObjectSchema(), Affinity::Script, Effect::Reads, [engine = sources.engine](const nlohmann::json &) -> nlohmann::json {
                 Framework::Scripting::NodeEngine *node = engine();
                 if (node == nullptr) {

@@ -13,6 +13,7 @@
 #include "../builtins/events.h"
 #include "../builtins/messages.h"
 #include "../builtins/state_bag.h"
+#include "../engine_helpers.h"
 #include "../engine_scope.h"
 #include "../resource_monitor.h"
 
@@ -41,10 +42,12 @@ namespace Framework::Scripting {
         };
 
         std::string StringifyPromiseRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> reason) {
+            ScriptEnd end(isolate);
             v8::TryCatch tryCatch(isolate);
             const auto stringify = [&](v8::Local<v8::Value> value) {
                 v8::Local<v8::String> text;
                 if (value.IsEmpty() || !value->ToString(context).ToLocal(&text)) {
+                    static_cast<void>(end.Caught(tryCatch));
                     tryCatch.Reset();
                     return std::string("Promise rejected");
                 }
@@ -53,11 +56,11 @@ namespace Framework::Scripting {
             };
 
             std::string result = stringify(reason);
-            if (!reason.IsEmpty() && reason->IsObject()) {
+            if (!end.Caught(tryCatch) && !reason.IsEmpty() && reason->IsObject()) {
                 v8::Local<v8::Value> errorsValue;
                 if (reason.As<v8::Object>()->Get(context, v8::String::NewFromUtf8Literal(isolate, "errors")).ToLocal(&errorsValue) && errorsValue->IsArray()) {
                     auto errors = errorsValue.As<v8::Array>();
-                    for (uint32_t i = 0; i < errors->Length(); ++i) {
+                    for (uint32_t i = 0; i < errors->Length() && !end.Caught(tryCatch); ++i) {
                         v8::Local<v8::Value> item;
                         if (errors->Get(context, i).ToLocal(&item)) {
                             result += i == 0 ? ": " : "; ";
@@ -66,9 +69,8 @@ namespace Framework::Scripting {
                     }
                 }
             }
-            if (tryCatch.HasCaught()) {
-                tryCatch.Reset();
-            }
+            static_cast<void>(end.Caught(tryCatch));
+            tryCatch.Reset();
             return result;
         }
 
@@ -98,6 +100,8 @@ namespace Framework::Scripting {
                         return {};
                     }
                     if (local->State() == v8::Promise::PromiseState::kRejected) {
+                        // It can run the script's own toString and getters.
+                        const ResourceMonitor::Scope running(isolate);
                         auto error = StringifyPromiseRejection(isolate, context, local->Result());
                         promise.Reset();
                         return {LifecyclePromiseStatus::Rejected, std::move(error)};
@@ -1463,7 +1467,9 @@ namespace Framework::Scripting {
         // A listener may stop, restart or reload the resource, which frees this one: only the run that failed is
         // dealt with below.
         const uint64_t failedRun = resource->GetRun();
-        ReportScriptError(this, resourceName, "Runtime error: " + error);
+        if (!runtimeEnded) {
+            ReportScriptError(this, resourceName, "Runtime error: " + error);
+        }
         resource = GetResourceMutable(resourceName);
         if (resource == nullptr || resource->GetRun() != failedRun) {
             return;

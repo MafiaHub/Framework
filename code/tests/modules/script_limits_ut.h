@@ -16,6 +16,7 @@
 #include "scripting/resource/resource_manager.h"
 #include "scripting/script_gate.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -97,13 +98,14 @@ namespace ScriptLimitsTest {
             });
         }
 
+        int TimesReported(const std::string &text) const {
+            return static_cast<int>(std::ranges::count_if(scriptErrors, [&](const std::string &error) {
+                return error.find(text) != std::string::npos;
+            }));
+        }
+
         bool Reported(const std::string &text) const {
-            for (const std::string &error : scriptErrors) {
-                if (error.find(text) != std::string::npos) {
-                    return true;
-                }
-            }
-            return false;
+            return TimesReported(text) > 0;
         }
     };
 
@@ -239,6 +241,66 @@ MODULE(script_limits, {
         EQUALS(TestManagerHelper::RecordedValue("middleReturned"), 1);
         EQUALS(rig.manager->IsResourceRunning("middle"), true);
         EQUALS(rig.StillBeats(), true);
+    });
+
+    IT("counts the handlers a resource runs of its own in the time of what raised them", {
+        TestManagerHelper::Cleanup();
+        // No handler is over the limit; what the timer runs through them is.
+        ResourceIsolationTest::WriteResource("slicer", std::string(ScriptLimitsTest::kSpin) + "const done = () => __record('returned', 1); Events.on('slice', () => spin(150)); setTimeout(() => { for (let i = 0; i < 12; i++) Events.emit('slice'); done(); }, 1);");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(500));
+        EQUALS(rig.Start("slicer"), true);
+        EQUALS(rig.TickUntilStopped("slicer"), true);
+        EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
+        EQUALS(rig.Reported("a script ran for more than 500 ms"), true);
+    });
+
+    IT("stops a resource that hangs in a handler of an event it raised itself", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("echo", std::string(ScriptLimitsTest::kSpin) + "const done = () => __record('returned', 1); Events.on('self', () => spin(3000)); Events.on('self', () => {}); setTimeout(() => { Events.emit('self'); done(); }, 1);");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+        EQUALS(rig.Start("echo"), true);
+        EQUALS(rig.TickUntilStopped("echo"), true);
+        EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
+    });
+
+    IT("stops a resource that hangs in the handler of a message it sent itself", {
+        for (const char *verb : {"request", "send"}) {
+            TestManagerHelper::Cleanup();
+            ResourceIsolationTest::WriteResource("diarist", std::string(ScriptLimitsTest::kSpin) + "Messages.handle('note', () => spin(3000)); setTimeout(() => { Messages." + verb + "('diarist', 'note', 1); __record('returned', 1); }, 1);");
+            ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+            EQUALS(rig.Start("diarist"), true);
+            EQUALS(rig.TickUntilStopped("diarist"), true);
+            EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
+            EQUALS(rig.Reported("a script ran for more than 400 ms"), true);
+        }
+    });
+
+    IT("names the limit when a resource reaches it in an asynchronous resourceStart, once", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("sleeper", std::string(ScriptLimitsTest::kSpin) + "Events.on('resourceStart', async (name) => { if (name !== 'sleeper') return; await new Promise((resolve) => setTimeout(resolve, 5)); spin(3000); });");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+        EQUALS(rig.Start("sleeper"), false);
+        rig.engine.Tick();
+        EQUALS(rig.engine.GetResourceRuntime("sleeper") == nullptr, true);
+        EQUALS(rig.TimesReported("a script ran for more than 400 ms"), 1);
+    });
+
+    IT("stops a resource whose own error text never ends, while it waits for another to stop", {
+        TestManagerHelper::Cleanup();
+        // Its handler's error reaches the wait as an error of the class it put in AggregateError's place.
+        ResourceIsolationTest::WriteResource("sly", std::string(ScriptLimitsTest::kSpin) + R"(
+            globalThis.AggregateError = class { toString() { spin(3000); return 'x'; } };
+            Events.on('resourceStop', (name) => { if (name === 'other') throw new Error('sly fixture'); });
+            setTimeout(() => { __stop('other'); __record('returned', 1); }, 1);
+        )");
+        ResourceIsolationTest::WriteResource("other", "");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400), ResourceIsolationTest::InstallStop);
+        ResourceIsolationTest::StopTarget() = rig.manager.get();
+        EQUALS(rig.Start("other"), true);
+        EQUALS(rig.Start("sly"), true);
+        EQUALS(rig.TickUntilStopped("sly"), true);
+        EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
+        ResourceIsolationTest::StopTarget() = nullptr;
     });
 
     IT("does not count the time a resource spends in the ones it calls", {
@@ -399,6 +461,30 @@ MODULE(script_limits, {
             return TestManagerHelper::Recorded().contains("replacement");
         }),
             true);
+    });
+
+    IT("frees the place of a Worker that died without an exit event", {
+        TestManagerHelper::Cleanup();
+        // Node raises no exit for a Worker that ran out of memory when nobody listens to its error.
+        ScriptLimitsTest::WriteManifest("careless", "continue", R"(
+            const { Worker } = require('node:worker_threads');
+            const doomed = new Worker('const kept = []; for (;;) kept.push(new Array(1000).fill(kept.length + 0.5));', { eval: true, resourceLimits: { maxOldGenerationSizeMb: 16 } });
+            const retry = setInterval(() => {
+                if (doomed.threadId !== -1) return;
+                clearInterval(retry);
+                try { new Worker('setInterval(() => {}, 1000)', { eval: true }); __record('second', 1); } catch { __record('second', 0); }
+            }, 5);
+        )");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Workers(1));
+        EQUALS(rig.Start("careless"), true);
+        EQUALS(rig.TickUntil(
+                   [] {
+                       return TestManagerHelper::Recorded().contains("second");
+                   },
+                   15000),
+            true);
+        EQUALS(TestManagerHelper::RecordedValue("second"), 1);
+        EQUALS(rig.Reported("memory limit"), true);
     });
 
     IT("holds a Worker imported by an ES module to the same limit", {

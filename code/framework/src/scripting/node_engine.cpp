@@ -131,6 +131,7 @@ namespace {
     // Workers of its own, which are not counted.
     constexpr std::string_view kWorkerLimits = R"JS((maxWorkers, maxHeapMb) => {
   const threads = require('node:worker_threads');
+  const { errorMonitor } = require('node:events');
   const NodeWorker = threads.Worker;
   let alive = 0;
   threads.Worker = class Worker extends NodeWorker {
@@ -144,7 +145,19 @@ namespace {
       }
       super(filename, options);
       ++alive;
-      this.once('exit', () => { --alive; });
+      let counted = true;
+      const release = () => {
+        if (counted) {
+          counted = false;
+          --alive;
+        }
+      };
+      this.once('exit', release);
+      // Node raises no exit for a Worker that ran out of memory if nobody listens to its error. The monitor sees the
+      // error without handling it; a Worker that is not gone yet still raises its exit.
+      this.on(errorMonitor, () => {
+        if (this.threadId === -1) release();
+      });
     }
   };
   require('node:module').syncBuiltinESMExports();
@@ -935,6 +948,16 @@ namespace Framework::Scripting {
                     Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' reached a limit: {}; stopping the resource", exit.resourceName, entry.limitReached);
                 }
                 CloseExitedRuntime(entry);
+                if (!entry.limitReached.empty()) {
+                    // Now, whatever the resource is doing: a start or a stop it was in fails with an error that does
+                    // not say why. Copied: a listener may stop or restart the resource, which frees the entry.
+                    const std::string reached = entry.limitReached;
+                    ResourceManager::ReportScriptError(_resourceManager, exit.resourceName, "Runtime error: " + reached);
+                    const auto now = _resourceRuntimes.find(exit.resourceName);
+                    if (now == _resourceRuntimes.end() || now->second->serial != exit.serial) {
+                        continue;
+                    }
+                }
             }
 
             if (_resourceManager == nullptr) {

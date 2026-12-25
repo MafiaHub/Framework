@@ -432,7 +432,8 @@ server's scripts, or the server, with it. Three keys of server.json
 - **Time is the resource's own**, as the monitor charges it: not what it
   spends in the resources it calls, nor what it waits for a server tick, but
   all of one entry (a run of its loop, a handler, a call, its files loading),
-  with the promises it settles. It is noticed at most 100 ms late.
+  with the promises it settles and the handlers of its own it raises. It is
+  noticed at most 100 ms late.
 - **A script that blocks in native code** (`execSync`, a synchronous read) is
   stopped once that code returns, not before.
 - **The heap** is V8's: what `resmon` shows as heap, not the external memory
