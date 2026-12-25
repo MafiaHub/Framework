@@ -73,7 +73,7 @@ namespace Framework::Integrations::Server {
         struct Peer {
             uint64_t guid        = 0;
             size_t openTransfers = 0;
-            std::optional<size_t> queuePosition; // its place in line, when it was refused and still asks
+            std::optional<size_t> queuePosition {}; // its place in line, when it was refused and still asks
         };
         // Every peer that may download.
         std::vector<Peer> GetPeers(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
