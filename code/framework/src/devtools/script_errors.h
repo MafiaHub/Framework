@@ -29,6 +29,7 @@ namespace Framework::Devtools {
         static constexpr size_t kKeptPerResource      = 32;
         static constexpr uint32_t kMaxEventsPerSecond = 32;
         static constexpr size_t kMaxMessageBytes      = 8192;
+        static constexpr size_t kMaxEventMessageBytes = 1024;
 
         struct Error {
             uint64_t sequence = 0;

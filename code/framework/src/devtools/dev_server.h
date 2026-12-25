@@ -24,6 +24,9 @@ namespace httplib {
 namespace Framework::Devtools {
     class Registry;
 
+    // A TCP port of 127.0.0.1 nothing listens on now, for a library that only takes a number; 0 when there is none.
+    int FreeLocalPort();
+
     // The registry over HTTP, on 127.0.0.1 and a port the system picks, for whoever can read the instance file:
     //   GET /commands                 [{name, description, paramsSchema, affinity, effect}]
     //   POST /call {name, params}     {ok: true, result} or {ok: false, error}

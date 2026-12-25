@@ -8,6 +8,8 @@
 
 #include "script_errors.h"
 
+#include <utils/string_utils.h>
+
 #include <algorithm>
 
 namespace Framework::Devtools {
@@ -32,6 +34,7 @@ namespace Framework::Devtools {
             }
             ++history.eventsInSecond;
         }
+        Utils::StringUtils::TruncateUtf8(message, kMaxEventMessageBytes);
         _events->Record({.kind = "script.error", .data = {{"resource", resource}, {"message", std::move(message)}}});
     }
 

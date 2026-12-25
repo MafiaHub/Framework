@@ -49,6 +49,8 @@ namespace Framework::Logging {
 
     class Logger final {
       public:
+        // What is kept of a line by RecordLines.
+        static constexpr size_t kMaxRecordBytes = 8192;
         // Lines the outputs can fall behind by before the oldest are dropped.
         static constexpr size_t kQueuedLines = 32768;
 

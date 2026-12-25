@@ -39,6 +39,8 @@ namespace Framework::Devtools {
     class EventLog final {
       public:
         static constexpr size_t kCapacity = 10'000;
+        // What an event keeps of a text a player wrote.
+        static constexpr size_t kMaxPlayerText = 256;
 
         struct Filter {
             std::vector<std::string> kinds; // a whole kind, or a prefix ending in '.'; empty: all

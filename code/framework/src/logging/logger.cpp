@@ -96,7 +96,7 @@ namespace Framework::Logging {
             if (_records.size() == _capacity) {
                 _records.pop_front();
             }
-            _records.push_back({++_sequence, std::chrono::time_point_cast<std::chrono::system_clock::duration>(msg.time), msg.level, std::string(msg.logger_name.data(), msg.logger_name.size()), std::string(msg.payload.data(), msg.payload.size())});
+            _records.push_back({++_sequence, std::chrono::time_point_cast<std::chrono::system_clock::duration>(msg.time), msg.level, std::string(msg.logger_name.data(), msg.logger_name.size()), std::string(msg.payload.data(), std::min(msg.payload.size(), Logger::kMaxRecordBytes))});
         }
 
         void flush_() override {}

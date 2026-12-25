@@ -206,6 +206,8 @@ MODULE(devtools, {
         EQUALS(commands && commands->status == 200 && nlohmann::json::parse(commands->body).size() == 2, true);
         auto called = client.Post("/call", headers, R"({"name":"test.any","params":{"n":4}})", "application/json");
         EQUALS(called && nlohmann::json::parse(called->body)["result"]["n"].get<int>() == 4, true);
+        auto huge = client.Post("/call", headers, std::string(2'000'000, ' '), "application/json");
+        EQUALS(huge && huge->status == 413, true);
         // Nobody services the tick here.
         auto late = client.Post("/call", headers, R"({"name":"test.tick","params":{"n":4}})", "application/json");
         EQUALS(late && nlohmann::json::parse(late->body)["error"].get<std::string>().starts_with("timeout"), true);
@@ -215,8 +217,6 @@ MODULE(devtools, {
         EQUALS(std::filesystem::exists(path), false);
     });
 
-    IT("pages the event log by kind and sequence", {
-        Framework::Devtools::EventLog log;
     IT("writes a file its owner alone can open, and never over another", {
         const DevtoolsTest::PrivateDirectory directory;
         const auto path = std::filesystem::path(std::getenv("FW_DEV_DIR")) / "secret";
@@ -228,6 +228,8 @@ MODULE(devtools, {
         STREQUALS(text.c_str(), "first");
     });
 
+    IT("pages the event log by kind and sequence", {
+        Framework::Devtools::EventLog log;
         for (int i = 0; i < 10; ++i) {
             log.SetTick(static_cast<uint64_t>(i));
             log.Record({.kind = i % 2 == 0 ? "player.join" : "script.error", .player = 7});
@@ -262,6 +264,12 @@ MODULE(devtools, {
         EQUALS(loud.eventsDropped, uint64_t {100 - Framework::Devtools::ScriptErrors::kMaxEventsPerSecond});
         STREQUALS(loud.errors.back().message.c_str(), "99");
         STREQUALS(errors.Query("", 1).errors.front().resource.c_str(), "quiet");
+        // The event is only a sign: script.errors has the text.
+        errors.Add("long", std::string(5000, 'x'), start);
+        const auto longest = log->Query({}).events.back().data["message"].get<std::string>();
+        EQUALS(longest.size(), Framework::Devtools::ScriptErrors::kMaxEventMessageBytes);
+        EQUALS(errors.Query("long", 1).errors.front().message.size(), size_t {5000});
+
         // By time, not by tick: scripts run on while the tick is paused.
         const uint64_t before = log->Query({}).lastSequence;
         errors.Add("loud", "again", start + std::chrono::seconds(1));
@@ -280,7 +288,7 @@ MODULE(devtools, {
         logger->info("before");
         logger->flush();
         logging->RecordLines(2);
-        for (const char *line : {"one", "two", "three"}) {
+        for (const std::string &line : {std::string("one"), "two" + std::string(100'000, '.'), std::string("three")}) {
             logger->info(line);
         }
         std::vector<Framework::Logging::LogRecord> records;
@@ -292,7 +300,9 @@ MODULE(devtools, {
         }
         logging->PauseLogging(true);
         EQUALS(records.size(), size_t {2});
-        STREQUALS((records.empty() ? std::string() : records.front().message).c_str(), "two");
+        // Lines have no limit of their own, and what is kept does.
+        const std::string first = records.empty() ? std::string() : records.front().message;
+        EQUALS(first.starts_with("two.") && first.size() <= Framework::Logging::Logger::kMaxRecordBytes, true);
         logging->RecordLines(0);
         EQUALS(logging->GetRecords(10, all, truncated).empty(), true);
     });

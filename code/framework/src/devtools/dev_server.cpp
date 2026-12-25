@@ -16,12 +16,16 @@
 
 #include <httplib.h>
 
+#include <algorithm>
 #include <array>
 #include <future>
 #include <utility>
 
 namespace Framework::Devtools {
     namespace {
+        // The longest: script.eval's code, or the arguments of a script.emit.
+        constexpr size_t kMaxRequestBytes = 1'048'576;
+
         void Reply(httplib::Response &response, int status, const nlohmann::json &body) {
             response.status = status;
             response.set_content(ToText(body), "application/json");
@@ -36,6 +40,13 @@ namespace Framework::Devtools {
             return "tick";
         }
     } // namespace
+
+    int FreeLocalPort() {
+        httplib::Server probe;
+        const int port = probe.bind_to_any_port("127.0.0.1");
+        probe.stop();
+        return std::max(port, 0);
+    }
 
     DevServer::DevServer(Registry &registry, std::string role, std::string name): _registry(registry) {
         _info.role = std::move(role);
@@ -58,6 +69,13 @@ namespace Framework::Devtools {
         _info.token = Utils::Crypto::ToHex(secret.data(), secret.size());
 
         auto server = std::make_unique<httplib::Server>();
+        server->set_payload_max_length(kMaxRequestBytes);
+        // In place of httplib's own, which let another program listen on the same port and be sent the token.
+        server->set_socket_options([]([[maybe_unused]] socket_t socket) {
+#ifdef _WIN32
+            httplib::set_socket_opt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#endif
+        });
         server->set_pre_routing_handler([this](const httplib::Request &request, httplib::Response &response) {
             if (!Utils::Crypto::ConstantTimeEquals(request.get_header_value("X-Fw-Token"), _info.token)) {
                 Reply(response, 401, {{"ok", false}, {"error", "unauthorized"}});

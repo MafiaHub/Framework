@@ -92,7 +92,6 @@ namespace Framework::Integrations::Server {
         // What a player reads when the server refuses without a script having said anything.
         constexpr const char *kServerFullReason   = "The server is full.";
         // Bytes of a chat line the devtools' event log keeps.
-        constexpr size_t kMaxRecordedChat         = 256;
         constexpr const char *kUnidentifiedReason = "Your client could not be identified. Update it and try again.";
         constexpr double kTickHitchWarnIntervalMs = 1000.0;
 
@@ -1038,7 +1037,7 @@ namespace Framework::Integrations::Server {
             ++(payload.text.front() == '/' ? _chatStats.commands : _chatStats.lines);
             if (_devtools) {
                 std::string text = payload.text;
-                Utils::StringUtils::TruncateUtf8(text, kMaxRecordedChat);
+                Utils::StringUtils::TruncateUtf8(text, Framework::Devtools::EventLog::kMaxPlayerText);
                 _devtools->Events().Record({.kind = "chat.said", .entity = senderId, .player = sender.Connection().g, .data = {{"text", std::move(text)}}});
             }
             HandleIncomingChat(senderId, payload.text, world);
