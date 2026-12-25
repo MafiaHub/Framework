@@ -107,6 +107,14 @@ namespace Framework::Integrations::Server {
         // script logs a warning naming the resource (server.json "slow-script-ms"; 0 turns the warnings off).
         int32_t slowScriptWarnMs = 50;
 
+        // What one resource may use before it is stopped, or restarted when its errorBehavior says so; 0 turns a limit
+        // off. The time a script runs without returning, in its own time (server.json "max-script-ms").
+        int32_t maxScriptMs = 10'000;
+        // Its JavaScript heap, at least 64 (server.json "max-script-heap-mb"). With 0 it is V8's own limit that stops it.
+        int32_t maxScriptHeapMb = 1024;
+        // The Workers it has running at once (server.json "max-script-workers").
+        int32_t maxScriptWorkers = 64;
+
         // An RPC handler that holds the packet thread at least this long logs a warning, at most once a second
         // (server.json "slow-packet-handler-ms"; 0 turns the warnings off). It delays the packets behind it.
         int32_t slowPacketHandlerWarnMs = 10;

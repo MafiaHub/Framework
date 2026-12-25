@@ -302,7 +302,11 @@ MODULE(server_inspection, {
         EQUALS(states.size(), size_t {3});
         EQUALS(!states.empty() && states.back()["data"]["state"] == "started", true);
         EQUALS(eval("seen.length")["result"]["value"] == 0, true);
-        EQUALS(ServerInspectionTest::Call(server, "script.resmon")["result"]["runtimes"].empty(), false);
+        const auto resmon = ServerInspectionTest::Call(server, "script.resmon")["result"];
+        EQUALS(resmon["runtimes"].empty(), false);
+        EQUALS(resmon["limits"]["scriptMs"].get<int>(), 10'000);
+        EQUALS(resmon["limits"]["heapBytes"].get<uint64_t>(), uint64_t {1024} * 1024 * 1024);
+        EQUALS(resmon["limits"]["workers"].get<int>(), 64);
 
         EQUALS(ServerInspectionTest::Call(server, "script.stop", {{"name", "demo"}})["result"]["state"] == "stopped", true);
         EQUALS(eval("1")["ok"].get<bool>(), false);

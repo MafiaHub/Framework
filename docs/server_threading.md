@@ -157,7 +157,9 @@ a handler given up on is never run afterwards; 500 when the handler throws.
 Every runtime is created, run and freed on the script thread. This is how
 the server works; there is no setting to turn it off. A script that computes for 300 ms holds up the
 other scripts and nothing else: the tick asks for the world and takes it at
-the script's next **safe point**, replicates, and gives it back.
+the script's next **safe point**, replicates, and gives it back. One that
+never returns is stopped after `max-script-ms`, with its resource
+(`docs/scripting_resource_isolation.md`, "Limits").
 
 A safe point is between two tasks of the script thread, or between two
 instructions of a running script (V8 interrupts it at a loop edge or a

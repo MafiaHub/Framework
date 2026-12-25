@@ -205,6 +205,41 @@ MODULE(server_config, {
         EQUALS(resolve({{"slow-packet-handler-ms", 25}}, {}).slowPacketHandlerWarnMs, 25);
     });
 
+    IT("limits what a resource may use, by default and as the document says", {
+        const auto defaults = resolve({}, {});
+        EQUALS(defaults.maxScriptMs, 10'000);
+        EQUALS(defaults.maxScriptHeapMb, 1024);
+        EQUALS(defaults.maxScriptWorkers, 64);
+
+        const auto fromFile = resolve({{"max-script-ms", 2500}, {"max-script-heap-mb", 256}, {"max-script-workers", 4}}, {});
+        EQUALS(fromFile.maxScriptMs, 2500);
+        EQUALS(fromFile.maxScriptHeapMb, 256);
+        EQUALS(fromFile.maxScriptWorkers, 4);
+
+        const auto off = resolve({{"max-script-ms", 0}, {"max-script-heap-mb", 0}, {"max-script-workers", 0}}, {});
+        EQUALS(off.maxScriptMs, 0);
+        EQUALS(off.maxScriptHeapMb, 0);
+        EQUALS(off.maxScriptWorkers, 0);
+    });
+
+    IT("refuses a limit no resource could start under", {
+        const auto refuses = [&resolve](const char *key, const nlohmann::json &value) {
+            try {
+                resolve({{key, value}}, {});
+                return false;
+            }
+            catch (const std::out_of_range &) {
+                return true;
+            }
+        };
+        EQUALS(refuses("max-script-ms", -1), true);
+        EQUALS(refuses("max-script-ms", 4294967297), true);
+        EQUALS(refuses("max-script-heap-mb", 63), true);
+        EQUALS(refuses("max-script-heap-mb", 64), false);
+        EQUALS(refuses("max-script-heap-mb", "1024"), true);
+        EQUALS(refuses("max-script-workers", -1), true);
+    });
+
     IT("reads the pending-connection pool from the document and the command line", {
         const auto defaults = resolve(nlohmann::json::object(), {});
         EQUALS(defaults.pendingConnections, 32);

@@ -406,6 +406,54 @@ It runs on the main thread only.
   its resource, and every collector pause of 1 ms or more is a
   message naming the runtime.
 
+  Time a script is parked for a server tick is charged to nobody.
+
+### Limits
+
+A resource that uses more than its share is stopped before it takes the
+server's scripts, or the server, with it. Three keys of server.json
+(`InstanceOptions::maxScript*`, `NodeEngine::SetLimits`), 0 turning each off:
+
+| Key | Default | What it bounds |
+| --- | --- | --- |
+| `max-script-ms` | 10000 | how long a script runs without returning |
+| `max-script-heap-mb` | 1024 (at least 64) | a resource's JavaScript heap |
+| `max-script-workers` | 64 | the Workers a resource has running at once |
+
+- **At the time or heap limit the resource is stopped**, the way
+  `process.exit()` stops it, with an error naming the limit in the log and in
+  `script.errors`. A script cut off at any instruction ran no `finally` and
+  lost the `await`s it was waiting on, so nothing more runs in that runtime,
+  its own `resourceStop` handlers included. The other resources hear
+  `resourceStop` for it, its dependents stop with it, and a resource that was
+  calling it gets an error ("stopped during the call") and carries on.
+  `errorBehavior: "restart"` starts it again; `"continue"` cannot apply, and
+  stops it.
+- **Time is the resource's own**, as the monitor charges it: not what it
+  spends in the resources it calls, nor what it waits for a server tick, but
+  all of one entry (a run of its loop, a handler, a call, its files loading),
+  with the promises it settles. It is noticed at most 100 ms late.
+- **A script that blocks in native code** (`execSync`, a synchronous read) is
+  stopped once that code returns, not before.
+- **The heap** is V8's: what `resmon` shows as heap, not the external memory
+  of Buffers and ArrayBuffers, which has no limit. Garbage does not count: V8
+  collects before it reports the limit. With 0 V8's own limit applies, a few
+  gigabytes, and reaching it stops the resource all the same, where it ended
+  the process before.
+- **Past the Worker limit** `new Worker()` throws, and nothing is stopped. A
+  Worker's heap is bounded by `max-script-heap-mb` too; Node ends a Worker
+  that fills it with `ERR_WORKER_OUT_OF_MEMORY`. A Worker's own loops hold up
+  nobody and have no time limit, and the Workers a Worker starts are not
+  counted.
+- The engine's own runtime and the client's V8 engine have no limits.
+
+Measured with `FrameworkScriptingBench` on Apple Silicon, the limits add about
+0.1 ms to the creation of a runtime (2.5 ms) and nothing that shows to an event
+or an export call.
+
+A resource that computes for more than 10 s in one go, at start-up too, has to
+move that work to a Worker, or its operator raise `max-script-ms`.
+
 ## Plan
 
 1. **Runtime split** - `NodeRuntime` extracted from `NodeEngine`; the engine
