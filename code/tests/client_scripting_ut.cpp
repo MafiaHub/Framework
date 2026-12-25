@@ -587,7 +587,7 @@ MODULE(client_scripting, {
             return vfs.MountMemory(std::move(zip), name + ".zip", Framework::Utils::Vfs::ResourcePath(name), error);
         };
         // Started in name order, so the pass runs a-clearer, b-stopper, c-bystander.
-        EQUALS(mount("a-clearer", "globalThis.cleared = []; setInterval(() => { cleared.push('interval'); endResource('a-clearer', false); }, 1); setTimeout(() => cleared.push('timeout'), 0);"), true);
+        EQUALS(mount("a-clearer", "globalThis.cleared = []; setTimeout(() => { throw Error('thrown, then cleared'); }, 0); setInterval(() => { cleared.push('interval'); endResource('a-clearer', false); }, 1); setTimeout(() => cleared.push('timeout'), 0);"), true);
         EQUALS(mount("b-stopper", "globalThis.stopped = []; setInterval(() => { stopped.push('interval'); endResource('b-stopper', true); }, 1); setTimeout(() => stopped.push('timeout'), 0);"), true);
         EQUALS(mount("c-bystander", "globalThis.bystander = 0; setInterval(() => ++bystander, 1);"), true);
 
@@ -624,10 +624,25 @@ MODULE(client_scripting, {
             }
             EQUALS(manager.DiscoverResources(), 3u);
             EQUALS(static_cast<bool>(manager.StartAll()), true);
+            Framework::Logging::GetInstance()->PauseLogging(false);
+            Framework::Logging::GetInstance()->RecordLines(100);
             for (int pass = 0; pass < 3; ++pass) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 engine.Tick();
             }
+            // What it threw before is told all the same. Lines are recorded on the logging thread.
+            size_t told         = 0;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (told == 0 && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                bool truncated = false;
+                told           = Framework::Logging::GetInstance()->GetRecords(10, [](const Framework::Logging::LogRecord &line) {
+                    return line.message.find("thrown, then cleared") != std::string::npos;
+                }, truncated).size();
+            }
+            Framework::Logging::GetInstance()->RecordLines(0);
+            Framework::Logging::GetInstance()->PauseLogging(true);
+            EQUALS(told, size_t {1});
             EQUALS(engine.Execute("if (cleared.join() !== 'interval') throw Error('cleared: ' + cleared.join());"), true);
             EQUALS(engine.Execute("if (stopped.join() !== 'interval') throw Error('stopped: ' + stopped.join());"), true);
             EQUALS(engine.Execute("if (bystander !== 3) throw Error('bystander: ' + bystander);"), true);

@@ -173,10 +173,8 @@ namespace Framework::Scripting {
         if (resourceName.empty()) {
             return;
         }
+        // The errors it still has waiting are of the run before, and will only be logged.
         ++_resourceGenerations[resourceName];
-        std::erase_if(_runtimeErrors, [&](const RuntimeError &error) {
-            return error.resource == resourceName;
-        });
         for (auto &[id, timer] : _timers) {
             if (timer->ownerResource == resourceName) {
                 RetireTimer(*timer);
