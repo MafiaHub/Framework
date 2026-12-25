@@ -11,8 +11,15 @@
 #include "devtools_ut.h"
 #include "server_packet_thread_ut.h"
 
+#include "utils/streamed_assets/policy.h"
+#include "voice/server/voice_server.h"
+
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -346,3 +353,44 @@ MODULE(server_inspection, {
         EQUALS(script.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready, true);
     });
 })
+    IT("routes voice as it is told, also while the tick is paused", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        server.devtools = true;
+        EQUALS(server.Start("fw_devtools_voice", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        ServerInspectionTest::Client talker;
+        ServerInspectionTest::Client listener;
+        EQUALS(ServerPacketThreadTest::Join(server, talker) && ServerPacketThreadTest::Join(server, listener), true);
+        auto *voice         = Framework::CoreModules::GetVoiceServer();
+        const auto origin   = static_cast<uint64_t>(talker.Guid());
+        const auto hearing  = static_cast<uint64_t>(listener.Guid());
+        const auto heard    = [&] {
+            return voice->GetRelayRecipients(origin).size();
+        };
+        std::vector<unsigned char> frame(MafiaNet::RAKVOICE_RELAY_HEADER_SIZE + 1, 0);
+        frame[0]                                       = ID_RAKVOICE_RELAY_DATA;
+        frame[MafiaNet::RAKVOICE_RELAY_OFFSET_VERSION] = MafiaNet::RAKVOICE_RELAY_FORMAT_VERSION;
+        std::memcpy(frame.data() + MafiaNet::RAKVOICE_RELAY_OFFSET_ORIGIN, &origin, sizeof(origin));
+        MafiaNet::Packet packet {};
+        packet.data   = frame.data();
+        packet.length = static_cast<unsigned int>(frame.size());
+        packet.guid   = MafiaNet::ToGuid(talker.Guid());
+        voice->OnVoiceFrame(&packet);
+        EQUALS(ServerPacketThreadTest::Pump(server, {&talker, &listener}, [&] { return heard() == 1; }), true);
+
+        const auto call = [&](const char *name, nlohmann::json params = nlohmann::json::object()) {
+            return ServerInspectionTest::Call(server, name, std::move(params), {&talker, &listener});
+        };
+        EQUALS(call("tick.pause")["ok"].get<bool>(), true);
+        EQUALS(call("voice.set", {{"player", Framework::Devtools::GuidText(hearing)}, {"deaf", true}})["ok"].get<bool>(), true);
+        EQUALS(heard(), size_t {0});
+        EQUALS(call("voice.set", {{"player", Framework::Devtools::GuidText(hearing)}, {"deaf", false}})["ok"].get<bool>(), true);
+        EQUALS(heard(), size_t {1});
+        EQUALS(call("voice.set", {{"player", Framework::Devtools::GuidText(origin)}, {"muted", true}})["ok"].get<bool>(), true);
+        EQUALS(heard(), size_t {0});
+        call("tick.resume");
+    });
+

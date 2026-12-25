@@ -145,6 +145,13 @@ namespace Framework::Voice {
         // Puts a player on a tier, as the server's decision; mirrored like the above.
         void SetPlayerTier(uint64_t guid, VoiceTier tier);
 
+        // The server's word on a player: nobody hears a muted one, and a deaf one hears nobody.
+        void SetPlayerMuted(uint64_t guid, bool muted);
+        void SetPlayerDeaf(uint64_t guid, bool deaf);
+
+        // Has the relay follow what was set at once, rather than from the next Update.
+        void ApplyChanges();
+
         // The range plus every override and tier in effect, for a freshly connected client.
         void SendSettingsTo(MafiaNet::RakNetGUID guid);
 

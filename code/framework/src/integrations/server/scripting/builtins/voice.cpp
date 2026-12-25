@@ -185,9 +185,7 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
             return;
         }
         if (auto *voice = Resolve()) {
-            voice->WithRouter([&](Framework::Voice::VoiceRouter &router) {
-                return router.SetPlayerMuted(player, info.Length() > 1 && info[1]->BooleanValue(isolate));
-            });
+            voice->SetPlayerMuted(player, info.Length() > 1 && info[1]->BooleanValue(isolate));
         }
     }
 
@@ -215,9 +213,7 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
             return;
         }
         if (auto *voice = Resolve()) {
-            voice->WithRouter([&](Framework::Voice::VoiceRouter &router) {
-                return router.SetPlayerDeaf(player, info.Length() > 1 && info[1]->BooleanValue(isolate));
-            });
+            voice->SetPlayerDeaf(player, info.Length() > 1 && info[1]->BooleanValue(isolate));
         }
     }
 

@@ -76,14 +76,14 @@ namespace Framework::Integrations::Server {
                 if (params.contains("range")) {
                     voice->SetPlayerRange(*guid, params.at("range").get<float>());
                 }
-                voice->WithRouter([&](Framework::Voice::VoiceRouter &router) {
-                    if (params.contains("muted")) {
-                        router.SetPlayerMuted(*guid, params.at("muted").get<bool>());
-                    }
-                    if (params.contains("deaf")) {
-                        router.SetPlayerDeaf(*guid, params.at("deaf").get<bool>());
-                    }
-                });
+                if (params.contains("muted")) {
+                    voice->SetPlayerMuted(*guid, params.at("muted").get<bool>());
+                }
+                if (params.contains("deaf")) {
+                    voice->SetPlayerDeaf(*guid, params.at("deaf").get<bool>());
+                }
+                // A paused tick would not.
+                voice->ApplyChanges();
                 return {{"player", params.at("player")}};
             }});
     }
