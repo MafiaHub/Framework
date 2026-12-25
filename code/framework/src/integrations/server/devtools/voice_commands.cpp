@@ -62,8 +62,8 @@ namespace Framework::Integrations::Server {
             Framework::Devtools::ObjectSchema(
                 {{"player", {{"type", "string"}, {"minLength", 1}}}, {"tier", {{"enum", Framework::Voice::kVoiceTierNames}}}, {"range", {{"type", "number"}, {"minimum", 0}, {"maximum", 1000000}}}, {"muted", {{"type", "boolean"}}}, {"deaf", {{"type", "boolean"}}}}, {"player"}),
             Affinity::Tick, Effect::Changes, [voice, network = &sources.network](const nlohmann::json &params) -> nlohmann::json {
-                const auto guid = Framework::Devtools::ParseGuid(params.at("player").get<std::string>());
-                if (!guid || !network->IsPlayer(MafiaNet::RakNetGUID(*guid))) {
+                const uint64_t guid = Framework::Devtools::PlayerParam(params);
+                if (!network->IsPlayer(MafiaNet::RakNetGUID(guid))) {
                     throw Framework::Devtools::CommandError("no player has that guid; net.clients lists them");
                 }
                 if (params.size() < 2) {
@@ -71,16 +71,16 @@ namespace Framework::Integrations::Server {
                 }
                 if (params.contains("tier")) {
                     const auto tier = std::ranges::find(Framework::Voice::kVoiceTierNames, params.at("tier").get<std::string>());
-                    voice->SetPlayerTier(*guid, static_cast<Framework::Voice::VoiceTier>(std::distance(Framework::Voice::kVoiceTierNames.begin(), tier)));
+                    voice->SetPlayerTier(guid, static_cast<Framework::Voice::VoiceTier>(std::distance(Framework::Voice::kVoiceTierNames.begin(), tier)));
                 }
                 if (params.contains("range")) {
-                    voice->SetPlayerRange(*guid, params.at("range").get<float>());
+                    voice->SetPlayerRange(guid, params.at("range").get<float>());
                 }
                 if (params.contains("muted")) {
-                    voice->SetPlayerMuted(*guid, params.at("muted").get<bool>());
+                    voice->SetPlayerMuted(guid, params.at("muted").get<bool>());
                 }
                 if (params.contains("deaf")) {
-                    voice->SetPlayerDeaf(*guid, params.at("deaf").get<bool>());
+                    voice->SetPlayerDeaf(guid, params.at("deaf").get<bool>());
                 }
                 // A paused tick would not.
                 voice->ApplyChanges();

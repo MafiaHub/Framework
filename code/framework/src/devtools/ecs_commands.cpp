@@ -495,6 +495,20 @@ namespace Framework::Devtools {
         return world.entity(alive);
     }
 
+    nlohmann::json TypeNameOf(flecs::entity entity) {
+        const auto *type       = entity.try_get<Networking::Replication::EntityType>();
+        const auto *registered = type != nullptr ? Networking::Replication::EntityRegistry::Get().Find(type->id) : nullptr;
+        return registered != nullptr ? nlohmann::json(registered->name) : nlohmann::json(nullptr);
+    }
+
+    uint64_t PlayerParam(const nlohmann::json &params) {
+        const auto guid = ParseGuid(params.at("player").get<std::string>());
+        if (!guid || *guid == 0) {
+            throw CommandError("'player' is a connection's guid in decimal, as net.clients gives it");
+        }
+        return *guid;
+    }
+
     void RegisterEcsCommands(Registry &registry, ReplicationSource source) {
         if (ecs_os_api.log_ != LogOrCapture) {
             g_flecsLog      = ecs_os_api.log_;

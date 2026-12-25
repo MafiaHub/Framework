@@ -48,4 +48,9 @@ namespace Framework::Devtools {
     flecs::entity ResolveEntity(flecs::world &world, const nlohmann::json &params);
     // The properties ResolveEntity reads, for a schema.
     nlohmann::json EntityProperties();
+    // The name of the type the entity was made as; null when this process registered none for it.
+    nlohmann::json TypeNameOf(flecs::entity entity);
+
+    // The connection `params` names by `player`, its guid as net.clients gives it. Throws CommandError.
+    uint64_t PlayerParam(const nlohmann::json &params);
 } // namespace Framework::Devtools

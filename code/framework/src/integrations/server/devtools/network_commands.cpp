@@ -12,7 +12,6 @@
 
 #include <devtools/text.h>
 #include <networking/network_server.h>
-#include <networking/replication/entity_registry.h>
 
 #include <mafianet/ecs.h>
 #include <mafianet/interest_grid.h>
@@ -29,20 +28,11 @@ namespace Framework::Integrations::Server {
         // The ids a list holds at most; the count beside it is whole.
         constexpr size_t kMaxListed = 200;
 
-        MafiaNet::PeerGuid PlayerParam(const nlohmann::json &params) {
-            const auto guid = Framework::Devtools::ParseGuid(params.at("player").get<std::string>());
-            if (!guid) {
-                throw Framework::Devtools::CommandError("'player' is a connection's guid in decimal, as net.clients gives it");
-            }
-            return static_cast<MafiaNet::PeerGuid>(*guid);
-        }
-
-        flecs::entity ClientOf(Framework::Networking::Replication::ReplicationManager &manager, flecs::world &world, MafiaNet::PeerGuid guid) {
+        flecs::entity ClientOf(Framework::Networking::Replication::ReplicationManager &manager, MafiaNet::PeerGuid guid) {
             const flecs::entity client = manager.FindClient(guid);
             if (!client || !client.has<MafiaNet::ecs::ConnectedClient>()) {
                 throw Framework::Devtools::CommandError("no connection has the guid " + Framework::Devtools::GuidText(static_cast<uint64_t>(guid)));
             }
-            (void)world;
             return client;
         }
 
@@ -74,16 +64,15 @@ namespace Framework::Integrations::Server {
         }
 
         nlohmann::json PlayerInterest(Framework::Networking::Replication::ReplicationManager &manager, flecs::world &world, MafiaNet::PeerGuid guid) {
-            const flecs::entity client = ClientOf(manager, world, guid);
+            const flecs::entity client = ClientOf(manager, guid);
             std::vector<flecs::entity_t> visible;
             MafiaNet::ecs::VisibleEntities(world, client, visible);
             std::map<std::string, uint64_t> byType;
             nlohmann::json listed = nlohmann::json::array();
             for (const flecs::entity_t id : visible) {
                 const flecs::entity entity = world.entity(id);
-                const auto *type           = entity.try_get<Framework::Networking::Replication::EntityType>();
-                const auto *registered     = type != nullptr ? Framework::Networking::Replication::EntityRegistry::Get().Find(type->id) : nullptr;
-                ++byType[registered != nullptr ? registered->name : "(unregistered)"];
+                const nlohmann::json type  = Framework::Devtools::TypeNameOf(entity);
+                ++byType[type.is_string() ? type.get<std::string>() : "(unregistered)"];
                 if (listed.size() < kMaxListed) {
                     listed.push_back(Framework::Networking::Replication::IdOf(entity));
                 }
@@ -172,10 +161,10 @@ namespace Framework::Integrations::Server {
             }});
         registry.Add({"net.kick", "Disconnect a player; the client is shown `reason`.", Framework::Devtools::ObjectSchema({{"player", player}, {"reason", {{"type", "string"}, {"maxLength", 256}}}}, {"player"}), Affinity::Tick, Effect::Changes,
             [network, source](const nlohmann::json &params) -> nlohmann::json {
-                const MafiaNet::PeerGuid guid = PlayerParam(params);
+                const auto guid = static_cast<MafiaNet::PeerGuid>(Framework::Devtools::PlayerParam(params));
                 MafiaNet::RakNetGUID connection;
-                Framework::Devtools::WithWorld(source, [&](Manager &manager, flecs::world &world) -> nlohmann::json {
-                    connection = network->GetPeer()->GetGuidFromSystemAddress(ClientOf(manager, world, guid).get<MafiaNet::ecs::ConnectedClient>().address);
+                Framework::Devtools::WithWorld(source, [&](Manager &manager, flecs::world &) -> nlohmann::json {
+                    connection = network->GetPeer()->GetGuidFromSystemAddress(ClientOf(manager, guid).get<MafiaNet::ecs::ConnectedClient>().address);
                     return {};
                 });
                 network->KickPlayer(connection, Framework::Networking::DisconnectionReason::KICKED_CUSTOM, params.value("reason", std::string("Kicked")));
@@ -185,7 +174,7 @@ namespace Framework::Integrations::Server {
             "What one player is sent: where interest looks from (`observer`: its position on the ground plane, radii, dimension), how many entities the client has now, by type, and the networkIds of the first 200. For why it lacks one, compare with net.replication.entity and the entity's Streaming.",
             Framework::Devtools::ObjectSchema({{"player", player}}, {"player"}), Affinity::Tick, Effect::Reads, [source](const nlohmann::json &params) {
                 return Framework::Devtools::WithWorld(source, [&](Manager &manager, flecs::world &world) {
-                    return PlayerInterest(manager, world, PlayerParam(params));
+                    return PlayerInterest(manager, world, static_cast<MafiaNet::PeerGuid>(Framework::Devtools::PlayerParam(params)));
                 });
             }});
         registry.Add({"net.interest.grid",

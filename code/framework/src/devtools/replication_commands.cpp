@@ -11,7 +11,6 @@
 #include "text.h"
 
 #include <networking/replication/components.h>
-#include <networking/replication/entity_registry.h>
 
 #include <mafianet/ecs.h>
 
@@ -54,10 +53,10 @@ namespace Framework::Devtools {
         nlohmann::json Stats(Networking::Replication::ReplicationManager &manager, flecs::world &world, const nlohmann::json &params) {
             std::optional<uint64_t> asked;
             if (params.contains("player")) {
-                asked = ParseGuid(params.at("player").get<std::string>());
-                if (!asked || !manager.IsServer()) {
-                    throw CommandError(manager.IsServer() ? "'player' is a connection's guid in decimal, as net.clients gives it" : "a client only has its own statistics; leave 'player' out");
+                if (!manager.IsServer()) {
+                    throw CommandError("a client only has its own statistics; leave 'player' out");
                 }
+                asked = PlayerParam(params);
             }
             nlohmann::json sum  = nlohmann::json::object();
             uint32_t clients    = 0;
@@ -92,8 +91,6 @@ namespace Framework::Devtools {
         nlohmann::json Entity(Networking::Replication::ReplicationManager &manager, flecs::world &world, const nlohmann::json &params) {
             const flecs::entity entity = ResolveEntity(world, params);
             const uint64_t id          = Networking::Replication::IdOf(entity);
-            const auto *type           = entity.try_get<Networking::Replication::EntityType>();
-            const auto *registered     = type != nullptr ? Networking::Replication::EntityRegistry::Get().Find(type->id) : nullptr;
             const auto *ownership      = entity.try_get<Networking::Replication::Ownership>();
             const auto *avatar         = entity.try_get<Networking::Replication::Avatar>();
             nlohmann::json components  = nlohmann::json::array();
@@ -102,7 +99,7 @@ namespace Framework::Devtools {
                     components.push_back(component.entity().path(".", "").c_str());
                 }
             });
-            nlohmann::json result {{"entity", entity.id()}, {"networkId", id != 0 ? nlohmann::json(id) : nlohmann::json(nullptr)}, {"type", registered != nullptr ? nlohmann::json(registered->name) : nlohmann::json(nullptr)},
+            nlohmann::json result {{"entity", entity.id()}, {"networkId", id != 0 ? nlohmann::json(id) : nlohmann::json(nullptr)}, {"type", TypeNameOf(entity)},
                 {"owner", GuidJson(ownership != nullptr ? ownership->owner : MafiaNet::UNASSIGNED_PEER_GUID)}, {"avatarOf", GuidJson(avatar != nullptr ? avatar->player : MafiaNet::UNASSIGNED_PEER_GUID)}, {"replicatedComponents", std::move(components)}};
             if (!manager.IsServer()) {
                 result["controlledHere"] = entity.has<MafiaNet::ecs::Controlled>();

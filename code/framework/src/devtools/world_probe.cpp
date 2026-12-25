@@ -8,10 +8,9 @@
 
 #include "world_probe.h"
 
-#include "text.h"
+#include "commands.h"
 
 #include <networking/replication/components.h>
-#include <networking/replication/entity_registry.h>
 
 #include <mafianet/ecs.h>
 
@@ -21,12 +20,6 @@ namespace Framework::Devtools {
     namespace {
         // Marks a world Attach() has been through: a client's world is replaced when its peer starts again.
         struct Probed {};
-
-        nlohmann::json TypeNameOf(flecs::entity entity) {
-            const auto *type       = entity.try_get<Networking::Replication::EntityType>();
-            const auto *registered = type != nullptr ? Networking::Replication::EntityRegistry::Get().Find(type->id) : nullptr;
-            return registered != nullptr ? nlohmann::json(registered->name) : nlohmann::json(nullptr);
-        }
     } // namespace
 
     void WorldProbe::Attach(flecs::world &world, bool isServer) {

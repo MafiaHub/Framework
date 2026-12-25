@@ -33,11 +33,7 @@ namespace Framework::Devtools {
                 filter.beforeSequence = params.value("beforeSequence", filter.beforeSequence);
                 filter.limit          = params.value("limit", filter.limit);
                 if (params.contains("player")) {
-                    const auto guid = ParseGuid(params.at("player").get<std::string>());
-                    if (!guid || *guid == 0) {
-                        throw CommandError("'player' is a connection's guid in decimal, as net.clients gives it");
-                    }
-                    filter.player = *guid;
+                    filter.player = PlayerParam(params);
                 }
 
                 const EventLog::Page page = events->Query(filter);
