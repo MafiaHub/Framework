@@ -269,6 +269,8 @@ MODULE(client_scripting, {
             Framework::Scripting::ResourceManager manager(&engine, config);
             std::string reported;
             int stopped = 0;
+            Framework::Logging::GetInstance()->PauseLogging(false);
+            Framework::Logging::GetInstance()->RecordLines(100);
             manager.AddOnScriptError([&](const std::string &, const std::string &message) {
                 reported += message.find("first") != std::string::npos ? "first " : message.find("second") != std::string::npos ? "second " : "other ";
             });
@@ -282,6 +284,15 @@ MODULE(client_scripting, {
                 engine.Tick();
             }
             STREQUALS(reported.c_str(), "first second ");
+            for (const char *thrown : {"first", "second"}) {
+                bool truncated   = false;
+                const auto lines = Framework::Logging::GetInstance()->GetRecords(10, [thrown](const Framework::Logging::LogRecord &line) {
+                    return line.message.find(thrown) != std::string::npos;
+                }, truncated);
+                EQUALS(lines.size(), size_t {1});
+            }
+            Framework::Logging::GetInstance()->RecordLines(0);
+            Framework::Logging::GetInstance()->PauseLogging(true);
             EQUALS(stopped, 1);
             manager.StopAll();
         }
