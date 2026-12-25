@@ -434,6 +434,13 @@ server's scripts, or the server, with it. Three keys of server.json
   all of one entry (a run of its loop, a handler, a call, its files loading),
   with the promises it settles and the handlers of its own it raises. It is
   noticed at most 100 ms late.
+- **V8's loop unrolling is off** (`--no-turboshaft-loop-unrolling`): it drops
+  the interrupt check from some loops that never end, `for (;;) new
+  Array(1000).fill(0)` for one, and nothing could stop those. Loops with a
+  small fixed count, such as a 4x4 matrix product, run up to a third slower.
+  V8 also refuses the code cache built into libnode under another flag, so a
+  resource takes 2 ms longer to start, and more with each of Node's modules it
+  loads (eight large ones: 7 ms, now 20).
 - **A script that blocks in native code** (`execSync`, a synchronous read) is
   stopped once that code returns, not before.
 - **The heap** is V8's: what `resmon` shows as heap, not the external memory
@@ -449,8 +456,8 @@ server's scripts, or the server, with it. Three keys of server.json
 - The engine's own runtime and the client's V8 engine have no limits.
 
 Measured with `FrameworkScriptingBench` on Apple Silicon, the limits add about
-0.1 ms to the creation of a runtime (2.5 ms) and nothing that shows to an event
-or an export call.
+0.1 ms to the creation of a runtime, and the flag above takes it from 2.7 to
+5 ms. Nothing shows in an event or an export call.
 
 A resource that computes for more than 10 s in one go, at start-up too, has to
 move that work to a Worker, or its operator raise `max-script-ms`.

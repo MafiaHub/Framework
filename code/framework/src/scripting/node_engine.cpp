@@ -332,6 +332,10 @@ namespace Framework::Scripting {
         // Build args from options
         std::vector<std::string> nodeArgs = {_options.processName};
 
+        // V8's loop unrolling drops the interrupt check of some loops that never end, such as one that only fills
+        // arrays. Nothing could stop such a loop, or have it hand the world to a tick.
+        nodeArgs.emplace_back("--no-turboshaft-loop-unrolling");
+
 #ifdef FW_NODE_INSPECTOR
         if (_options.enableInspector) {
             std::string flag = _options.inspectorWaitForDebugger ? "--inspect-brk=" : "--inspect=";

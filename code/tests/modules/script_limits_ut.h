@@ -186,6 +186,17 @@ MODULE(script_limits, {
         EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
     });
 
+    IT("stops a resource whose loop V8 would compile without an interrupt check", {
+        TestManagerHelper::Cleanup();
+        // The limit leaves V8 the time to optimise the loop.
+        ResourceIsolationTest::WriteResource("filler", "setTimeout(() => { for (let i = 0; i < 1e7; i++) new Array(1000).fill(i + 0.5); __record('returned', 1); }, 1);");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(1000));
+        EQUALS(rig.Start("filler"), true);
+        EQUALS(rig.TickUntilStopped("filler"), true);
+        EQUALS(TestManagerHelper::RecordedValue("returned"), -1);
+        EQUALS(rig.Reported("a script ran for more than 1000 ms"), true);
+    });
+
     IT("wakes and stops a resource that blocks in Atomics.wait", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("waiter", "setTimeout(() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); __record('returned', 1); }, 1);");
