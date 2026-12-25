@@ -58,7 +58,12 @@ namespace ClientInspectionTest {
         nlohmann::json Call(const std::string &name, nlohmann::json params = nlohmann::json::object()) {
             auto ticket = devtools->Commands().Submit(name, std::move(params));
             Tick();
-            return ticket.result.get();
+            nlohmann::json answer = ticket.result.get();
+            // So that a test reading it fails rather than throws.
+            if (!answer["ok"].get<bool>()) {
+                answer["result"] = nlohmann::json::object();
+            }
+            return answer;
         }
     };
 } // namespace ClientInspectionTest
@@ -125,6 +130,10 @@ MODULE(client_inspection, {
         EQUALS(rig.Call("chat.say", {{"text", "hello"}})["ok"].get<bool>(), true);
         EQUALS(rig.said.size(), size_t {1});
 
+        // Its threads may have been stopped before the talker's first tick, which opens the voice session.
+        EQUALS(run([&] {
+            return talker.microphone.IsRunning();
+        }), true);
         // The key is up: nothing but the command can open the gate.
         EQUALS(rig.Call("voice.audio.speak", {{"seconds", 1.5}})["result"].value("frames", 0), 75);
         EQUALS(rig.Call("voice.audio.set", {{"mode", "pushToTalk"}})["ok"].get<bool>(), false);
