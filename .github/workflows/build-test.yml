@@ -181,9 +181,11 @@ jobs:
         shell: bash
         run: |
           cmake --build build --target FrameworkDevtoolsHost
-          host="${GITHUB_WORKSPACE}/build/bin/FrameworkDevtoolsHost"
-          if command -v cygpath >/dev/null 2>&1; then host="$(cygpath -m "$host").exe"; fi
-          test -x "$host"
+          # The directory alone: cygpath may add the .exe to a program's path itself.
+          bin="${GITHUB_WORKSPACE}/build/bin"
+          if command -v cygpath >/dev/null 2>&1; then bin="$(cygpath -m "$bin")"; fi
+          host="${bin}/FrameworkDevtoolsHost${{ runner.os == 'Windows' && '.exe' || '' }}"
+          ls -l "$host"
           cd tools/fwdev-mcp
           npm ci
           FW_DEVTOOLS_HOST="$host" npm test

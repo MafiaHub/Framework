@@ -119,12 +119,13 @@ MODULE(server_inspection, {
         EQUALS(server.ticks, held);
         EQUALS(ServerInspectionTest::Call(server, "script.eval", {{"name", "demo"}, {"code", "1"}})["ok"].get<bool>(), true);
         ServerInspectionTest::Call(server, "tick.step", {{"count", 3}});
-        ServerPacketThreadTest::PumpFor(server, {}, std::chrono::milliseconds(200));
+        EQUALS(ServerPacketThreadTest::Pump(server, {}, [&] { return server.ticks >= held + 3; }), true);
+        // And no further.
+        ServerPacketThreadTest::PumpFor(server, {}, std::chrono::milliseconds(150));
         EQUALS(server.ticks, held + 3);
         EQUALS(ServerInspectionTest::Call(server, "tick.stats")["result"]["paused"].get<bool>(), true);
         ServerInspectionTest::Call(server, "tick.resume");
-        ServerPacketThreadTest::PumpFor(server, {}, std::chrono::milliseconds(100));
-        GREATER(server.ticks, held + 3);
+        EQUALS(ServerPacketThreadTest::Pump(server, {}, [&] { return server.ticks > held + 3; }), true);
         const auto timing = ServerInspectionTest::Call(server, "timing.systems")["result"];
         EQUALS(timing["systems"].empty(), false);
     });
