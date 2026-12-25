@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -56,7 +57,11 @@ Events.on('brokenLater', async () => { throw new Error('rejected later'); });
             static const std::vector<std::string> lanes {"models"};
             return lanes;
         }
+        bool broken = false;
         bool NormalizeEntry(std::string_view, std::string_view, std::string_view raw, std::string &out, std::string &) const override {
+            if (broken) {
+                throw std::runtime_error("this policy is broken");
+            }
             out = raw;
             return true;
         }
@@ -182,10 +187,59 @@ MODULE(server_inspection, {
         if (!server.started) {
             break;
         }
+        const auto offered = ServerInspectionTest::Call(server, "delivery.offer")["result"]["resources"];
+        EQUALS(offered.size(), size_t {1});
         std::filesystem::remove(server.root / "resources" / "demo" / "client.js");
         const auto refreshed = ServerInspectionTest::Call(server, "delivery.refresh")["result"];
         EQUALS(refreshed["changed"].empty() && refreshed["failed"].size() == 1, true);
         EQUALS(refreshed["failed"].size() == 1 && refreshed["failed"][0]["name"] == "demo" && !refreshed["failed"][0]["error"].get<std::string>().empty(), true);
+        // Whoever connects now still gets the last one that could be built.
+        const auto kept = ServerInspectionTest::Call(server, "delivery.offer")["result"]["resources"];
+        EQUALS(kept.size() == 1 && kept[0]["package"] == offered[0]["package"] && kept[0]["package"].is_object(), true);
+    });
+
+    IT("tells clients nothing of a resource that failed and has no package left to give", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        const auto policy     = std::make_shared<ServerInspectionTest::ModelsPolicy>();
+        server.devtools       = true;
+        server.assetPakPolicy = policy;
+        server.clientScript   = "console.log('first');";
+        EQUALS(server.Start("fw_devtools_unsent", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        const auto resource = server.root / "resources" / "demo";
+        std::filesystem::create_directories(resource / "models");
+        std::ofstream(resource / "models" / "a.bin") << "a model";
+        std::filesystem::remove(resource / "client.js");
+        for (const auto &entry : std::filesystem::directory_iterator(server.root / ".packages")) {
+            std::filesystem::remove(entry.path());
+        }
+        const auto refreshed = ServerInspectionTest::Call(server, "delivery.refresh")["result"];
+        EQUALS(refreshed["changed"].empty() && refreshed["failed"].size() == 1, true);
+    });
+
+    IT("does not take asset paks that could not be built for asset paks that are gone", {
+        const DevtoolsTest::PrivateDirectory directory;
+        ServerInspectionTest::Server server;
+        const auto policy     = std::make_shared<ServerInspectionTest::ModelsPolicy>();
+        server.devtools       = true;
+        server.assetPakPolicy = policy;
+        EQUALS(server.Start("fw_devtools_broken_paks", ServerInspectionTest::kScript), true);
+        if (!server.started) {
+            break;
+        }
+        const auto models = server.root / "resources" / "demo" / "models";
+        std::filesystem::create_directories(models);
+        std::ofstream(models / "a.bin") << "a model";
+        EQUALS(ServerInspectionTest::Call(server, "delivery.refresh")["result"]["changed"].size(), size_t {1});
+        for (const auto &entry : std::filesystem::directory_iterator(server.root / ".packages")) {
+            std::filesystem::remove(entry.path());
+        }
+        policy->broken       = true;
+        const auto refreshed = ServerInspectionTest::Call(server, "delivery.refresh")["result"];
+        EQUALS(refreshed["stopped"].empty() && refreshed["changed"].empty() && refreshed["failed"].size() == 1, true);
     });
 
     IT("has clients stop a resource that ships nothing any more", {
@@ -385,6 +439,7 @@ MODULE(server_inspection, {
             return client.disconnected && server.disconnects.load() == 1;
         }), true);
         EQUALS(call("net.clients")["result"]["clients"].empty(), true);
+        EQUALS(call("voice.players")["result"]["players"].empty(), true);
         const auto log = call("events.query", {{"kinds", {"player."}}, {"player", guid}})["result"]["events"];
         std::string kinds;
         for (const auto &event : log) {
@@ -439,7 +494,6 @@ MODULE(server_inspection, {
         ServerInspectionTest::Server server;
         server.devtools = true;
         EQUALS(server.Start("fw_devtools_shutdown", ServerInspectionTest::kScript), true);
-        EQUALS(call("voice.players")["result"]["players"].empty(), true);
         if (!server.started) {
             break;
         }

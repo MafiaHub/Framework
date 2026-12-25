@@ -46,7 +46,7 @@ namespace Framework::Integrations::Server {
                     {"rateLimited", stats->rateLimited.load()}, {"badIdentity", stats->badIdentity.load()}};
             }});
 
-        registry.Add({"delivery.offer", "What a client that connects now is told to download: each resource's package (hash and bytes; null when it has none, or packaging it failed) and asset paks, and the bytes in all.", Framework::Devtools::ObjectSchema(), Affinity::Script,
+        registry.Add({"delivery.offer", "What a client that connects now is told to download: each resource's package (hash and bytes; null when it has none, or it could never be packaged) and asset paks, and the bytes in all.", Framework::Devtools::ObjectSchema(), Affinity::Script,
             Effect::Reads, [offer = sources.offer](const nlohmann::json &) -> nlohmann::json {
                 nlohmann::json resources = nlohmann::json::array();
                 uint64_t total           = 0;

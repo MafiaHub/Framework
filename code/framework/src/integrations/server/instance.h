@@ -424,10 +424,12 @@ namespace Framework::Integrations::Server {
         // Everything built and served again; clients are told about `restarted` and whatever else changed.
         ClientRepublish RepublishEverything(const std::string &restarted = {});
         void FinishRepublish(const std::string &name, ClientPublish built);
-        // Tell connected clients a resource's files changed. Only after they are served.
-        void AnnounceResourceRefresh(const std::string &name);
-        // While everything is published again: what each resource's paks were before, to put back for a
-        // resource whose paks could not be rebuilt. Empty otherwise.
+        // Tell connected clients a resource's files changed. Only after they are served. False when there is nothing to
+        // tell: no client files, or none that could be packaged.
+        bool AnnounceResourceRefresh(const std::string &name);
+        // While everything is published again: what each resource's package and paks were before, to put back for a
+        // resource whose own could not be rebuilt. Empty otherwise.
+        std::unordered_map<std::string, std::pair<std::string, uint64_t>> _packagesBefore; // hash, size
         std::unordered_map<std::string, std::vector<Framework::Networking::RPC::AssetPakInfo>> _assetPaksBefore;
         // Resources being rebuilt in the background, and those that changed again meanwhile.
         std::unordered_set<std::string> _publishing;

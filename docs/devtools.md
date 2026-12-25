@@ -108,7 +108,7 @@ Servers also have:
 | `admission.list`, `admission.stats` | R | who `playerConnecting` handlers still decide on; how requests ended |
 | `admission.refuse` | | refuse one that waits |
 | `delivery.offer`, `delivery.peers` | R | what clients are told to download; how each one's download goes |
-| `delivery.refresh` | | package the resources again, and have clients reload what changed; says what failed |
+| `delivery.refresh` | | package the resources again, and have clients reload what changed; says what failed, which is offered as it was |
 | `chat.status` | R | lines and commands received |
 | `chat.broadcast` | | show everyone a line |
 | `voice.players` | R | who is heard by whom |

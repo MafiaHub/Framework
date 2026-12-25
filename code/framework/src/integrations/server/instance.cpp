@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include "core_modules.h"
 
@@ -1336,10 +1337,14 @@ namespace Framework::Integrations::Server {
             }
         }
 
+        // Kept aside, not dropped: a resource that cannot be rebuilt below goes on serving these.
+        _packagesBefore.clear();
+        for (const auto &[name, hash] : _packageHashes) {
+            _packagesBefore[name] = {hash, _packageSizes.at(name)};
+        }
         _packageHashes.clear();
         _packageSizes.clear();
         _servedFiles.clear();
-        // Kept aside, not dropped: a resource whose paks cannot be rebuilt below goes on serving these.
         _assetPaksBefore = std::move(_assetPaks);
         _assetPaks.clear();
 
@@ -1384,6 +1389,7 @@ namespace Framework::Integrations::Server {
             }
         }
         _assetPaksBefore.clear();
+        _packagesBefore.clear();
         // A rebuild still on its way was planned against the set this one just replaced.
         _publishAgain.insert(_publishing.begin(), _publishing.end());
 
@@ -1475,6 +1481,11 @@ namespace Framework::Integrations::Server {
             if (!package.built || !CommitClientPackage(package)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not package client resource '{}': {}", name, package.error);
                 failure = package.error;
+                std::error_code code;
+                if (const auto before = _packagesBefore.find(name); before != _packagesBefore.end() && std::filesystem::is_regular_file(package.served, code)) {
+                    _servedFiles[name + Framework::Utils::Package::kExtension] = package.served;
+                    std::tie(_packageHashes[name], _packageSizes[name])        = before->second;
+                }
             }
             else {
                 _servedFiles[name + Framework::Utils::Package::kExtension] = package.served;
@@ -1556,11 +1567,14 @@ namespace Framework::Integrations::Server {
                 outcome.changed.push_back(name);
             }
         }
-        // One that shipped nothing but asset paks, and has none left. One that could not be packaged is no such: its
+        const auto failed = [&outcome](const std::string &name) {
+            return std::ranges::contains(outcome.failed, name, &ClientRepublish::Failure::name);
+        };
+        // One that shipped nothing but asset paks, and has none left. One that could not be built is no such: its
         // clients keep what they have.
         for (const auto &[name, files] : before) {
             const auto *resource = manager->GetResource(name);
-            if (name != restarted && !after.contains(name) && !resource->GetManifest().GetMafiaHubConfig().HasClientContent()) {
+            if (name != restarted && !after.contains(name) && !failed(name) && !resource->GetManifest().GetMafiaHubConfig().HasClientContent()) {
                 SendResourceStop(*resource);
                 outcome.stopped.push_back(name);
             }
@@ -1568,9 +1582,9 @@ namespace Framework::Integrations::Server {
         if (!restarted.empty()) {
             outcome.changed.insert(outcome.changed.begin(), restarted);
         }
-        for (const std::string &name : outcome.changed) {
-            AnnounceResourceRefresh(name);
-        }
+        std::erase_if(outcome.changed, [this](const std::string &name) {
+            return !AnnounceResourceRefresh(name);
+        });
         return outcome;
     }
 
@@ -1698,22 +1712,22 @@ namespace Framework::Integrations::Server {
         RepublishClientResource(resource->GetName());
     }
 
-    void Instance::AnnounceResourceRefresh(const std::string &name) {
+    bool Instance::AnnounceResourceRefresh(const std::string &name) {
         const auto *resource = _scriptingModule ? _scriptingModule->GetResourceManager()->GetResource(name) : nullptr;
         const auto net       = _networkingEngine ? _networkingEngine->GetNetworkServer() : nullptr;
         if (!resource || !net) {
-            return;
+            return false;
         }
 
         // Only resources with a client entry point or asset paks need a client-side refresh.
         const bool scripts = resource->GetManifest().GetMafiaHubConfig().HasClientContent();
         const bool assets  = _assetPaks.contains(resource->GetName());
         if (!scripts && !assets) {
-            return;
+            return false;
         }
         if (scripts && !_packageHashes.contains(resource->GetName())) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Not broadcasting refresh of '{}': packaging failed", name);
-            return;
+            return false;
         }
 
         Framework::Networking::RPC::ResourceRefresh refresh;
@@ -1721,6 +1735,7 @@ namespace Framework::Integrations::Server {
         net->BroadcastRPC(refresh);
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Broadcasting hot-reload of resource '{}' to clients", name);
+        return true;
     }
 
     void Instance::BroadcastResourceStop(const std::string &name) {
