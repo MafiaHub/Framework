@@ -115,10 +115,11 @@ without its check. `"errorBehavior": "restart"` starts it again after an
 error or a limit, but not after `process.exit()`. Keep what must always hold (a
 password, a ban list) in the server itself.
 
-The gate **fails closed**. Decisions are applied once per server tick, never
-from inside the script call. `connection.update(message)` shows the player one
-line and restarts both the gate's timeout and MafiaNet's session timeout, so a
-queue that keeps its players informed is never timed out.
+For a request that a handler was asked about, the gate **fails closed**: an
+error, a rejection or no answer refuses the player. Decisions are applied once
+per server tick, never from inside the script call. `connection.update(message)`
+shows the player one line and restarts both the gate's timeout and MafiaNet's
+session timeout, so a queue that keeps its players informed is never timed out.
 
 MafiaNet keeps a waiting request 15 s longer than the gate's timeout, so the
 player always reads the gate's reason rather than a silent drop. The client

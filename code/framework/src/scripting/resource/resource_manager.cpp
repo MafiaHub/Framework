@@ -1575,30 +1575,30 @@ namespace Framework::Scripting {
     }
 
     void ResourceManager::ProcessScheduledRestarts() {
-        std::vector<ScheduledRestart> dueRestarts;
-
-        {
-            std::scoped_lock lock(_scheduledRestartsMutex);
-            auto now = std::chrono::system_clock::now();
-
-            auto it = std::remove_if(_scheduledRestarts.begin(), _scheduledRestarts.end(), [&now, &dueRestarts](const ScheduledRestart &sr) {
-                if (sr.scheduledTime <= now) {
-                    dueRestarts.push_back(sr);
-                    return true;
+        // Each leaves the list only when its turn comes, so that a stop while an earlier one starts still cancels it.
+        // Those scheduled meanwhile are due after `now`.
+        const auto now = std::chrono::system_clock::now();
+        while (true) {
+            std::string name;
+            {
+                std::scoped_lock lock(_scheduledRestartsMutex);
+                const auto due = std::ranges::find_if(_scheduledRestarts, [&now](const ScheduledRestart &restart) {
+                    return restart.scheduledTime <= now;
+                });
+                if (due == _scheduledRestarts.end()) {
+                    return;
                 }
-                return false;
-            });
-            _scheduledRestarts.erase(it, _scheduledRestarts.end());
-        }
+                name = std::move(due->resourceName);
+                _scheduledRestarts.erase(due);
+            }
 
-        for (const auto &sr : dueRestarts) {
             // Started some other way since: restarting it again would only take its dependents down a second time.
-            if (!IsResourceRunning(sr.resourceName)) {
-                if (const auto restarted = RestartResource(sr.resourceName); !restarted) {
-                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Scheduled restart of resource '{}' failed: {}", sr.resourceName, restarted.GetError());
+            if (!IsResourceRunning(name)) {
+                if (const auto restarted = RestartResource(name); !restarted) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Scheduled restart of resource '{}' failed: {}", name, restarted.GetError());
                 }
             }
-            if (IsResourceRunning(sr.resourceName)) {
+            if (IsResourceRunning(name)) {
                 continue;
             }
             // An error while it was starting may have scheduled the next attempt: its dependents wait for that one.
@@ -1606,11 +1606,11 @@ namespace Framework::Scripting {
             {
                 std::scoped_lock lock(_scheduledRestartsMutex);
                 scheduledAgain = std::ranges::any_of(_scheduledRestarts, [&](const ScheduledRestart &next) {
-                    return next.resourceName == sr.resourceName;
+                    return next.resourceName == name;
                 });
             }
             if (!scheduledAgain) {
-                DropAwaitingRestart(sr.resourceName);
+                DropAwaitingRestart(name);
             }
         }
     }

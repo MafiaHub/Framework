@@ -811,6 +811,40 @@ MODULE(resource_isolation, {
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
+    IT("keeps down a resource that a start listener stops while both were due to restart", {
+        TestManagerHelper::Cleanup();
+        TestManagerHelper::CreateTestResource("sooner", R"({"name":"sooner","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("sooner", "main.js", "__record('soonerLoads', __recorded('soonerLoads') + 1);");
+        TestManagerHelper::CreateTestResource("later", R"({"name":"later","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("later", "main.js", "__record('laterLoads', __recorded('laterLoads') + 1);");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 2u);
+        EQUALS((bool)manager.StartResource("sooner"), true);
+        EQUALS((bool)manager.StartResource("later"), true);
+
+        manager.HandleResourceRuntimeError("sooner", "sooner fixture");
+        manager.HandleResourceRuntimeError("later", "later fixture");
+        manager.AddOnResourceStarted([&manager](const std::string &name) {
+            if (name == "sooner") {
+                static_cast<void>(manager.StopResource("later"));
+            }
+        });
+        // Past the second both wait for, so that one call finds both due.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        manager.ProcessScheduledRestarts();
+        EQUALS(manager.IsResourceRunning("sooner"), true);
+        EQUALS(manager.IsResourceRunning("later"), false);
+        EQUALS(TestManagerHelper::RecordedValue("laterLoads"), 0);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
     IT("brings the dependents back with a resource started by hand before its scheduled restart, and does not restart it again", {
         TestManagerHelper::Cleanup();
         TestManagerHelper::CreateTestResource("early", R"({"name":"early","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
