@@ -516,7 +516,6 @@ namespace Framework::Scripting {
             return ResourceOperationResult::Ok({std::string(name)});
         }
 
-        resource->_keptDown = false;
         if (std::ranges::contains(_startChain, name)) {
             std::string chain;
             for (const auto &link : _startChain) {
@@ -524,6 +523,8 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Dependency cycle: " + chain + std::string(name));
         }
+        // Not by a start refused above: the one under way holds to the stop.
+        resource->_keptDown = false;
         _startChain.emplace_back(name);
         // Unwinds on every return below, and there are many.
         struct ChainGuard {
@@ -566,6 +567,9 @@ namespace Framework::Scripting {
         }
         if (resource->_keptDown) {
             return ResourceOperationResult("Resource was stopped while starting: " + std::string(name));
+        }
+        if (GetDependencies(name) != deps) {
+            return ResourceOperationResult("Dependencies changed while starting: " + std::string(name));
         }
 
         // A runtime error marks Error before StopResource can retire the
@@ -768,6 +772,10 @@ namespace Framework::Scripting {
     ResourceOperationResult ResourceManager::RestartResource(std::string_view name) {
         // Starts and frees runtimes: from another thread, only with the script thread out of them.
         const RuntimeEntry entry;
+        // Its start would be refused, after the stop had ended the one under way.
+        if (!IsResourceRunning(name) && std::ranges::contains(_startChain, name)) {
+            return ResourceOperationResult("Resource is starting: " + std::string(name));
+        }
         // Evict the resource's modules between stop and start: in a shared
         // runtime a plain stop+start would re-run against stale caches and not
         // reload code. See docs/resource_hot_reload.md.
@@ -874,6 +882,10 @@ namespace Framework::Scripting {
             if (newName != oldName && _resources.count(newName) > 0) {
                 return ResourceOperationResult("Rename '" + oldName + "' -> '" + newName + "' collides with an existing resource");
             }
+            // A refresh is no start: one that was stopped stays so.
+            if (const auto it = _resources.find(oldName); it != _resources.end() && it->second) {
+                reparsed->_keptDown = it->second->_keptDown;
+            }
             if (newName != oldName) {
                 _resources.erase(oldName);
             }
@@ -935,6 +947,9 @@ namespace Framework::Scripting {
             if (newName != name && _resources.count(newName) > 0) {
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Skipping rename '{}' -> '{}': name already in use", name, newName);
                 continue;
+            }
+            if (const auto it = _resources.find(name); it != _resources.end() && it->second) {
+                reparsed->_keptDown = it->second->_keptDown;
             }
             if (newName != name) {
                 _resources.erase(name);
