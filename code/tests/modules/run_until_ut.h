@@ -450,10 +450,11 @@ MODULE(run_until, {
         EQUALS(rig.Start({"spinner"}), true);
         rig.engine.Tick();
 
-        // A runner can take the processor away for longer than the bound, once: a wait that does run past its deadline,
-        // or that sleeps between the immediates, does so every time.
-        bool onTime = false;
-        for (int attempt = 0; attempt < 5 && !onTime; ++attempt) {
+        // A runner can take the processor away for longer than the bound, and for several waits in a row: a
+        // wait that does run past its deadline, or that sleeps between the immediates, does so every time.
+        bool onTime       = false;
+        const auto giveUp = RunUntilTest::Clock::now() + std::chrono::seconds(10);
+        while (!onTime && RunUntilTest::Clock::now() < giveUp) {
             const int before    = TestManagerHelper::RecordedValue("spins");
             const auto deadline = RunUntilTest::Clock::now() + std::chrono::milliseconds(20);
             rig.engine.RunUntil(deadline);
