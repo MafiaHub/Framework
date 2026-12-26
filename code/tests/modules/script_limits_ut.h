@@ -311,6 +311,22 @@ MODULE(script_limits, {
         EQUALS(rig.TimesReported("a script ran for more than 400 ms"), 1);
     });
 
+    IT("fails the start of a resource that reaches a limit while another one's handler of it is awaited", {
+        TestManagerHelper::Cleanup();
+        // Its own start is over: only the greeter, whose promise the limit does not touch, keeps it waiting.
+        ScriptLimitsTest::WriteManifest("greeted", "restart", std::string(ScriptLimitsTest::kSpin) + "setTimeout(() => spin(3000), 5);");
+        ResourceIsolationTest::WriteResource("greeter", "Events.on('resourceStart', async (name) => { if (name === 'greeted') await new Promise((resolve) => setTimeout(resolve, 800)); });");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+        EQUALS(rig.Start("greeter"), true);
+        EQUALS(rig.Start("greeted"), false);
+        EQUALS(rig.manager->GetResourceState("greeted") == Framework::Scripting::ResourceState::Error, true);
+        EQUALS(rig.engine.GetResourceRuntime("greeted") == nullptr, true);
+        EQUALS(rig.Reported("a script ran for more than 400 ms"), true);
+        // Failing to start is no reason to restart it.
+        EQUALS(rig.TickUntil([&] { return rig.manager->IsResourceRunning("greeted"); }, 1500), false);
+        EQUALS(rig.manager->IsResourceRunning("greeter"), true);
+    });
+
     IT("stops a resource whose own error text never ends, while it waits for another to stop", {
         TestManagerHelper::Cleanup();
         // Its handler's error reaches the wait as an error of the class it put in AggregateError's place.

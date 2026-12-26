@@ -535,10 +535,15 @@ namespace Framework::Scripting {
         } chainGuard {_startChain};
 
         // Start dependencies first
-        auto deps = GetDependencies(name);
-        for (const auto &depName : deps) {
-            const bool optional = IsDependencyOptional(name, depName);
-
+        const auto dependencies = [&] {
+            std::map<std::string, bool> optionalByName;
+            for (const auto &depName : GetDependencies(name)) {
+                optionalByName[depName] = IsDependencyOptional(name, depName);
+            }
+            return optionalByName;
+        };
+        const auto deps = dependencies();
+        for (const auto &[depName, optional] : deps) {
             // ValidateDependencies already let this one through; recursing would undo that with "Resource not found".
             if (!HasResource(depName) && (optional || _config.warnOnMissingDependency)) {
                 continue;
@@ -568,7 +573,7 @@ namespace Framework::Scripting {
         if (resource->_keptDown) {
             return ResourceOperationResult("Resource was stopped while starting: " + std::string(name));
         }
-        if (GetDependencies(name) != deps) {
+        if (dependencies() != deps) {
             return ResourceOperationResult("Dependencies changed while starting: " + std::string(name));
         }
 
@@ -639,8 +644,14 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Resource was replaced while starting: " + std::string(name));
         }
-        if (startLifecycle.status != LifecyclePromiseStatus::Fulfilled) {
-            error = startLifecycle.status == LifecyclePromiseStatus::TimedOut ? "resourceStart timed out after " + std::to_string(std::max(_config.resourceStartTimeoutMs, 1)) + "ms" : "resourceStart rejected: " + startLifecycle.error;
+        // Its runtime can end during a wait for another resource's handler, which fulfills the promise all the same.
+        const std::string ended = _jsEngine && !resource->_keptDown ? _jsEngine->WhyResourceRuntimeEnded(std::string(name)) : "";
+        if (startLifecycle.status != LifecyclePromiseStatus::Fulfilled || !ended.empty()) {
+            switch (startLifecycle.status) {
+            case LifecyclePromiseStatus::TimedOut: error = "resourceStart timed out after " + std::to_string(std::max(_config.resourceStartTimeoutMs, 1)) + "ms"; break;
+            case LifecyclePromiseStatus::Rejected: error = "resourceStart rejected: " + startLifecycle.error; break;
+            case LifecyclePromiseStatus::Fulfilled: error = "Its runtime ended while it was starting: " + ended; break;
+            }
             CleanupResourceRuntime(*resource, name);
             resource->SetError(error);
             FireOnScriptError(std::string(name), error);

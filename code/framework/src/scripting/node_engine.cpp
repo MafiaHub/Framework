@@ -1205,6 +1205,14 @@ namespace Framework::Scripting {
         return true;
     }
 
+    std::string NodeEngine::WhyResourceRuntimeEnded(const std::string &resourceName) const {
+        const auto it = _resourceRuntimes.find(resourceName);
+        if (it == _resourceRuntimes.end() || !it->second->exited) {
+            return {};
+        }
+        return it->second->limitReached.empty() ? "it called process.exit()" : it->second->limitReached;
+    }
+
     void NodeEngine::DestroyResourceRuntime(const std::string &resourceName) {
         const auto it = _resourceRuntimes.find(resourceName);
         if (it == _resourceRuntimes.end()) {

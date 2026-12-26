@@ -1062,6 +1062,36 @@ MODULE(resource_isolation, {
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
+    IT("does not start a resource whose missing optional dependency became required while it started", {
+        TestManagerHelper::Cleanup();
+        // Its entry point throws: an optional dependency that does not start.
+        TestManagerHelper::CreateTestResource("base", R"({"name":"base","version":"1.0.0","mafiahub":{"server":"main.js"}})");
+        TestManagerHelper::CreateTestScript("base", "main.js", "throw new Error('base fixture');");
+        TestManagerHelper::CreateTestResource("leaf", R"({"name":"leaf","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"base","optional":true}]}})");
+        TestManagerHelper::CreateTestScript("leaf", "main.js", "");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 2u);
+        bool refreshed = false;
+        manager.AddOnResourceError([&](const std::string &name, const std::string &) {
+            if (name == "base" && !refreshed) {
+                TestManagerHelper::CreateTestResource("leaf", R"({"name":"leaf","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"base"}]}})");
+                refreshed = static_cast<bool>(manager.RefreshResource("leaf"));
+            }
+        });
+        EQUALS((bool)manager.StartResource("leaf"), false);
+        EQUALS(refreshed, true);
+        EQUALS(manager.IsResourceRunning("leaf"), false);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
+
     IT("keeps down a dependent that a start listener stops while the others come back", {
         TestManagerHelper::Cleanup();
         TestManagerHelper::CreateTestResource("base", R"({"name":"base","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");

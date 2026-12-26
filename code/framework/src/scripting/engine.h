@@ -93,6 +93,12 @@ namespace Framework::Scripting {
         // at the next tick instead.
         virtual void DestroyResourceRuntime(const std::string &resourceName) {}
 
+        // Why the resource's runtime ended by itself, at a limit or in process.exit(), while it waits to be destroyed.
+        // Empty for one that can still run.
+        virtual std::string WhyResourceRuntimeEnded(const std::string &resourceName) const {
+            return {};
+        }
+
         // Run one of a resource's script files in its runtime.
         virtual bool ExecuteResourceFile(const std::string &resourceName, std::string_view filepath) {
             return ExecuteFile(filepath);
