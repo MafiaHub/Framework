@@ -380,6 +380,12 @@ namespace Framework::Scripting {
         bool ScheduleAutoRestart(const std::string &resourceName);
 
         /**
+         * Forget the auto-restart a resource is waiting for, if any.
+         * @param name Name of the resource
+         */
+        void CancelScheduledRestart(std::string_view name);
+
+        /**
          * Process scheduled restart tasks.
          */
         void ProcessScheduledRestarts();

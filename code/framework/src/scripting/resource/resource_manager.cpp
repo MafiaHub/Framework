@@ -640,6 +640,9 @@ namespace Framework::Scripting {
 
         // Its restart attempts are not cleared but age out, so one that keeps failing soon after it starts stops being restarted.
         resource->SetLoadTimestamp();
+        // It is back, whoever started it: a restart still waiting would undo a later stop. Before the listeners, whose
+        // errors can schedule the next one.
+        CancelScheduledRestart(name);
 
         FireOnResourceStarted(std::string(name));
         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Started JS resource: {}", name);
@@ -662,12 +665,7 @@ namespace Framework::Scripting {
         if (!resource->IsRunning()) {
             // Stopping one that is down already keeps it down, even when it, or what it depends on, was to restart after
             // an error.
-            {
-                std::scoped_lock lock(_scheduledRestartsMutex);
-                std::erase_if(_scheduledRestarts, [&](const ScheduledRestart &restart) {
-                    return restart.resourceName == name;
-                });
-            }
+            CancelScheduledRestart(name);
             for (auto &[_, dependents] : _dependentsAwaitingRestart) {
                 std::erase(dependents, name);
             }
@@ -1567,6 +1565,13 @@ namespace Framework::Scripting {
 
         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Scheduled restart for {} in {}ms", resourceName, backoffMs);
         return true;
+    }
+
+    void ResourceManager::CancelScheduledRestart(std::string_view name) {
+        std::scoped_lock lock(_scheduledRestartsMutex);
+        std::erase_if(_scheduledRestarts, [&](const ScheduledRestart &restart) {
+            return restart.resourceName == name;
+        });
     }
 
     void ResourceManager::ProcessScheduledRestarts() {

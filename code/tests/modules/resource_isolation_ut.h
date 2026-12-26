@@ -781,6 +781,36 @@ MODULE(resource_isolation, {
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
+    IT("keeps down a resource started by hand and stopped again before its scheduled restart", {
+        TestManagerHelper::Cleanup();
+        TestManagerHelper::CreateTestResource("recalled", R"({"name":"recalled","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("recalled", "main.js", "__record('recalledLoads', __recorded('recalledLoads') + 1);");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 1u);
+        EQUALS((bool)manager.StartResource("recalled"), true);
+
+        manager.HandleResourceRuntimeError("recalled", "recalled fixture");
+        EQUALS((bool)manager.StartResource("recalled"), true);
+        EQUALS((bool)manager.StopResource("recalled"), true);
+        // Past the second its restart waits for.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        while (std::chrono::steady_clock::now() < deadline) {
+            manager.ProcessScheduledRestarts();
+            engine.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EQUALS(manager.IsResourceRunning("recalled"), false);
+        EQUALS(TestManagerHelper::RecordedValue("recalledLoads"), 1);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
     IT("brings the dependents back with a resource started by hand before its scheduled restart, and does not restart it again", {
         TestManagerHelper::Cleanup();
         TestManagerHelper::CreateTestResource("early", R"({"name":"early","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
