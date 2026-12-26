@@ -660,7 +660,14 @@ namespace Framework::Scripting {
         }
 
         if (!resource->IsRunning()) {
-            // Stopping one that is down already keeps it down, even when what it depends on restarts after an error.
+            // Stopping one that is down already keeps it down, even when it, or what it depends on, was to restart after
+            // an error.
+            {
+                std::scoped_lock lock(_scheduledRestartsMutex);
+                std::erase_if(_scheduledRestarts, [&](const ScheduledRestart &restart) {
+                    return restart.resourceName == name;
+                });
+            }
             for (auto &[_, dependents] : _dependentsAwaitingRestart) {
                 std::erase(dependents, name);
             }

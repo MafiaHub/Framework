@@ -111,8 +111,9 @@ and the request waits for all of them:
 A resource that is not running has no handlers. When the one that checks
 connections stops, on an uncaught error, `process.exit()` or a limit
 (`docs/scripting_resource_isolation.md`), requests made after that are admitted
-without its check. Give it `"errorBehavior": "restart"`, and keep what must
-always hold (a password, a ban list) in the server itself.
+without its check. `"errorBehavior": "restart"` starts it again after an
+error or a limit, but not after `process.exit()`. Keep what must always hold (a
+password, a ban list) in the server itself.
 
 The gate **fails closed**. Decisions are applied once per server tick, never
 from inside the script call. `connection.update(message)` shows the player one
