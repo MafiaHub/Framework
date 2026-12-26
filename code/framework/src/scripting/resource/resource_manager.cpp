@@ -580,6 +580,7 @@ namespace Framework::Scripting {
         // Which of those it requires went down after they were started: stops only take down dependents that run. When
         // that one is to restart, this one waits for it as its running dependents do.
         const auto lostDependency = [&]() -> std::string {
+            std::string first;
             for (const auto &[depName, optional] : deps) {
                 if (optional || IsResourceRunning(depName) || (!HasResource(depName) && _config.warnOnMissingDependency)) {
                     continue;
@@ -587,9 +588,11 @@ namespace Framework::Scripting {
                 if (IsRestartScheduled(depName)) {
                     AwaitRestart(depName, {std::string(name)});
                 }
-                return depName;
+                if (first.empty()) {
+                    first = depName;
+                }
             }
-            return {};
+            return first;
         };
         if (const std::string lost = lostDependency(); !lost.empty()) {
             return ResourceOperationResult("Dependency '" + lost + "' stopped while starting: " + std::string(name));
