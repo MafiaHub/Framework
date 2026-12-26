@@ -577,6 +577,24 @@ namespace Framework::Scripting {
             return ResourceOperationResult("Dependencies changed while starting: " + std::string(name));
         }
 
+        // Which of those it requires went down after they were started: stops only take down dependents that run. When
+        // that one is to restart, this one waits for it as its running dependents do.
+        const auto lostDependency = [&]() -> std::string {
+            for (const auto &[depName, optional] : deps) {
+                if (optional || IsResourceRunning(depName) || (!HasResource(depName) && _config.warnOnMissingDependency)) {
+                    continue;
+                }
+                if (IsRestartScheduled(depName)) {
+                    AwaitRestart(depName, {std::string(name)});
+                }
+                return depName;
+            }
+            return {};
+        };
+        if (const std::string lost = lostDependency(); !lost.empty()) {
+            return ResourceOperationResult("Dependency '" + lost + "' stopped while starting: " + std::string(name));
+        }
+
         // A runtime error marks Error before StopResource can retire the
         // runtime; its non-running guard leaves that runtime alive. Drop it
         // before recovery so Node cannot reuse its cached entry point, timers,
@@ -644,14 +662,23 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Resource was replaced while starting: " + std::string(name));
         }
-        // Its runtime can end during a wait for another resource's handler, which fulfills the promise all the same.
-        const std::string ended = _jsEngine && !resource->_keptDown ? _jsEngine->WhyResourceRuntimeEnded(std::string(name)) : "";
-        if (startLifecycle.status != LifecyclePromiseStatus::Fulfilled || !ended.empty()) {
-            switch (startLifecycle.status) {
-            case LifecyclePromiseStatus::TimedOut: error = "resourceStart timed out after " + std::to_string(std::max(_config.resourceStartTimeoutMs, 1)) + "ms"; break;
-            case LifecyclePromiseStatus::Rejected: error = "resourceStart rejected: " + startLifecycle.error; break;
-            case LifecyclePromiseStatus::Fulfilled: error = "Its runtime ended while it was starting: " + ended; break;
+        error.clear();
+        if (startLifecycle.status == LifecyclePromiseStatus::TimedOut) {
+            error = "resourceStart timed out after " + std::to_string(std::max(_config.resourceStartTimeoutMs, 1)) + "ms";
+        }
+        else if (startLifecycle.status == LifecyclePromiseStatus::Rejected) {
+            error = "resourceStart rejected: " + startLifecycle.error;
+        }
+        else if (!resource->_keptDown) {
+            // During the wait its runtime can end, or a dependency stop, and the promise is fulfilled all the same.
+            if (const std::string ended = _jsEngine ? _jsEngine->WhyResourceRuntimeEnded(std::string(name)) : ""; !ended.empty()) {
+                error = "Its runtime ended while it was starting: " + ended;
             }
+            else if (const std::string lost = _config.cascadeStopDependents ? lostDependency() : ""; !lost.empty()) {
+                error = "Its dependency '" + lost + "' stopped while it was starting";
+            }
+        }
+        if (!error.empty()) {
             CleanupResourceRuntime(*resource, name);
             resource->SetError(error);
             FireOnScriptError(std::string(name), error);
@@ -1637,6 +1664,13 @@ namespace Framework::Scripting {
         });
     }
 
+    bool ResourceManager::IsRestartScheduled(std::string_view name) const {
+        std::scoped_lock lock(_scheduledRestartsMutex);
+        return std::ranges::any_of(_scheduledRestarts, [&](const ScheduledRestart &restart) {
+            return restart.resourceName == name;
+        });
+    }
+
     void ResourceManager::ProcessScheduledRestarts() {
         // Each leaves the list only when its turn comes, so that a stop while an earlier one starts still cancels it.
         // Those scheduled meanwhile are due after `now`.
@@ -1668,14 +1702,7 @@ namespace Framework::Scripting {
                 continue;
             }
             // An error while it was starting may have scheduled the next attempt: its dependents wait for that one.
-            bool scheduledAgain = false;
-            {
-                std::scoped_lock lock(_scheduledRestartsMutex);
-                scheduledAgain = std::ranges::any_of(_scheduledRestarts, [&](const ScheduledRestart &next) {
-                    return next.resourceName == name;
-                });
-            }
-            if (!scheduledAgain) {
+            if (!IsRestartScheduled(name)) {
                 DropAwaitingRestart(name);
             }
         }

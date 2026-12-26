@@ -1092,6 +1092,38 @@ MODULE(resource_isolation, {
         TestManagerHelper::Cleanup();
     });
 
+    IT("does not start a resource when one of its dependencies stops while the next one starts", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("base", "");
+        ResourceIsolationTest::WriteResource("extra", "");
+        TestManagerHelper::CreateTestResource("leaf", R"({"name":"leaf","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"base"},{"name":"extra"}]}})");
+        TestManagerHelper::CreateTestScript("leaf", "main.js", "__record('leafRan', 1);");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 3u);
+        bool stopped = false;
+        manager.AddOnResourceStarted([&](const std::string &name) {
+            if (name == "extra" && !stopped) {
+                stopped = manager.IsResourceRunning("base") && static_cast<bool>(manager.StopResource("base"));
+            }
+        });
+        EQUALS((bool)manager.StartResource("leaf"), false);
+        EQUALS(stopped, true);
+        EQUALS(manager.IsResourceRunning("leaf"), false);
+        EQUALS(TestManagerHelper::RecordedValue("leafRan"), -1);
+        // Started again, it brings the dependency back.
+        EQUALS((bool)manager.StartResource("leaf"), true);
+        EQUALS(manager.IsResourceRunning("base"), true);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
+
     IT("keeps down a dependent that a start listener stops while the others come back", {
         TestManagerHelper::Cleanup();
         TestManagerHelper::CreateTestResource("base", R"({"name":"base","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");

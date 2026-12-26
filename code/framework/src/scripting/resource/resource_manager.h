@@ -429,6 +429,8 @@ namespace Framework::Scripting {
         // It is not coming back: its dependents stay stopped.
         void DropAwaitingRestart(const std::string &name);
 
+        bool IsRestartScheduled(std::string_view name) const;
+
         // Build dependency graph from discovered resources
         void BuildDependencyGraph();
 

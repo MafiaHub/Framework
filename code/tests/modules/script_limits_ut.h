@@ -327,6 +327,23 @@ MODULE(script_limits, {
         EQUALS(rig.manager->IsResourceRunning("greeter"), true);
     });
 
+    IT("fails a start whose dependency reaches a limit meanwhile, and starts it again with the dependency", {
+        TestManagerHelper::Cleanup();
+        ScriptLimitsTest::WriteManifest("frail", "restart", std::string(ScriptLimitsTest::kSpin) + R"(
+            __record('frailLoads', __recorded('frailLoads') + 1);
+            if (__recorded('frailLoads') === 0) Events.on('resourceStart', (name) => { if (name === 'rider') setTimeout(() => spin(3000), 5); });
+        )");
+        TestManagerHelper::CreateTestResource("rider", R"({"name":"rider","version":"1.0.0","mafiahub":{"server":"main.js","resourceDependencies":[{"name":"frail"}]}})");
+        TestManagerHelper::CreateTestScript("rider", "main.js", "Events.on('resourceStart', async (name) => { if (name === 'rider') await new Promise((resolve) => setTimeout(resolve, 800)); });");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+        EQUALS(rig.Start("rider"), false);
+        EQUALS(rig.Reported("a script ran for more than 400 ms"), true);
+        EQUALS(rig.manager->IsResourceRunning("frail"), false);
+        EQUALS(rig.engine.GetResourceRuntime("rider") == nullptr, true);
+        EQUALS(rig.TickUntil([&] { return rig.manager->IsResourceRunning("rider"); }), true);
+        EQUALS(rig.manager->IsResourceRunning("frail"), true);
+    });
+
     IT("stops a resource whose own error text never ends, while it waits for another to stop", {
         TestManagerHelper::Cleanup();
         // Its handler's error reaches the wait as an error of the class it put in AggregateError's place.
