@@ -516,6 +516,7 @@ namespace Framework::Scripting {
             return ResourceOperationResult::Ok({std::string(name)});
         }
 
+        resource->_keptDown = false;
         if (std::ranges::contains(_startChain, name)) {
             std::string chain;
             for (const auto &link : _startChain) {
@@ -523,7 +524,6 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Dependency cycle: " + chain + std::string(name));
         }
-        resource->_keptDown = false;
         _startChain.emplace_back(name);
         // Unwinds on every return below, and there are many.
         struct ChainGuard {
@@ -554,6 +554,18 @@ namespace Framework::Scripting {
                     return ResourceOperationResult("Failed to start dependency '" + depName + "': " + result.GetError());
                 }
             }
+        }
+
+        // Listeners heard of those starts, and may have stopped, started or refreshed this one.
+        resource = GetResourceMutable(name);
+        if (!resource) {
+            return ResourceOperationResult("Resource not found: " + std::string(name));
+        }
+        if (resource->IsRunning()) {
+            return ResourceOperationResult::Ok({std::string(name)});
+        }
+        if (resource->_keptDown) {
+            return ResourceOperationResult("Resource was stopped while starting: " + std::string(name));
         }
 
         // A runtime error marks Error before StopResource can retire the
@@ -634,6 +646,15 @@ namespace Framework::Scripting {
             return ResourceOperationResult(error);
         }
 
+        // Stopped by its own script, or by a handler of its start.
+        if (resource->_keptDown) {
+            CleanupResourceRuntime(*resource, name);
+            resource->TransitionTo(ResourceState::Stopped);
+            FireOnResourceStopped(std::string(name));
+            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Stopped JS resource while it was starting: {}", name);
+            return ResourceOperationResult("Resource was stopped while starting: " + std::string(name));
+        }
+
         // Transition to Running
         if (!resource->TransitionTo(ResourceState::Running)) {
             return ResourceOperationResult("Failed to transition to Running state");
@@ -676,7 +697,13 @@ namespace Framework::Scripting {
 
         std::vector<std::string> stopped = StopDependents(name);
 
-        // Transition to Stopping
+        // Listeners heard of those stops, and may have stopped this one already, or refreshed it.
+        resource = GetResourceMutable(name);
+        if (!resource || !resource->IsRunning()) {
+            return ResourceOperationResult::Ok(stopped);
+        }
+
+        // Transition to Stopping. From here to Stopped nothing replaces it: a refresh refuses to.
         resource->TransitionTo(ResourceState::Stopping);
 
         ShutDownRuntime(*resource, name);
@@ -812,6 +839,10 @@ namespace Framework::Scripting {
             if (it == _resources.end() || !it->second) {
                 return ResourceOperationResult("Resource not found: " + std::string(name));
             }
+            // Asked by a listener of an error raised meanwhile: the start or stop under way still uses the resource.
+            if (it->second->IsChanging()) {
+                return ResourceOperationResult("Resource is starting or stopping: " + std::string(name));
+            }
             path       = it->second->GetPath();
             wasRunning = it->second->IsRunning();
         }
@@ -881,6 +912,10 @@ namespace Framework::Scripting {
                 std::scoped_lock lock(_resourcesMutex);
                 auto it = _resources.find(name);
                 if (it != _resources.end() && it->second) {
+                    if (it->second->IsChanging()) {
+                        Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Skipping the refresh of '{}', which is starting or stopping", name);
+                        continue;
+                    }
                     path = it->second->GetPath();
                 }
             }
@@ -1638,6 +1673,10 @@ namespace Framework::Scripting {
         for (const auto &dependent : dependents) {
             // One whose own start is starting `name` as its dependency goes on with that start.
             if (std::ranges::contains(_startChain, dependent)) {
+                continue;
+            }
+            // Stopped by a listener of the ones started before it.
+            if (const Resource *resource = GetResource(dependent); resource != nullptr && resource->_keptDown) {
                 continue;
             }
             if (auto result = StartResource(dependent); !result) {

@@ -181,6 +181,10 @@ namespace Framework::Scripting {
         return _state == ResourceState::Stopped || _state == ResourceState::Unloaded;
     }
 
+    bool Resource::IsChanging() const {
+        return _state == ResourceState::Loading || _state == ResourceState::Stopping;
+    }
+
     bool Resource::HasError() const {
         return _state == ResourceState::Error;
     }
@@ -373,7 +377,7 @@ namespace Framework::Scripting {
         switch (from) {
         case ResourceState::Unloaded: return to == ResourceState::Loading;
 
-        case ResourceState::Loading: return to == ResourceState::Running || to == ResourceState::Error;
+        case ResourceState::Loading: return to == ResourceState::Running || to == ResourceState::Stopped || to == ResourceState::Error;
 
         case ResourceState::Running: return to == ResourceState::Stopping || to == ResourceState::Error;
 

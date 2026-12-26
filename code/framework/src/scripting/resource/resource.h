@@ -117,6 +117,9 @@ namespace Framework::Scripting {
         bool IsStopped() const;
         bool HasError() const;
 
+        // Starting or stopping: a call that holds on to this object is under way.
+        bool IsChanging() const;
+
         /**
          * Check if the manifest was loaded successfully.
          */
@@ -240,7 +243,8 @@ namespace Framework::Scripting {
         // Current state
         ResourceState _state = ResourceState::Unloaded;
         uint64_t _run        = 0;
-        // Stopped while it was down: no failure it is still being retired for restarts it. Until it is next started.
+        // Stopped while it was not running: a start under way ends stopped, and no failure it is still being retired for
+        // restarts it. Until it is next started.
         bool _keptDown = false;
         std::string _errorMessage;
         std::chrono::system_clock::time_point _stateTimestamp;

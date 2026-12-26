@@ -329,6 +329,31 @@ MODULE(script_limits, {
         ResourceIsolationTest::StopTarget() = nullptr;
     });
 
+    IT("refuses to replace a resource from a listener that hears of a limit while it stops", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("frail", std::string(ScriptLimitsTest::kSpin) + "Events.on('resourceStop', (name) => { if (name === 'frail') spin(3000); });");
+        ScriptLimitsTest::Rig rig(ScriptLimitsTest::Time(400));
+        EQUALS(rig.Start("frail"), true);
+        const Framework::Scripting::Resource *stopping = rig.manager->GetResource("frail");
+        int heard                                      = 0;
+        bool refreshed                                 = false;
+        const Framework::Scripting::Resource *after    = nullptr;
+        rig.manager->AddOnScriptError([&](const std::string &name, const std::string &) {
+            if (name == "frail" && heard++ == 0) {
+                refreshed = static_cast<bool>(rig.manager->RefreshResource(name));
+                static_cast<void>(rig.manager->RefreshAll());
+                after = rig.manager->GetResource(name);
+            }
+        });
+        // Replacing it would free the resource this call is stopping.
+        EQUALS((bool)rig.manager->StopResource("frail"), true);
+        EQUALS(heard, 1);
+        EQUALS(refreshed, false);
+        EQUALS(after == stopping, true);
+        EQUALS(rig.manager->GetResourceState("frail") == Framework::Scripting::ResourceState::Stopped, true);
+        EQUALS((bool)rig.manager->RefreshResource("frail"), true);
+    });
+
     IT("does not count the time a resource spends in the ones it calls", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("callee", std::string(ScriptLimitsTest::kSpin) + "Exports.register('api', { work() { spin(150); } });", "\"api\"");
