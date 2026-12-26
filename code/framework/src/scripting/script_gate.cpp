@@ -8,6 +8,8 @@
 
 #include "script_gate.h"
 
+#include "resource_monitor.h"
+
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -128,6 +130,8 @@ namespace Framework::Scripting {
                         // Held off: the tick goes on waiting and asks again (it does while it waits), by when what
                         // holds this off may have ended.
                         if (gate != nullptr && gate->OnScriptThread() && tHeldOff == 0 && gate->SafePointWanted() && !UnderNestedCall(*self)) {
+                            // The tick's time, not the script's.
+                            const ResourceMonitor::Scope parked(nullptr);
                             gate->OnSafePoint();
                         }
                     },
@@ -309,6 +313,14 @@ namespace Framework::Scripting {
     void InterruptIsolates(v8::InterruptCallback callback, void *data) {
         std::lock_guard lock(gIsolatesMutex);
         for (const auto &[isolate, state] : gIsolates) {
+            isolate->RequestInterrupt(callback, data);
+        }
+    }
+
+    void InterruptIsolate(v8::Isolate *isolate, v8::InterruptCallback callback, void *data) {
+        // Under the lock: an isolate leaves the table before it is disposed.
+        std::lock_guard lock(gIsolatesMutex);
+        if (gIsolates.contains(isolate)) {
             isolate->RequestInterrupt(callback, data);
         }
     }

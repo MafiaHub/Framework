@@ -121,6 +121,10 @@ namespace ServerScriptThreadTest {
             return (root / name).generic_string();
         }
 
+        // What a script may run for before its resource is stopped.
+        int32_t maxScriptMs     = 10'000;
+        int32_t maxScriptHeapMb = 1024;
+
         bool Start(const char *name, const std::string &serverScript) {
             root = std::filesystem::temp_directory_path() / name;
             std::filesystem::remove_all(root);
@@ -151,6 +155,8 @@ namespace ServerScriptThreadTest {
             opts.backgroundThreads  = 1;
             // The slow-script warnings are the point of some of these scripts.
             opts.slowScriptWarnMs = 0;
+            opts.maxScriptMs      = maxScriptMs;
+            opts.maxScriptHeapMb  = maxScriptHeapMb;
             opts.argc             = 1;
             opts.argv             = argv;
             auto result = Init(opts);
@@ -883,6 +889,52 @@ MODULE(server_script_thread, {
         GREATER(waitedMs, 0.0);
         LESSER(waitedMs, 1000.0);
         server.Stop();
+    });
+
+    IT("stops a resource whose script never returns, and lets the scripts and the shutdown carry on", {
+        ServerScriptThreadTest::Server server;
+        server.maxScriptMs = 300;
+        // Truly endless: nothing but the limit gets the script thread back.
+        const bool up = server.Start("fw_script_thread_endless", "setTimeout(() => { for (;;) {} }, 50);");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        // Told by tasks that wait their turn on the script thread.
+        std::atomic<bool> stopped {false};
+        const bool answered = server.TickUntil([&] {
+            server.PostToScripts([&] {
+                stopped = !server.GetScriptingModule()->GetResourceManager()->IsResourceRunning("demo");
+            });
+            return stopped.load();
+        });
+        EQUALS(answered, true);
+        const auto started = std::chrono::steady_clock::now();
+        server.Stop();
+        const double stopMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        LESSER(stopMs, 3000.0);
+    });
+
+    IT("writes a limit its options turned off as one the next start accepts", {
+        ServerScriptThreadTest::Server server;
+        server.maxScriptMs = -1;
+        const bool up      = server.Start("fw_script_thread_limit_off", "");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        nlohmann::json written;
+        std::ifstream(server.root / "server.json") >> written;
+        EQUALS(written["max-script-ms"].get<int>(), 0);
+        server.Stop();
+    });
+
+    IT("refuses a heap limit in its options that no resource could start under", {
+        ServerScriptThreadTest::Server server;
+        server.maxScriptHeapMb = 32;
+        EQUALS(server.Start("fw_script_thread_small_heap", ""), false);
+        EQUALS(std::filesystem::exists(server.root / "server.json"), false);
+        std::filesystem::remove_all(server.root);
     });
 
     IT("shuts down while a script is in the middle of computing", {

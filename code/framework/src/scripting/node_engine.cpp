@@ -14,6 +14,7 @@
 #include "resource/resource_manager.h"
 #include "scripting_catalog.h"
 
+#include <fmt/format.h>
 #include <logging/logger.h>
 #include <utils/profiler.h>
 
@@ -121,6 +122,47 @@ namespace {
                                               "    console.error('Error in unhandled rejection handler:', e);"
                                               "  }"
                                               "});";
+
+    // How far past its limit a heap may grow until the script is stopped and the runtime freed, each time V8 asks.
+    constexpr size_t kHeapHeadroomBytes = size_t {64} * 1024 * 1024;
+
+    // Replaces the Worker a resource gets, by require or import, with one that counts those alive and bounds their heaps.
+    // It holds a resource to the limits of a server that means no harm to itself, and is no sandbox: a Worker can start
+    // Workers of its own, which are not counted.
+    constexpr std::string_view kWorkerLimits = R"JS((maxWorkers, maxHeapMb) => {
+  const threads = require('node:worker_threads');
+  const NodeWorker = threads.Worker;
+  const alive = new Set();
+  threads.Worker = class Worker extends NodeWorker {
+    constructor(filename, options) {
+      if (maxWorkers > 0 && alive.size >= maxWorkers) {
+        throw new Error(`A resource runs at most ${maxWorkers} Workers at once (max-script-workers)`);
+      }
+      if (maxHeapMb > 0) {
+        const asked = options?.resourceLimits?.maxOldGenerationSizeMb ?? maxHeapMb;
+        options = { ...options, resourceLimits: { ...options?.resourceLimits, maxOldGenerationSizeMb: Math.min(asked, maxHeapMb) } };
+      }
+      super(filename, options);
+      alive.add(this);
+    }
+    // Not listeners, which the resource can remove.
+    emit(event, ...args) {
+      // Node raises no exit for a Worker that ran out of memory if nobody listens to its error. One that is not gone
+      // yet still raises it.
+      if (event === 'exit' || (event === 'error' && this.threadId === -1)) alive.delete(this);
+      return super.emit(event, ...args);
+    }
+  };
+  require('node:module').syncBuiltinESMExports();
+})JS";
+
+    std::string ResourceBootstrap(const Framework::Scripting::ScriptLimits &limits) {
+        std::string bootstrap = kRuntimeBootstrap;
+        if (limits.workers > 0 || limits.heapBytes > 0) {
+            bootstrap += fmt::format("({})({}, {});", kWorkerLimits, limits.workers, limits.heapBytes >> 20);
+        }
+        return bootstrap;
+    }
 } // anonymous namespace
 
 namespace Framework::Scripting {
@@ -139,6 +181,14 @@ namespace Framework::Scripting {
             CloseHandle(_waitTimer);
         }
 #endif
+    }
+
+    void NodeEngine::SetLimits(const ScriptLimits &limits) {
+        _limits = limits;
+        _watchdog.reset();
+        if (_limits.timeMs > 0) {
+            _watchdog = std::make_unique<ScriptWatchdog>(_monitor, std::chrono::milliseconds(_limits.timeMs), &NodeEngine::OnLimitCheck, this);
+        }
     }
 
     ScriptingError NodeEngine::Init() {
@@ -275,6 +325,10 @@ namespace Framework::Scripting {
         // Build args from options
         std::vector<std::string> nodeArgs = {_options.processName};
 
+        // V8's loop unrolling drops the interrupt check of some loops that never end, such as one that only fills
+        // arrays. Nothing could stop such a loop, or have it hand the world to a tick.
+        nodeArgs.emplace_back("--no-turboshaft-loop-unrolling");
+
 #ifdef FW_NODE_INSPECTOR
         if (_options.enableInspector) {
             std::string flag = _options.inspectorWaitForDebugger ? "--inspect-brk=" : "--inspect=";
@@ -313,11 +367,15 @@ namespace Framework::Scripting {
     }
 
     std::unique_ptr<NodeRuntime> NodeEngine::CreateRuntime(std::string &error) const {
+        return CreateRuntime(error, kRuntimeBootstrap);
+    }
+
+    std::unique_ptr<NodeRuntime> NodeEngine::CreateRuntime(std::string &error, std::string_view bootstrap) {
         if (!_platformInitialized) {
             error = "Node.js platform not initialized";
             return nullptr;
         }
-        return NodeRuntime::Create(*_setupSource, _platform.get(), kRuntimeFlags, kRuntimeBootstrap, error);
+        return NodeRuntime::Create(*_setupSource, _platform.get(), kRuntimeFlags, bootstrap, error);
     }
 
     bool NodeEngine::CreateEnvironment() {
@@ -802,7 +860,63 @@ namespace Framework::Scripting {
     }
 #endif
 
+    void NodeEngine::OnLimitCheck(v8::Isolate *isolate, void *data) {
+        auto *engine             = static_cast<NodeEngine *>(data);
+        ResourceRuntime *runtime = engine->EnteredRuntime(isolate);
+        if (runtime == nullptr) {
+            return;
+        }
+        if (runtime->heapFull != 0 && !runtime->exited) {
+            EndAtLimit(*runtime, fmt::format("its heap reached the limit of {} MB", runtime->heapFull >> 20));
+            return;
+        }
+        const int32_t limit = engine->_limits.timeMs;
+        if (limit <= 0 || engine->_monitor.RunningMs(isolate, ResourceMonitor::Clock::now()) < limit) {
+            return;
+        }
+        if (runtime->exited) {
+            // Ended already, and called again since by native code that was on the stack.
+            isolate->TerminateExecution();
+            return;
+        }
+        EndAtLimit(*runtime, fmt::format("a script ran for more than {} ms without returning", limit));
+    }
+
+    size_t NodeEngine::OnNearHeapLimit(void *data, size_t currentLimit, size_t) {
+        auto *runtime = static_cast<ResourceRuntime *>(data);
+        if (runtime->heapFull == 0) {
+            runtime->heapFull          = currentLimit;
+            runtime->engine->_heapFull = true;
+            // Ending the environment joins its Workers and runs their exit handling, which a collection does not allow:
+            // it is done as soon as the script gets on, or at the next tick if none does.
+            runtime->runtime->GetIsolate()->RequestInterrupt(&NodeEngine::OnLimitCheck, runtime->engine);
+        }
+        return currentLimit + kHeapHeadroomBytes;
+    }
+
+    void NodeEngine::EndAtLimit(ResourceRuntime &runtime, std::string reached) {
+        runtime.exited       = true;
+        runtime.limitReached = std::move(reached);
+        runtime.engine->_pendingExits.push_back({runtime.resourceName, runtime.serial, 1});
+        node::Stop(runtime.runtime->GetEnvironment());
+    }
+
     void NodeEngine::StopExitedResources() {
+        if (_heapFull) {
+            // Those that filled their heap in native code, with no script after it to stop.
+            _heapFull = false;
+            for (const auto &[name, entry] : _resourceRuntimes) {
+                if (entry->heapFull == 0 || entry->exited) {
+                    continue;
+                }
+                if (entry->runtime->GetIsolate()->IsInUse()) {
+                    _heapFull = true;
+                    continue;
+                }
+                EndAtLimit(*entry, fmt::format("its heap reached the limit of {} MB", entry->heapFull >> 20));
+            }
+        }
+
         std::vector<PendingExit> exits;
         exits.swap(_pendingExits);
         std::vector<PendingExit> later;
@@ -824,8 +938,23 @@ namespace Framework::Scripting {
             // and its handlers are dropped, so a stop or start waiting on it is not left waiting on a runtime that no
             // longer runs.
             if (!entry.closed) {
-                Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' called process.exit({}); stopping the resource", exit.resourceName, exit.code);
+                if (entry.limitReached.empty()) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' called process.exit({}); stopping the resource", exit.resourceName, exit.code);
+                }
+                else {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' reached a limit: {}; stopping the resource", exit.resourceName, entry.limitReached);
+                }
                 CloseExitedRuntime(entry);
+                if (!entry.limitReached.empty()) {
+                    // Now, whatever the resource is doing: a start or a stop it was in fails with an error that does
+                    // not say why. Copied: a listener may stop or restart the resource, which frees the entry.
+                    const std::string reached = entry.limitReached;
+                    ResourceManager::ReportScriptError(_resourceManager, exit.resourceName, "Runtime error: " + reached);
+                    const auto now = _resourceRuntimes.find(exit.resourceName);
+                    if (now == _resourceRuntimes.end() || now->second->serial != exit.serial) {
+                        continue;
+                    }
+                }
             }
 
             if (_resourceManager == nullptr) {
@@ -836,6 +965,12 @@ namespace Framework::Scripting {
             // stopping it, which the exit lets finish; then a resource that came up running is stopped here.
             switch (_resourceManager->GetResourceState(exit.resourceName)) {
             case ResourceState::Running:
+                if (!entry.limitReached.empty()) {
+                    // Copied: handling it frees the entry.
+                    const std::string reached = entry.limitReached;
+                    _resourceManager->HandleResourceRuntimeError(exit.resourceName, reached, true);
+                    break;
+                }
                 if (const auto stopped = _resourceManager->StopResource(exit.resourceName); !stopped) {
                     Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Resource '{}' exited but could not be stopped: {}", exit.resourceName, stopped.GetError());
                 }
@@ -1012,7 +1147,8 @@ namespace Framework::Scripting {
         entry->resourceName = resourceName;
         entry->engine       = this;
         entry->serial       = _nextRuntimeSerial++;
-        entry->runtime      = CreateRuntime(_lastError);
+        // A sandboxed resource has no Workers to limit.
+        entry->runtime = CreateRuntime(_lastError, _options.sandboxed ? std::string(kRuntimeBootstrap) : ResourceBootstrap(_limits));
         if (!entry->runtime) {
             return false;
         }
@@ -1043,6 +1179,8 @@ namespace Framework::Scripting {
             node::Stop(env);
         });
 
+        runtime->runtime->LimitHeap(_limits.heapBytes, &NodeEngine::OnNearHeapLimit, runtime);
+
         RuntimesByIsolate().Set(isolate, runtime);
         {
             const std::lock_guard lock(_runtimeByIsolateMutex);
@@ -1065,6 +1203,14 @@ namespace Framework::Scripting {
             _runtimeSetupCallback(this);
         }
         return true;
+    }
+
+    std::string NodeEngine::WhyResourceRuntimeEnded(const std::string &resourceName) const {
+        const auto it = _resourceRuntimes.find(resourceName);
+        if (it == _resourceRuntimes.end() || !it->second->exited) {
+            return {};
+        }
+        return it->second->limitReached.empty() ? "it called process.exit()" : it->second->limitReached;
     }
 
     void NodeEngine::DestroyResourceRuntime(const std::string &resourceName) {
@@ -1148,7 +1294,12 @@ namespace Framework::Scripting {
         ResourceMonitor::Scope charged(_monitor, isolate);
         v8::Locker locker(isolate);
         v8::Isolate::Scope isolateScope(isolate);
-        return ExecuteFile(filepath);
+        const bool executed = ExecuteFile(filepath);
+        // Looked up again: the file may have stopped its own resource.
+        if (const auto ran = _resourceRuntimes.find(resourceName); !executed && ran != _resourceRuntimes.end() && !ran->second->limitReached.empty()) {
+            _lastError = ran->second->limitReached;
+        }
+        return executed;
     }
 
     std::string NodeEngine::GetResourceForIsolate(v8::Isolate *isolate) const {

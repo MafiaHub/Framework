@@ -450,17 +450,28 @@ MODULE(run_until, {
         EQUALS(rig.Start({"spinner"}), true);
         rig.engine.Tick();
 
-        // A runner can take the processor away for longer than the bound, once: a wait that does run past its deadline,
-        // or that sleeps between the immediates, does so every time.
-        bool onTime = false;
-        for (int attempt = 0; attempt < 5 && !onTime; ++attempt) {
+        // A runner can take the processor away for longer than the bound, and for several waits in a row: a
+        // wait that does run past its deadline, or that sleeps between the immediates, does so every time.
+        bool onTime        = false;
+        int attempts       = 0;
+        int ran            = 0;
+        double lateMs      = 0.0;
+        const auto started = RunUntilTest::Clock::now();
+        while (!onTime && RunUntilTest::Clock::now() - started < std::chrono::seconds(10)) {
             const int before    = TestManagerHelper::RecordedValue("spins");
             const auto deadline = RunUntilTest::Clock::now() + std::chrono::milliseconds(20);
             rig.engine.RunUntil(deadline);
             const auto returned = RunUntilTest::Clock::now();
             EQUALS(returned >= deadline, true);
             // One immediate a millisecond, which a wait of any length between them comes to, would be 19 at most.
-            onTime = returned - deadline < std::chrono::milliseconds(20) && TestManagerHelper::RecordedValue("spins") - before > 40;
+            ran    = TestManagerHelper::RecordedValue("spins") - before;
+            lateMs = std::chrono::duration<double, std::milli>(returned - deadline).count();
+            onTime = lateMs < 20.0 && ran > 40;
+            ++attempts;
+        }
+        if (!onTime) {
+            const double triedMs = std::chrono::duration<double, std::milli>(RunUntilTest::Clock::now() - started).count();
+            fprintf(stderr, "run_until: %d waits in %.0f ms, the last %.2f ms late with %d immediates run\n", attempts, triedMs, lateMs, ran);
         }
         EQUALS(onTime, true);
     });

@@ -226,12 +226,14 @@ namespace Framework::Scripting::Builtins {
         manager->SetCurrentResourceContext(targetResource);
 
         // Call the handler with (payload, reply)
+        ScriptEnd end(isolate);
         v8::TryCatch tryCatch(isolate);
         static_cast<void>(CallHandler(isolate, context, manager, handler, payload, replyFn, messageType));
 
         if (tryCatch.HasCaught()) {
-            v8::String::Utf8Value error(isolate, tryCatch.Exception());
-            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
+            static_cast<void>(end.Caught(tryCatch));
+            const std::string error = TextOf(isolate, context, tryCatch.Exception(), end);
+            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, error.empty() ? "Unknown error" : error));
 
             // Only reject the promise if reply() wasn't already called before the error
             std::scoped_lock lock(_pendingRequestsMutex);
@@ -304,12 +306,14 @@ namespace Framework::Scripting::Builtins {
         }
 
         // Call the handler with (payload, reply)
+        ScriptEnd end(isolate);
         v8::TryCatch tryCatch(isolate);
         (void)CallHandler(isolate, context, manager, handler, payload, replyFn, messageType);
 
         if (tryCatch.HasCaught()) {
-            v8::String::Utf8Value error(isolate, tryCatch.Exception());
-            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, *error ? *error : "Unknown error"));
+            static_cast<void>(end.Caught(tryCatch));
+            const std::string error = TextOf(isolate, context, tryCatch.Exception(), end);
+            ResourceManager::ReportScriptError(manager, targetResource, fmt::format("Message handler '{}' error: {}", messageType, error.empty() ? "Unknown error" : error));
         }
 
         // Restore previous resource context

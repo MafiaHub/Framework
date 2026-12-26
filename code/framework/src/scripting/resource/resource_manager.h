@@ -368,8 +368,9 @@ namespace Framework::Scripting {
          * for a resource that is not running, or already stopping, is only logged.
          * @param resourceName Name of the resource that encountered the error
          * @param error Error message
+         * @param runtimeEnded The engine ended the runtime, at a limit, and reported the error: "continue" stops it too
          */
-        void HandleResourceRuntimeError(const std::string &resourceName, const std::string &error);
+        void HandleResourceRuntimeError(const std::string &resourceName, const std::string &error, bool runtimeEnded = false);
 
         /**
          * Schedule an auto-restart for a resource.
@@ -377,6 +378,12 @@ namespace Framework::Scripting {
          * @return True if restart was scheduled
          */
         bool ScheduleAutoRestart(const std::string &resourceName);
+
+        /**
+         * Forget the auto-restart a resource is waiting for, if any.
+         * @param name Name of the resource
+         */
+        void CancelScheduledRestart(std::string_view name);
 
         /**
          * Process scheduled restart tasks.
@@ -421,6 +428,8 @@ namespace Framework::Scripting {
         void StartDependentsAwaiting(std::string_view name);
         // It is not coming back: its dependents stay stopped.
         void DropAwaitingRestart(const std::string &name);
+
+        bool IsRestartScheduled(std::string_view name) const;
 
         // Build dependency graph from discovered resources
         void BuildDependencyGraph();
@@ -500,7 +509,7 @@ namespace Framework::Scripting {
         // Scheduled restarts
         struct ScheduledRestart {
             std::string resourceName;
-            std::chrono::system_clock::time_point scheduledTime;
+            std::chrono::steady_clock::time_point scheduledTime;
         };
         std::vector<ScheduledRestart> _scheduledRestarts;
         mutable std::mutex _scheduledRestartsMutex;

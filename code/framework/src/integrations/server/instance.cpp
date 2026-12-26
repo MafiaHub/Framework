@@ -23,6 +23,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -86,6 +87,9 @@ namespace Framework::Integrations::Server {
 
         // MafiaNet keeps the pending pool's sizes in 16 bits.
         constexpr uint16_t kMaxPendingConnections = 65535;
+
+        // Node's own start-up and the bindings take some 10 MB of it before a resource runs anything.
+        constexpr int32_t kMinScriptHeapMb = 64;
 
         // How long one write of an asset file may block on its receiver before the transfer is cut.
         constexpr std::chrono::seconds kAssetWriteTimeout {120};
@@ -199,6 +203,11 @@ namespace Framework::Integrations::Server {
         // Allow mod to specify custom JSON config file name
         if (result.count("config")) {
             _opts.modConfigFile = result["config"].as<std::string>();
+        }
+
+        // Before a default config is written with it, which the next start would refuse.
+        if (_opts.maxScriptHeapMb > 0 && _opts.maxScriptHeapMb < kMinScriptHeapMb) {
+            return Error("maxScriptHeapMb must be 0 (off) or at least " + std::to_string(kMinScriptHeapMb) + " (got " + std::to_string(_opts.maxScriptHeapMb) + ")");
         }
 
         // Load JSON config if present
@@ -479,6 +488,12 @@ namespace Framework::Integrations::Server {
         _scriptingModule->SetResourcesPath(_opts.resourcesPath);
         _scriptingModule->SetDevMode(_opts.developmentMode);
         _scriptingModule->SetModVersion(_opts.modVersion);
+        // A host that fills the options in code may pass a negative one: off, like 0.
+        Framework::Scripting::ScriptLimits limits;
+        limits.timeMs    = std::max(_opts.maxScriptMs, 0);
+        limits.heapBytes = static_cast<uint64_t>(std::max(_opts.maxScriptHeapMb, 0)) << 20;
+        limits.workers   = std::max(_opts.maxScriptWorkers, 0);
+        _scriptingModule->GetEngine()->SetLimits(limits);
         if (_scriptingModule->Init(sdkCallback) != Framework::Scripting::ScriptingError::SCRIPTING_NONE) {
             return "Failed to initialize the scripting engine";
         }
@@ -686,6 +701,20 @@ namespace Framework::Integrations::Server {
             }
             field = static_cast<int32_t>(count);
         };
+        // 0 turns a limit off; `min` is the least it can be otherwise. Checked as written, as above.
+        const auto readLimit = [&document](const char *key, int32_t &field, int32_t min) {
+            if (!document.contains(key)) {
+                return;
+            }
+            const nlohmann::json &value = document.at(key);
+            constexpr int32_t kMost     = std::numeric_limits<int32_t>::max();
+            const bool fits             = value.is_number_unsigned() ? value.get<uint64_t>() <= static_cast<uint64_t>(kMost) : value.is_number_integer();
+            const int64_t limit         = fits ? value.get<int64_t>() : -1;
+            if (limit != 0 && (limit < min || limit > kMost)) {
+                throw std::out_of_range(std::string(key) + " must be 0 or a whole number from " + std::to_string(min) + " (got " + value.dump() + ")");
+            }
+            field = static_cast<int32_t>(limit);
+        };
 
         read("host", opts.bindHost);
         read("port", opts.bindPort);
@@ -699,6 +728,9 @@ namespace Framework::Integrations::Server {
         readPoolSize("pending-connections-per-address", opts.pendingConnectionsPerAddress, 0);
         read("package-secret", opts.packageSecret);
         read("slow-script-ms", opts.slowScriptWarnMs);
+        readLimit("max-script-ms", opts.maxScriptMs, 1);
+        readLimit("max-script-heap-mb", opts.maxScriptHeapMb, kMinScriptHeapMb);
+        readLimit("max-script-workers", opts.maxScriptWorkers, 1);
         read("slow-packet-handler-ms", opts.slowPacketHandlerWarnMs);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
@@ -818,6 +850,10 @@ namespace Framework::Integrations::Server {
         frameworkKeys["pending-connections-per-address"] = _opts.pendingConnectionsPerAddress;
         frameworkKeys["package-secret"]  = _opts.packageSecret;
         frameworkKeys["slow-script-ms"]  = _opts.slowScriptWarnMs;
+        // Options turn a limit off with 0 or less, the file only with 0.
+        frameworkKeys["max-script-ms"]          = std::max(_opts.maxScriptMs, 0);
+        frameworkKeys["max-script-heap-mb"]     = std::max(_opts.maxScriptHeapMb, 0);
+        frameworkKeys["max-script-workers"]     = std::max(_opts.maxScriptWorkers, 0);
         frameworkKeys["slow-packet-handler-ms"] = _opts.slowPacketHandlerWarnMs;
         frameworkKeys["replication-threads"] = _opts.replicationThreads;
         frameworkKeys["background-threads"]  = _opts.backgroundThreads;

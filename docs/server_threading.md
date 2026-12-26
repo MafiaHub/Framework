@@ -157,7 +157,9 @@ a handler given up on is never run afterwards; 500 when the handler throws.
 Every runtime is created, run and freed on the script thread. This is how
 the server works; there is no setting to turn it off. A script that computes for 300 ms holds up the
 other scripts and nothing else: the tick asks for the world and takes it at
-the script's next **safe point**, replicates, and gives it back.
+the script's next **safe point**, replicates, and gives it back. One that
+never returns is stopped after `max-script-ms`, with its resource
+(`docs/scripting_resource_isolation.md`, "Limits").
 
 A safe point is between two tasks of the script thread, or between two
 instructions of a running script (V8 interrupts it at a loop edge or a
@@ -328,8 +330,6 @@ Two things are not supported:
   was raised; a synchronous emit waits for the script thread.
 - Two more runtimes (`"tick"` and `"packet"`) are kept for the life of the
   server.
-- The resource monitor charges a script for the time it stood at a safe
-  point, so a script that was interrupted reads slower than it ran.
 - `tick.scriptsMs` in the slow-tick warning is now the time the tick waited
   for scripts to reach a safe point, or to use the turn they were owed.
 

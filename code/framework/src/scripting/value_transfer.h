@@ -72,11 +72,18 @@ namespace Framework::Scripting {
 
         // Own enumerable string-keyed properties of an Object, and of an Error beyond its name, message and stack (which
         // ride in `properties` too, under those names).
-        std::vector<std::pair<std::string, TransferredValue>> properties;
+        // A type of its own: clang does not compile a std::pair of the enclosing type with libstdc++ 15.
+        struct Property;
+        std::vector<Property> properties;
 
         // Function: the id the exporting side handed out for it, and what keeps it exported while this copy exists.
         uint64_t reference = 0;
         std::shared_ptr<void> retainer;
+    };
+
+    struct TransferredValue::Property {
+        std::string name;
+        TransferredValue value;
     };
 
     /**

@@ -104,7 +104,7 @@ Servers also have:
 | `tick.stats` | R | the tick's phases, with percentiles; overruns |
 | `tick.pause`, `tick.resume`, `tick.step` | | hold the tick, and run it a few at a time |
 | `tick.setRate` | | change the tick rate until the server stops; connected clients are not told |
-| `script.resmon` | R | what each resource costs |
+| `script.resmon` | R | what each resource costs, and the limits it is held to |
 | `net.clients` | R | connections: ping, traffic, loss, avatar |
 | `net.kick` | | disconnect a player |
 | `net.interest.player`, `net.interest.grid` | R | what a player is sent; how the grid is filled |

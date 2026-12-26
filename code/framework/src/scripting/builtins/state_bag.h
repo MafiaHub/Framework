@@ -52,6 +52,8 @@ namespace Framework::Scripting::Builtins {
         // The bag of the entity a handle names: its id and incarnation (Entity::GetIncarnation).
         static v8::Local<v8::Object> NewInstance(v8::Isolate *isolate, uint64_t networkId, std::optional<uint64_t> incarnation);
         static void UnregisterIsolate(v8::Isolate *isolate);
+        // Drops every change subscription of a runtime that runs nothing any more. The isolate is entered.
+        static void ForgetIsolate(v8::Isolate *isolate);
 
         // Drops the change subscriptions a stopping resource registered, mirroring
         // Events::CleanupResource. Without it a stopped resource's handler keeps running, and its

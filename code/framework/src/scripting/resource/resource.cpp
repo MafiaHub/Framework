@@ -51,6 +51,7 @@ namespace Framework::Scripting {
         , _manifest(std::move(other._manifest))
         , _manifestValid(other._manifestValid)
         , _state(other._state)
+        , _keptDown(other._keptDown)
         , _errorMessage(std::move(other._errorMessage))
         , _stateTimestamp(other._stateTimestamp)
         , _loadTimestamp(other._loadTimestamp)
@@ -69,6 +70,7 @@ namespace Framework::Scripting {
             _manifest        = std::move(other._manifest);
             _manifestValid   = other._manifestValid;
             _state           = other._state;
+            _keptDown        = other._keptDown;
             _errorMessage    = std::move(other._errorMessage);
             _stateTimestamp  = other._stateTimestamp;
             _loadTimestamp   = other._loadTimestamp;
@@ -177,6 +179,10 @@ namespace Framework::Scripting {
 
     bool Resource::IsStopped() const {
         return _state == ResourceState::Stopped || _state == ResourceState::Unloaded;
+    }
+
+    bool Resource::IsChanging() const {
+        return _state == ResourceState::Loading || _state == ResourceState::Stopping;
     }
 
     bool Resource::HasError() const {
@@ -371,7 +377,7 @@ namespace Framework::Scripting {
         switch (from) {
         case ResourceState::Unloaded: return to == ResourceState::Loading;
 
-        case ResourceState::Loading: return to == ResourceState::Running || to == ResourceState::Error;
+        case ResourceState::Loading: return to == ResourceState::Running || to == ResourceState::Stopped || to == ResourceState::Error;
 
         case ResourceState::Running: return to == ResourceState::Stopping || to == ResourceState::Error;
 

@@ -13,7 +13,9 @@
 #include "../builtins/events.h"
 #include "../builtins/messages.h"
 #include "../builtins/state_bag.h"
+#include "../engine_helpers.h"
 #include "../engine_scope.h"
+#include "../resource_monitor.h"
 
 #include <utils/vfs.h>
 
@@ -40,10 +42,12 @@ namespace Framework::Scripting {
         };
 
         std::string StringifyPromiseRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> reason) {
+            ScriptEnd end(isolate);
             v8::TryCatch tryCatch(isolate);
             const auto stringify = [&](v8::Local<v8::Value> value) {
                 v8::Local<v8::String> text;
                 if (value.IsEmpty() || !value->ToString(context).ToLocal(&text)) {
+                    static_cast<void>(end.Caught(tryCatch));
                     tryCatch.Reset();
                     return std::string("Promise rejected");
                 }
@@ -52,11 +56,11 @@ namespace Framework::Scripting {
             };
 
             std::string result = stringify(reason);
-            if (!reason.IsEmpty() && reason->IsObject()) {
+            if (!end.Caught(tryCatch) && !reason.IsEmpty() && reason->IsObject()) {
                 v8::Local<v8::Value> errorsValue;
                 if (reason.As<v8::Object>()->Get(context, v8::String::NewFromUtf8Literal(isolate, "errors")).ToLocal(&errorsValue) && errorsValue->IsArray()) {
                     auto errors = errorsValue.As<v8::Array>();
-                    for (uint32_t i = 0; i < errors->Length(); ++i) {
+                    for (uint32_t i = 0; i < errors->Length() && !end.Caught(tryCatch); ++i) {
                         v8::Local<v8::Value> item;
                         if (errors->Get(context, i).ToLocal(&item)) {
                             result += i == 0 ? ": " : "; ";
@@ -65,9 +69,8 @@ namespace Framework::Scripting {
                     }
                 }
             }
-            if (tryCatch.HasCaught()) {
-                tryCatch.Reset();
-            }
+            static_cast<void>(end.Caught(tryCatch));
+            tryCatch.Reset();
             return result;
         }
 
@@ -79,6 +82,8 @@ namespace Framework::Scripting {
                 return {};
             }
 
+            // A script that had this resource started or stopped is not charged for the wait.
+            const ResourceMonitor::Scope waiting(nullptr);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeoutMs, 1));
             for (;;) {
                 {
@@ -95,6 +100,8 @@ namespace Framework::Scripting {
                         return {};
                     }
                     if (local->State() == v8::Promise::PromiseState::kRejected) {
+                        // It can run the script's own toString and getters.
+                        const ResourceMonitor::Scope running(isolate);
                         auto error = StringifyPromiseRejection(isolate, context, local->Result());
                         promise.Reset();
                         return {LifecyclePromiseStatus::Rejected, std::move(error)};
@@ -516,6 +523,8 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Dependency cycle: " + chain + std::string(name));
         }
+        // Not by a start refused above: the one under way holds to the stop.
+        resource->_keptDown = false;
         _startChain.emplace_back(name);
         // Unwinds on every return below, and there are many.
         struct ChainGuard {
@@ -526,10 +535,15 @@ namespace Framework::Scripting {
         } chainGuard {_startChain};
 
         // Start dependencies first
-        auto deps = GetDependencies(name);
-        for (const auto &depName : deps) {
-            const bool optional = IsDependencyOptional(name, depName);
-
+        const auto dependencies = [&] {
+            std::map<std::string, bool> optionalByName;
+            for (const auto &depName : GetDependencies(name)) {
+                optionalByName[depName] = IsDependencyOptional(name, depName);
+            }
+            return optionalByName;
+        };
+        const auto deps = dependencies();
+        for (const auto &[depName, optional] : deps) {
             // ValidateDependencies already let this one through; recursing would undo that with "Resource not found".
             if (!HasResource(depName) && (optional || _config.warnOnMissingDependency)) {
                 continue;
@@ -546,6 +560,42 @@ namespace Framework::Scripting {
                     return ResourceOperationResult("Failed to start dependency '" + depName + "': " + result.GetError());
                 }
             }
+        }
+
+        // Listeners heard of those starts, and may have stopped, started or refreshed this one.
+        resource = GetResourceMutable(name);
+        if (!resource) {
+            return ResourceOperationResult("Resource not found: " + std::string(name));
+        }
+        if (resource->IsRunning()) {
+            return ResourceOperationResult::Ok({std::string(name)});
+        }
+        if (resource->_keptDown) {
+            return ResourceOperationResult("Resource was stopped while starting: " + std::string(name));
+        }
+        if (dependencies() != deps) {
+            return ResourceOperationResult("Dependencies changed while starting: " + std::string(name));
+        }
+
+        // Which of those it requires went down after they were started: stops only take down dependents that run. When
+        // that one is to restart, this one waits for it as its running dependents do.
+        const auto lostDependency = [&]() -> std::string {
+            std::string first;
+            for (const auto &[depName, optional] : deps) {
+                if (optional || IsResourceRunning(depName) || (!HasResource(depName) && _config.warnOnMissingDependency)) {
+                    continue;
+                }
+                if (IsRestartScheduled(depName)) {
+                    AwaitRestart(depName, {std::string(name)});
+                }
+                if (first.empty()) {
+                    first = depName;
+                }
+            }
+            return first;
+        };
+        if (const std::string lost = lostDependency(); !lost.empty()) {
+            return ResourceOperationResult("Dependency '" + lost + "' stopped while starting: " + std::string(name));
         }
 
         // A runtime error marks Error before StopResource can retire the
@@ -615,8 +665,23 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Resource was replaced while starting: " + std::string(name));
         }
-        if (startLifecycle.status != LifecyclePromiseStatus::Fulfilled) {
-            error = startLifecycle.status == LifecyclePromiseStatus::TimedOut ? "resourceStart timed out after " + std::to_string(std::max(_config.resourceStartTimeoutMs, 1)) + "ms" : "resourceStart rejected: " + startLifecycle.error;
+        error.clear();
+        if (startLifecycle.status == LifecyclePromiseStatus::TimedOut) {
+            error = "resourceStart timed out after " + std::to_string(std::max(_config.resourceStartTimeoutMs, 1)) + "ms";
+        }
+        else if (startLifecycle.status == LifecyclePromiseStatus::Rejected) {
+            error = "resourceStart rejected: " + startLifecycle.error;
+        }
+        else if (!resource->_keptDown) {
+            // During the wait its runtime can end, or a dependency stop, and the promise is fulfilled all the same.
+            if (const std::string ended = _jsEngine ? _jsEngine->WhyResourceRuntimeEnded(std::string(name)) : ""; !ended.empty()) {
+                error = "Its runtime ended while it was starting: " + ended;
+            }
+            else if (const std::string lost = _config.cascadeStopDependents ? lostDependency() : ""; !lost.empty()) {
+                error = "Its dependency '" + lost + "' stopped while it was starting";
+            }
+        }
+        if (!error.empty()) {
             CleanupResourceRuntime(*resource, name);
             resource->SetError(error);
             FireOnScriptError(std::string(name), error);
@@ -626,6 +691,15 @@ namespace Framework::Scripting {
             return ResourceOperationResult(error);
         }
 
+        // Stopped by its own script, or by a handler of its start.
+        if (resource->_keptDown) {
+            CleanupResourceRuntime(*resource, name);
+            resource->TransitionTo(ResourceState::Stopped);
+            FireOnResourceStopped(std::string(name));
+            Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Stopped JS resource while it was starting: {}", name);
+            return ResourceOperationResult("Resource was stopped while starting: " + std::string(name));
+        }
+
         // Transition to Running
         if (!resource->TransitionTo(ResourceState::Running)) {
             return ResourceOperationResult("Failed to transition to Running state");
@@ -633,6 +707,9 @@ namespace Framework::Scripting {
 
         // Its restart attempts are not cleared but age out, so one that keeps failing soon after it starts stops being restarted.
         resource->SetLoadTimestamp();
+        // It is back, whoever started it: a restart still waiting would undo a later stop. Before the listeners, whose
+        // errors can schedule the next one.
+        CancelScheduledRestart(name);
 
         FireOnResourceStarted(std::string(name));
         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Started JS resource: {}", name);
@@ -653,7 +730,10 @@ namespace Framework::Scripting {
         }
 
         if (!resource->IsRunning()) {
-            // Stopping one that is down already keeps it down, even when what it depends on restarts after an error.
+            // Stopping one that is down already keeps it down, even when it, or what it depends on, was to restart after
+            // an error. A listener told of the error gets here before that restart is scheduled.
+            resource->_keptDown = true;
+            CancelScheduledRestart(name);
             for (auto &[_, dependents] : _dependentsAwaitingRestart) {
                 std::erase(dependents, name);
             }
@@ -662,7 +742,13 @@ namespace Framework::Scripting {
 
         std::vector<std::string> stopped = StopDependents(name);
 
-        // Transition to Stopping
+        // Listeners heard of those stops, and may have stopped this one already, or refreshed it.
+        resource = GetResourceMutable(name);
+        if (!resource || !resource->IsRunning()) {
+            return ResourceOperationResult::Ok(stopped);
+        }
+
+        // Transition to Stopping. From here to Stopped nothing replaces it: a refresh refuses to.
         resource->TransitionTo(ResourceState::Stopping);
 
         ShutDownRuntime(*resource, name);
@@ -727,6 +813,10 @@ namespace Framework::Scripting {
     ResourceOperationResult ResourceManager::RestartResource(std::string_view name) {
         // Starts and frees runtimes: from another thread, only with the script thread out of them.
         const RuntimeEntry entry;
+        // Its start would be refused, after the stop had ended the one under way.
+        if (!IsResourceRunning(name) && std::ranges::contains(_startChain, name)) {
+            return ResourceOperationResult("Resource is starting: " + std::string(name));
+        }
         // Evict the resource's modules between stop and start: in a shared
         // runtime a plain stop+start would re-run against stale caches and not
         // reload code. See docs/resource_hot_reload.md.
@@ -798,6 +888,10 @@ namespace Framework::Scripting {
             if (it == _resources.end() || !it->second) {
                 return ResourceOperationResult("Resource not found: " + std::string(name));
             }
+            // Asked by a listener of an error raised meanwhile: the start or stop under way still uses the resource.
+            if (it->second->IsChanging()) {
+                return ResourceOperationResult("Resource is starting or stopping: " + std::string(name));
+            }
             path       = it->second->GetPath();
             wasRunning = it->second->IsRunning();
         }
@@ -828,6 +922,10 @@ namespace Framework::Scripting {
             std::scoped_lock lock(_resourcesMutex);
             if (newName != oldName && _resources.count(newName) > 0) {
                 return ResourceOperationResult("Rename '" + oldName + "' -> '" + newName + "' collides with an existing resource");
+            }
+            // A refresh is no start: one that was stopped stays so.
+            if (const auto it = _resources.find(oldName); it != _resources.end() && it->second) {
+                reparsed->_keptDown = it->second->_keptDown;
             }
             if (newName != oldName) {
                 _resources.erase(oldName);
@@ -867,6 +965,10 @@ namespace Framework::Scripting {
                 std::scoped_lock lock(_resourcesMutex);
                 auto it = _resources.find(name);
                 if (it != _resources.end() && it->second) {
+                    if (it->second->IsChanging()) {
+                        Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Skipping the refresh of '{}', which is starting or stopping", name);
+                        continue;
+                    }
                     path = it->second->GetPath();
                 }
             }
@@ -886,6 +988,9 @@ namespace Framework::Scripting {
             if (newName != name && _resources.count(newName) > 0) {
                 Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Skipping rename '{}' -> '{}': name already in use", name, newName);
                 continue;
+            }
+            if (const auto it = _resources.find(name); it != _resources.end() && it->second) {
+                reparsed->_keptDown = it->second->_keptDown;
             }
             if (newName != name) {
                 _resources.erase(name);
@@ -1073,6 +1178,7 @@ namespace Framework::Scripting {
     void ResourceManager::OnRuntimeDisposing(v8::Isolate *isolate) {
         _events.ForgetIsolate(isolate);
         Builtins::Messages::ForgetIsolate(isolate);
+        Builtins::StateBag::ForgetIsolate(isolate);
     }
 
     void ResourceManager::CleanupResourceRuntime(Resource &resource, std::string_view resourceName) {
@@ -1451,7 +1557,7 @@ namespace Framework::Scripting {
         }
     }
 
-    void ResourceManager::HandleResourceRuntimeError(const std::string &resourceName, const std::string &error) {
+    void ResourceManager::HandleResourceRuntimeError(const std::string &resourceName, const std::string &error, bool runtimeEnded) {
         Resource *resource = GetResourceMutable(resourceName);
         if (!resource) {
             return;
@@ -1460,7 +1566,9 @@ namespace Framework::Scripting {
         // A listener may stop, restart or reload the resource, which frees this one: only the run that failed is
         // dealt with below.
         const uint64_t failedRun = resource->GetRun();
-        ReportScriptError(this, resourceName, "Runtime error: " + error);
+        if (!runtimeEnded) {
+            ReportScriptError(this, resourceName, "Runtime error: " + error);
+        }
         resource = GetResourceMutable(resourceName);
         if (resource == nullptr || resource->GetRun() != failedRun) {
             return;
@@ -1475,7 +1583,7 @@ namespace Framework::Scripting {
         }
 
         const ErrorBehavior behavior = resource->GetManifest().GetMafiaHubConfig().errorBehavior;
-        if (behavior == ErrorBehavior::Continue) {
+        if (behavior == ErrorBehavior::Continue && !runtimeEnded) {
             // Logged like an event handler's error: it stays running, to other resources and joining clients alike.
             FireOnResourceError(resourceName, error);
             return;
@@ -1538,7 +1646,7 @@ namespace Framework::Scripting {
 
     bool ResourceManager::ScheduleAutoRestart(const std::string &resourceName) {
         Resource *resource = GetResourceMutable(resourceName);
-        if (!resource || !resource->CanAutoRestart()) {
+        if (!resource || resource->_keptDown || !resource->CanAutoRestart()) {
             return false;
         }
 
@@ -1546,49 +1654,59 @@ namespace Framework::Scripting {
         int backoffMs = resource->GetRestartBackoffMs();
 
         std::scoped_lock lock(_scheduledRestartsMutex);
-        _scheduledRestarts.push_back({resourceName, std::chrono::system_clock::now() + std::chrono::milliseconds(backoffMs)});
+        _scheduledRestarts.push_back({resourceName, std::chrono::steady_clock::now() + std::chrono::milliseconds(backoffMs)});
 
         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Scheduled restart for {} in {}ms", resourceName, backoffMs);
         return true;
     }
 
+    void ResourceManager::CancelScheduledRestart(std::string_view name) {
+        std::scoped_lock lock(_scheduledRestartsMutex);
+        std::erase_if(_scheduledRestarts, [&](const ScheduledRestart &restart) {
+            return restart.resourceName == name;
+        });
+    }
+
+    bool ResourceManager::IsRestartScheduled(std::string_view name) const {
+        std::scoped_lock lock(_scheduledRestartsMutex);
+        return std::ranges::any_of(_scheduledRestarts, [&](const ScheduledRestart &restart) {
+            return restart.resourceName == name;
+        });
+    }
+
     void ResourceManager::ProcessScheduledRestarts() {
-        std::vector<ScheduledRestart> dueRestarts;
-
-        {
-            std::scoped_lock lock(_scheduledRestartsMutex);
-            auto now = std::chrono::system_clock::now();
-
-            auto it = std::remove_if(_scheduledRestarts.begin(), _scheduledRestarts.end(), [&now, &dueRestarts](const ScheduledRestart &sr) {
-                if (sr.scheduledTime <= now) {
-                    dueRestarts.push_back(sr);
-                    return true;
+        // Each leaves the list only when its turn comes, so that a stop while an earlier one starts still cancels it.
+        // Those scheduled meanwhile are due after `now`.
+        const auto now = std::chrono::steady_clock::now();
+        while (true) {
+            std::string name;
+            {
+                std::scoped_lock lock(_scheduledRestartsMutex);
+                const auto due = std::ranges::find_if(_scheduledRestarts, [&now](const ScheduledRestart &restart) {
+                    return restart.scheduledTime <= now;
+                });
+                if (due == _scheduledRestarts.end()) {
+                    return;
                 }
-                return false;
-            });
-            _scheduledRestarts.erase(it, _scheduledRestarts.end());
-        }
+                name = std::move(due->resourceName);
+                _scheduledRestarts.erase(due);
+            }
 
-        for (const auto &sr : dueRestarts) {
-            // Started some other way since: restarting it again would only take its dependents down a second time.
-            if (!IsResourceRunning(sr.resourceName)) {
-                if (const auto restarted = RestartResource(sr.resourceName); !restarted) {
-                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Scheduled restart of resource '{}' failed: {}", sr.resourceName, restarted.GetError());
+            // Started some other way since: restarting it again would only take its dependents down a second time. One
+            // refreshed since goes by its new manifest.
+            const Resource *resource = GetResource(name);
+            const bool wanted        = resource == nullptr || resource->GetManifest().GetMafiaHubConfig().errorBehavior == ErrorBehavior::Restart;
+            if (wanted && !IsResourceRunning(name)) {
+                if (const auto restarted = RestartResource(name); !restarted) {
+                    Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Scheduled restart of resource '{}' failed: {}", name, restarted.GetError());
                 }
             }
-            if (IsResourceRunning(sr.resourceName)) {
+            if (IsResourceRunning(name)) {
                 continue;
             }
             // An error while it was starting may have scheduled the next attempt: its dependents wait for that one.
-            bool scheduledAgain = false;
-            {
-                std::scoped_lock lock(_scheduledRestartsMutex);
-                scheduledAgain = std::ranges::any_of(_scheduledRestarts, [&](const ScheduledRestart &next) {
-                    return next.resourceName == sr.resourceName;
-                });
-            }
-            if (!scheduledAgain) {
-                DropAwaitingRestart(sr.resourceName);
+            if (!IsRestartScheduled(name)) {
+                DropAwaitingRestart(name);
             }
         }
     }
@@ -1611,6 +1729,10 @@ namespace Framework::Scripting {
         for (const auto &dependent : dependents) {
             // One whose own start is starting `name` as its dependency goes on with that start.
             if (std::ranges::contains(_startChain, dependent)) {
+                continue;
+            }
+            // Stopped by a listener of the ones started before it.
+            if (const Resource *resource = GetResource(dependent); resource != nullptr && resource->_keptDown) {
                 continue;
             }
             if (auto result = StartResource(dependent); !result) {

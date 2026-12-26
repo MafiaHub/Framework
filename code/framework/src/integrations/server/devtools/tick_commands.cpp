@@ -61,7 +61,7 @@ namespace Framework::Integrations::Server {
             }});
 
         registry.Add({"script.resmon",
-            "What each resource costs, over the last minute: script time per tick (mean and worst), time collecting garbage, heap used, its limit and memory outside it, and how many times it was reported slow (over `slowMs`). `tick` and `packet` are the runtimes those threads build their script values in.",
+            "What each resource costs, over the last minute: script time per tick (mean and worst), time collecting garbage, heap used, its limit and memory outside it, and how many times it was reported slow (over `slowMs`). `tick` and `packet` are the runtimes those threads build their script values in. `limits`, 0 for none: reaching `scriptMs` or `heapBytes` stops a resource; past `workers`, `new Worker()` throws.",
             Framework::Devtools::ObjectSchema(), Affinity::Script, Effect::Reads, [engine = sources.engine](const nlohmann::json &) -> nlohmann::json {
                 Framework::Scripting::NodeEngine *node = engine();
                 if (node == nullptr) {
@@ -72,7 +72,8 @@ namespace Framework::Integrations::Server {
                     runtimes.push_back({{"name", runtime.name}, {"msPerTick", runtime.scriptMsPerTick}, {"worstTickMs", runtime.scriptMsMaxTick}, {"totalSeconds", runtime.scriptSeconds}, {"gcMsPerSecond", runtime.gcMsPerSecond}, {"gcPauses", runtime.gcPauses},
                         {"heapUsedBytes", runtime.heapUsedBytes}, {"heapTotalBytes", runtime.heapTotalBytes}, {"heapLimitBytes", runtime.heapLimitBytes}, {"externalBytes", runtime.externalBytes}, {"slowReports", runtime.slowReports}});
                 }
-                return {{"runtimes", std::move(runtimes)}, {"slowMs", node->GetMonitor().GetSlowThresholdMs()}};
+                const Framework::Scripting::ScriptLimits &limits = node->GetLimits();
+                return {{"runtimes", std::move(runtimes)}, {"slowMs", node->GetMonitor().GetSlowThresholdMs()}, {"limits", {{"scriptMs", limits.timeMs}, {"heapBytes", limits.heapBytes}, {"workers", limits.workers}}}};
             }});
     }
 } // namespace Framework::Integrations::Server

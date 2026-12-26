@@ -444,8 +444,10 @@ MODULE(voice_client, {
 
         world.Talk(1, true);
         world.PumpFor(800);
-        EQUALS(listener.IsSpeakerTalking(speaker), true);
-        GREATER(listener.GetSpeakerLevel(speaker), 0.02f);
+        // Talking from their first packet, but heard only once their buffer has filled: on a runner that starts them
+        // late, that is still ahead.
+        const bool heard = world.PumpUntil([&] { return listener.IsSpeakerTalking(speaker) && listener.GetSpeakerLevel(speaker) > 0.02f; }, 5000);
+        EQUALS(heard, true);
         // The other player, who said nothing, is not talking and holds nothing.
         EQUALS(listener.IsSpeakerTalking(world.players[2]->Guid()), false);
 

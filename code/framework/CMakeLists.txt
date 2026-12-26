@@ -50,6 +50,7 @@ set(FRAMEWORK_SRC
     src/scripting/value_transfer.cpp
     src/scripting/function_references.cpp
     src/scripting/resource_monitor.cpp
+    src/scripting/script_watchdog.cpp
     src/scripting/builtins/builtins.cpp
     src/scripting/builtins/wrapper_cache.cpp
     src/scripting/builtins/value_classes.cpp

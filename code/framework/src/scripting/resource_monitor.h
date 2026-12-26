@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -94,6 +95,19 @@ namespace Framework::Scripting {
         // gives the runtime's own time in that call. 0 for an untracked key.
         double ChargedMs(const void *key, Clock::time_point now);
 
+        // How long the runtime being charged now has run for, if it is `key`'s: its own time since the outermost frame
+        // it has open, without what it spent in the runtimes it entered. 0 for any other key.
+        double RunningMs(const void *key, Clock::time_point now) const;
+
+        // The runtime being charged now, null for none, and when it would have been entered had it run without a pause.
+        // Any thread. The two are read one after the other, so together they are only a hint: whoever acts on them asks
+        // RunningMs() on the thread that runs the script.
+        struct Running {
+            const void *key = nullptr;
+            Clock::time_point since;
+        };
+        Running GetRunning() const;
+
         // Whether a second has passed since the last one closed, so the caller should Record() every runtime.
         bool SampleDue(Clock::time_point now) const;
         void Record(const void *key, const RuntimeSample &sample);
@@ -148,6 +162,8 @@ namespace Framework::Scripting {
         struct Frame {
             Slot *slot = nullptr;
             Clock::time_point since;
+            const void *key = nullptr;
+            Clock::duration own {0}; // charged to the runtime since its outermost open frame
         };
 
         struct ReportState {
@@ -156,10 +172,16 @@ namespace Framework::Scripting {
         };
 
         void Charge(Frame &frame, Clock::time_point now);
+        // The innermost open frame of `slot`, null if it has none.
+        Frame *FindFrame(const Slot *slot);
         void CloseSecond(Clock::time_point now);
+        // Shows the innermost frame to GetRunning(). Called whenever another frame becomes it.
+        void PublishRunning();
 
         std::unordered_map<const void *, std::unique_ptr<Slot>> _slots;
         std::vector<Frame> _stack;
+        std::atomic<const void *> _runningKey {nullptr};
+        std::atomic<Clock::time_point> _runningSince {Clock::time_point {}};
         std::unordered_map<std::string, ReportState> _slowReports;
         size_t _current = 0; // the window slot this second fills
         size_t _filled  = 1; // slots holding data, the current one included

@@ -1518,6 +1518,52 @@ MODULE(server_packet_thread, {
         server.Stop();
     });
 
+    IT("calls no state-bag listener of a resource that a limit ended", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_ended", R"(
+            const fs = require('node:fs');
+            Events.on('watch', (id) => {
+                new Entity(id).state.onChange('mood', (key, value) => fs.writeFileSync('$ROOT/mood' + value, 'heard'));
+                new Entity(id).state.set('mood', 1);
+                setTimeout(() => { for (;;) {} }, 1);
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        ServerPacketThreadTest::Client client;
+        const bool in = Join(server, client);
+        EQUALS(in, true);
+        if (!in) {
+            break;
+        }
+        const uint64_t avatarId = server.Replication()->GetViewerId(client.Guid());
+        std::atomic<bool> ended {false};
+        {
+            Framework::Scripting::EngineScope scope(server.GetScriptingModule()->GetEngine());
+            server.GetScriptingModule()->GetEngine()->SetLimits({.timeMs = 300});
+            // Told once the runtime is ended and before the resource is stopped, as its dependents' last handlers are.
+            server.GetScriptingModule()->GetResourceManager()->AddOnScriptError([&](const std::string &, const std::string &) {
+                const auto avatar = server.Replication()->GetWorld().Write<ServerPacketThreadTest::Avatar>(avatarId);
+                if (avatar) {
+                    Framework::Networking::Replication::StateBag::Set(avatar.Entity(), "mood", ServerPacketThreadTest::Server::Number(2));
+                    ended = true;
+                }
+            });
+            std::vector<v8::Local<v8::Value>> args {v8pp::to_v8(scope.Isolate(), static_cast<double>(avatarId))};
+            server.GetScriptingModule()->GetResourceManager()->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), "watch", args);
+        }
+        EQUALS(Pump(server, {&client},
+                   [&] {
+                       return ended.load();
+                   }),
+            true);
+        EQUALS(std::filesystem::exists(server.Marker("mood1")), true);
+        EQUALS(std::filesystem::exists(server.Marker("mood2")), false);
+        server.Stop();
+    });
+
     IT("runs a resource's state-bag listener on the script thread, whoever wrote the bag", {
         ServerPacketThreadTest::Server server;
         // A resource that listens to one entity's bag, and computes for most of its time.

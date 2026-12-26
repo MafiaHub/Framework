@@ -149,6 +149,13 @@ namespace Framework::Scripting {
             return _name;
         }
 
+        /**
+         * Caps the JavaScript heap at `bytes` (0: V8's own limit) and has `callback` called as the heap comes near it,
+         * in the middle of a collection. V8 ends the process if the callback does not return a higher limit. The caller
+         * holds the isolate's lock.
+         */
+        void LimitHeap(size_t bytes, v8::NearHeapLimitCallback callback, void *data);
+
         // Heap figures and the collector's running totals. Locks the isolate, so nothing may be running in it.
         RuntimeSample Sample();
 
