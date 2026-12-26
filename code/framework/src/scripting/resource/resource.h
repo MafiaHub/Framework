@@ -240,6 +240,8 @@ namespace Framework::Scripting {
         // Current state
         ResourceState _state = ResourceState::Unloaded;
         uint64_t _run        = 0;
+        // Stopped while it was down: no failure it is still being retired for restarts it. Until it is next started.
+        bool _keptDown = false;
         std::string _errorMessage;
         std::chrono::system_clock::time_point _stateTimestamp;
         std::chrono::system_clock::time_point _loadTimestamp;

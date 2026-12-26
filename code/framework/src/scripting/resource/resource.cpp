@@ -51,6 +51,7 @@ namespace Framework::Scripting {
         , _manifest(std::move(other._manifest))
         , _manifestValid(other._manifestValid)
         , _state(other._state)
+        , _keptDown(other._keptDown)
         , _errorMessage(std::move(other._errorMessage))
         , _stateTimestamp(other._stateTimestamp)
         , _loadTimestamp(other._loadTimestamp)
@@ -69,6 +70,7 @@ namespace Framework::Scripting {
             _manifest        = std::move(other._manifest);
             _manifestValid   = other._manifestValid;
             _state           = other._state;
+            _keptDown        = other._keptDown;
             _errorMessage    = std::move(other._errorMessage);
             _stateTimestamp  = other._stateTimestamp;
             _loadTimestamp   = other._loadTimestamp;

@@ -845,6 +845,82 @@ MODULE(resource_isolation, {
         engine.Shutdown();
         TestManagerHelper::Cleanup();
     });
+    IT("keeps down a resource that a listener stops when it hears of its failure", {
+        TestManagerHelper::Cleanup();
+        TestManagerHelper::CreateTestResource("onstop", R"({"name":"onstop","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("onstop", "main.js", "__record('onstopLoads', __recorded('onstopLoads') + 1);");
+        TestManagerHelper::CreateTestResource("onerror", R"({"name":"onerror","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("onerror", "main.js", "__record('onerrorLoads', __recorded('onerrorLoads') + 1);");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 2u);
+        EQUALS((bool)manager.StartResource("onstop"), true);
+        EQUALS((bool)manager.StartResource("onerror"), true);
+        bool listening = true;
+        manager.AddOnResourceStopped([&](const std::string &name) {
+            if (listening && name == "onstop") {
+                static_cast<void>(manager.StopResource(name));
+            }
+        });
+        manager.AddOnResourceError([&](const std::string &name, const std::string &) {
+            if (listening && name == "onerror") {
+                static_cast<void>(manager.StopResource(name));
+            }
+        });
+
+        manager.HandleResourceRuntimeError("onstop", "onstop fixture");
+        manager.HandleResourceRuntimeError("onerror", "onerror fixture");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        manager.ProcessScheduledRestarts();
+        EQUALS(manager.IsResourceRunning("onstop"), false);
+        EQUALS(manager.IsResourceRunning("onerror"), false);
+
+        // Started again, the stop is over: its next failure is followed by a restart.
+        listening = false;
+        EQUALS((bool)manager.StartResource("onerror"), true);
+        manager.HandleResourceRuntimeError("onerror", "onerror fixture");
+        EQUALS(manager.IsResourceRunning("onerror"), false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        manager.ProcessScheduledRestarts();
+        EQUALS(manager.IsResourceRunning("onerror"), true);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
+    IT("restarts a resource refreshed while it waited, unless its new manifest does not ask for it", {
+        TestManagerHelper::Cleanup();
+        TestManagerHelper::CreateTestResource("willing", R"({"name":"willing","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("willing", "main.js", "__record('willingLoads', __recorded('willingLoads') + 1);");
+        TestManagerHelper::CreateTestResource("unwilling", R"({"name":"unwilling","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");
+        TestManagerHelper::CreateTestScript("unwilling", "main.js", "__record('unwillingLoads', __recorded('unwillingLoads') + 1);");
+        Framework::Scripting::NodeEngine engine;
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        Framework::Scripting::ResourceManagerConfig config;
+        config.resourcesPath = TestManagerHelper::GetTestResourcePath();
+        Framework::Scripting::ResourceManager manager(&engine, config);
+        TestManagerHelper::RegisterEvents(engine, manager);
+        EQUALS(manager.DiscoverResources(), 2u);
+        EQUALS((bool)manager.StartResource("willing"), true);
+        EQUALS((bool)manager.StartResource("unwilling"), true);
+
+        manager.HandleResourceRuntimeError("willing", "willing fixture");
+        manager.HandleResourceRuntimeError("unwilling", "unwilling fixture");
+        TestManagerHelper::CreateTestResource("unwilling", R"({"name":"unwilling","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"stop"}})");
+        EQUALS((bool)manager.RefreshAll(), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        manager.ProcessScheduledRestarts();
+        EQUALS(manager.IsResourceRunning("willing"), true);
+        EQUALS(manager.IsResourceRunning("unwilling"), false);
+
+        static_cast<void>(manager.StopAll());
+        engine.Shutdown();
+        TestManagerHelper::Cleanup();
+    });
     IT("brings the dependents back with a resource started by hand before its scheduled restart, and does not restart it again", {
         TestManagerHelper::Cleanup();
         TestManagerHelper::CreateTestResource("early", R"({"name":"early","version":"1.0.0","mafiahub":{"server":"main.js","errorBehavior":"restart"}})");

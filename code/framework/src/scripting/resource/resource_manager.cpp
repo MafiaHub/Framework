@@ -523,6 +523,7 @@ namespace Framework::Scripting {
             }
             return ResourceOperationResult("Dependency cycle: " + chain + std::string(name));
         }
+        resource->_keptDown = false;
         _startChain.emplace_back(name);
         // Unwinds on every return below, and there are many.
         struct ChainGuard {
@@ -664,7 +665,8 @@ namespace Framework::Scripting {
 
         if (!resource->IsRunning()) {
             // Stopping one that is down already keeps it down, even when it, or what it depends on, was to restart after
-            // an error.
+            // an error. A listener told of the error gets here before that restart is scheduled.
+            resource->_keptDown = true;
             CancelScheduledRestart(name);
             for (auto &[_, dependents] : _dependentsAwaitingRestart) {
                 std::erase(dependents, name);
@@ -1553,7 +1555,7 @@ namespace Framework::Scripting {
 
     bool ResourceManager::ScheduleAutoRestart(const std::string &resourceName) {
         Resource *resource = GetResourceMutable(resourceName);
-        if (!resource || !resource->CanAutoRestart()) {
+        if (!resource || resource->_keptDown || !resource->CanAutoRestart()) {
             return false;
         }
 
@@ -1561,7 +1563,7 @@ namespace Framework::Scripting {
         int backoffMs = resource->GetRestartBackoffMs();
 
         std::scoped_lock lock(_scheduledRestartsMutex);
-        _scheduledRestarts.push_back({resourceName, std::chrono::system_clock::now() + std::chrono::milliseconds(backoffMs)});
+        _scheduledRestarts.push_back({resourceName, std::chrono::steady_clock::now() + std::chrono::milliseconds(backoffMs)});
 
         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->info("Scheduled restart for {} in {}ms", resourceName, backoffMs);
         return true;
@@ -1577,7 +1579,7 @@ namespace Framework::Scripting {
     void ResourceManager::ProcessScheduledRestarts() {
         // Each leaves the list only when its turn comes, so that a stop while an earlier one starts still cancels it.
         // Those scheduled meanwhile are due after `now`.
-        const auto now = std::chrono::system_clock::now();
+        const auto now = std::chrono::steady_clock::now();
         while (true) {
             std::string name;
             {
@@ -1592,8 +1594,11 @@ namespace Framework::Scripting {
                 _scheduledRestarts.erase(due);
             }
 
-            // Started some other way since: restarting it again would only take its dependents down a second time.
-            if (!IsResourceRunning(name)) {
+            // Started some other way since: restarting it again would only take its dependents down a second time. One
+            // refreshed since goes by its new manifest.
+            const Resource *resource = GetResource(name);
+            const bool wanted        = resource == nullptr || resource->GetManifest().GetMafiaHubConfig().errorBehavior == ErrorBehavior::Restart;
+            if (wanted && !IsResourceRunning(name)) {
                 if (const auto restarted = RestartResource(name); !restarted) {
                     Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->warn("Scheduled restart of resource '{}' failed: {}", name, restarted.GetError());
                 }

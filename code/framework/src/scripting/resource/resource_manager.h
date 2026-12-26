@@ -507,7 +507,7 @@ namespace Framework::Scripting {
         // Scheduled restarts
         struct ScheduledRestart {
             std::string resourceName;
-            std::chrono::system_clock::time_point scheduledTime;
+            std::chrono::steady_clock::time_point scheduledTime;
         };
         std::vector<ScheduledRestart> _scheduledRestarts;
         mutable std::mutex _scheduledRestartsMutex;
