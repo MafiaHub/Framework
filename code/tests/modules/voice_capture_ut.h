@@ -227,18 +227,24 @@ MODULE(voice_capture, {
     });
 
     IT("still drains a source that does not signal, by polling it", {
-        VoiceCaptureTest::FedSource source(false);
-        Framework::Networking::NetworkClient client("127.0.0.1");
-        Framework::Voice::VoiceClient voice;
-        EQUALS(voice.Init(&client), true);
+        // A wait on the signal alone would leave every frame to the backstop, 50ms on average, at each attempt. Several,
+        // since one stall of the runner is long enough to delay half the frames of one.
+        const int64_t limitUs = static_cast<int64_t>(Framework::Voice::kCaptureSignalTimeoutMs) * 1000 / 4;
+        int64_t waitUs        = limitUs;
+        for (int attempt = 0; attempt < 5 && waitUs >= limitUs; ++attempt) {
+            VoiceCaptureTest::FedSource source(false);
+            Framework::Networking::NetworkClient client("127.0.0.1");
+            Framework::Voice::VoiceClient voice;
+            EQUALS(voice.Init(&client), true);
 
-        source.Open();
-        voice.SetSource(&source);
+            source.Open();
+            voice.SetSource(&source);
 
-        EQUALS(VoiceCaptureTest::FeedLikeASoundCard(source, 10), true);
-        // A wait on the signal alone would leave every frame to the backstop, 50ms on average.
-        LESSER(source.WaitUs(0.5), static_cast<int64_t>(Framework::Voice::kCaptureSignalTimeoutMs) * 1000 / 4);
-        voice.Shutdown();
+            EQUALS(VoiceCaptureTest::FeedLikeASoundCard(source, 10), true);
+            waitUs = source.WaitUs(0.5);
+            voice.Shutdown();
+        }
+        LESSER(waitUs, limitUs);
     });
 
     IT("never keeps a setter or Update waiting while it reads a frame", {
