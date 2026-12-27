@@ -30,6 +30,7 @@ else()
         endif()
         set(MAFIA_HUB_LIB "${CMAKE_CURRENT_SOURCE_DIR}/lib/MafiaHubServices.lib")
         set(MAFIA_HUB_UPDATER "${CMAKE_CURRENT_SOURCE_DIR}/bin/MafiaHubUpdater.exe")
+        set(MAFIA_HUB_RUNTIME "${CMAKE_CURRENT_SOURCE_DIR}/bin/MafiaHubRuntime.dll")
     elseif(APPLE)
         set(PLATFORM_ZIP "mafiahub-services-macos-latest.zip")
         set(MAFIA_HUB_LIB "${CMAKE_CURRENT_SOURCE_DIR}/lib/libMafiaHubServices_macos.a")
@@ -153,6 +154,13 @@ else()
             IMPORTED_LOCATION "${MAFIA_HUB_UPDATER}")
     endif()
 
+    # Loaded by a client at start, never linked, so it needs no import library.
+    if(WIN32 AND EXISTS "${MAFIA_HUB_RUNTIME}")
+        add_library(MafiaHubRuntime MODULE IMPORTED GLOBAL)
+        set_target_properties(MafiaHubRuntime PROPERTIES
+            IMPORTED_LOCATION "${MAFIA_HUB_RUNTIME}")
+    endif()
+
     # SDK: the archive and, on Windows, the updater travel with the Framework; the headers go with
     # the Framework's own (install(DIRECTORY) in code/framework/CMakeLists.txt).
     get_filename_component(_mhs_lib_name "${MAFIA_HUB_LIB}" NAME)
@@ -172,6 +180,12 @@ else()
         fw_sdk_imported_snippet(
             "add_executable(MafiaHubUpdater IMPORTED)"
             "set_target_properties(MafiaHubUpdater PROPERTIES IMPORTED_LOCATION \"\${PACKAGE_PREFIX_DIR}/${FW_SDK_RUNTIME_DIR}/client/MafiaHubUpdater.exe\")")
+    endif()
+    if(TARGET MafiaHubRuntime)
+        fw_sdk_runtime(CLIENT "${MAFIA_HUB_RUNTIME}")
+        fw_sdk_imported_snippet(
+            "add_library(MafiaHubRuntime MODULE IMPORTED)"
+            "set_target_properties(MafiaHubRuntime PROPERTIES IMPORTED_LOCATION \"\${PACKAGE_PREFIX_DIR}/${FW_SDK_RUNTIME_DIR}/client/MafiaHubRuntime.dll\")")
     endif()
     if(EXISTS "${LOCAL_BUILD_TXT}")
         file(READ "${LOCAL_BUILD_TXT}" _mhs_build)

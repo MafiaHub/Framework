@@ -157,6 +157,10 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           cmake --build build --target MafiaHubUpdater --config ${{ matrix.build_type }}
+      - name: Build MafiaHubRuntime
+        if: matrix.artifact_name == 'mafiahub-services-windows-x64'
+        run: |
+          cmake --build build --target MafiaHubRuntime --config ${{ matrix.build_type }}
       - name: Upload MafiaHub Services
         uses: actions/upload-artifact@v7
         with:
