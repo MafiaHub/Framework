@@ -17,6 +17,7 @@
 #include "utils/hashing.h"
 #include "utils/string_utils.h"
 #include "utils/url_protocol.h"
+#include "utils/wine.h"
 
 #include <Psapi.h>
 #include <ShellScalingApi.h>
@@ -294,12 +295,6 @@ namespace {
         return gImagePath && (!module || module == GetModuleHandle(nullptr));
     }
 
-    // Wine's ntdll exports wine_get_version; Windows' does not. Checked once per process.
-    bool IsRunningUnderWine() {
-        static const bool underWine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
-        return underWine;
-    }
-
     // Whether an import resolves from kernel32 or kernelbase, the only modules whose LoadLibraryEx* we replace.
     bool IsKernelModule(HMODULE module) {
         return module == GetModuleHandleW(L"kernel32.dll") || module == GetModuleHandleW(L"kernelbase.dll");
@@ -349,7 +344,7 @@ namespace {
         if (const auto module = LoadSystemGraphics(name, flags)) {
             return module;
         }
-        return IsRunningUnderWine() ? LoadLibraryExWineCompatible(name, file, flags) : LoadLibraryExW(name, file, flags);
+        return Framework::Utils::IsRunningUnderWine() ? LoadLibraryExWineCompatible(name, file, flags) : LoadLibraryExW(name, file, flags);
     }
 } // namespace
 
@@ -458,7 +453,7 @@ HMODULE WINAPI LoadLibraryExA_Hook(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwF
     if (!MultiByteToWideChar(codePage, 0, lpLibFileName, -1, wideName.data(), size)) {
         return LoadLibraryExA(lpLibFileName, hFile, dwFlags);
     }
-    if (!IsRunningUnderWine()) {
+    if (!Framework::Utils::IsRunningUnderWine()) {
         const auto module = LoadSystemGraphics(wideName.c_str(), dwFlags);
         return module ? module : LoadLibraryExA(lpLibFileName, hFile, dwFlags);
     }
@@ -1080,10 +1075,10 @@ namespace Framework::Launcher {
             // libraries; under Wine the hooks also work around its loader
             if (IsKernelModule(hmod)) {
                 const bool systemGraphics = _config.useSystemGraphicsLibraries;
-                if (exportName == "LoadLibraryExW" && (systemGraphics || IsRunningUnderWine())) {
+                if (exportName == "LoadLibraryExW" && (systemGraphics || Framework::Utils::IsRunningUnderWine())) {
                     return reinterpret_cast<LPVOID>(LoadLibraryExW_Hook);
                 }
-                if (exportName == "LoadLibraryExA" && (systemGraphics || IsRunningUnderWine())) {
+                if (exportName == "LoadLibraryExA" && (systemGraphics || Framework::Utils::IsRunningUnderWine())) {
                     return reinterpret_cast<LPVOID>(LoadLibraryExA_Hook);
                 }
                 if (exportName == "LoadLibraryW" && systemGraphics) {
