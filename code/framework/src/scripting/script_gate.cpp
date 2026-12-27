@@ -75,7 +75,7 @@ namespace Framework::Scripting {
                 uint64_t collections            = 0;
                 uintptr_t at                    = 0;
                 int count                       = 0;
-                std::array<void *, kMaxFrames> frames;
+                std::array<void *, kMaxFrames> frames {};
                 NestedCall call;
             };
             static constexpr size_t kTracedStacks = 32;
@@ -116,7 +116,7 @@ namespace Framework::Scripting {
         constexpr int kMaxTrackedDepth = 48;
 
         v8::Local<v8::StackTrace> ScriptStack(v8::Isolate *isolate, int limit) {
-            return v8::StackTrace::CurrentStackTrace(isolate, limit, static_cast<v8::StackTrace::StackTraceOptions>(v8::StackTrace::kLineNumber | v8::StackTrace::kColumnOffset | v8::StackTrace::kScriptId));
+            return v8::StackTrace::CurrentStackTrace(isolate, limit, v8::StackTrace::kDetailed);
         }
 
         // Whether script of this isolate is running further up this thread's stack. The caller is inside the isolate.
@@ -255,7 +255,7 @@ namespace Framework::Scripting {
                 return;
             }
             void *const at = FW_STACK_ADDRESS();
-            std::array<void *, IsolateState::TracedStack::kMaxFrames> frames;
+            std::array<void *, IsolateState::TracedStack::kMaxFrames> frames {};
             const uint64_t collections = state->collections;
             const int count            = SampleStack(isolate, at, frames);
             // A full sample may be a part of the stack only, which is not enough to know it by.
