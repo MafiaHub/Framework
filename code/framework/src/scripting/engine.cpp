@@ -37,7 +37,7 @@ namespace Framework::Scripting {
         v8::TryCatch tryCatch(isolate);
 
         v8::Local<v8::String> source = v8::String::NewFromUtf8(isolate, code.data(), v8::NewStringType::kNormal, static_cast<int>(code.size())).ToLocalChecked();
-        v8::ScriptOrigin origin(v8::String::NewFromUtf8(isolate, filename.data(), v8::NewStringType::kNormal, static_cast<int>(filename.size())).ToLocalChecked());
+        v8::ScriptOrigin origin(v8::String::NewFromUtf8(isolate, filename.data(), v8::NewStringType::kNormal, static_cast<int>(filename.size())).ToLocalChecked(), 0, 0, false, -1, {}, false, false, false, _compiledMark.Get(isolate));
 
         v8::Local<v8::Script> script;
         if (!v8::Script::Compile(context, source, &origin).ToLocal(&script)) {
@@ -62,6 +62,18 @@ namespace Framework::Scripting {
         }
 
         return true;
+    }
+
+    bool Engine::CompiledRunningScript() const {
+        v8::Isolate *isolate = GetIsolate();
+        v8::Local<v8::Data> options;
+        return isolate->GetCurrentHostDefinedOptions().ToLocal(&options) && options == _compiledMark.Get(isolate);
+    }
+
+    bool Engine::CompiledScriptOf(v8::Local<v8::Function> function) const {
+        // A function of V8's own is in no script and has no options, and an engine that marks none has no mark.
+        const v8::Local<v8::Data> options = function->GetScriptOrigin().GetHostDefinedOptions();
+        return !options.IsEmpty() && options == _compiledMark.Get(GetIsolate());
     }
 
     bool Engine::InitFrameworkSDK() {

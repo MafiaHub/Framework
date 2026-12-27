@@ -183,7 +183,17 @@ namespace Framework::Scripting {
             return _resourceManager;
         }
 
+        // Tell whether the engine compiled the script that is running: one it was given to execute, a module it
+        // loaded, or code such a script made from a string. V8 keeps one function per text given to the Function
+        // constructor, so there the first script to use a text counts. Call it with the isolate entered and a handle scope
+        // open.
+        bool CompiledRunningScript() const;
+        // Tell the same of the script `function` was written in. Code made from a string is not followed to its maker.
+        bool CompiledScriptOf(v8::Local<v8::Function> function) const;
+
       protected:
+        // Rides on every script the engine compiles, as its host-defined options. Empty in an engine that sets none.
+        v8::Global<v8::PrimitiveArray> _compiledMark;
         std::string _lastError;
         SDKRegisterCallback _sdkRegisterCallback;
         RuntimeSetupCallback _runtimeSetupCallback;

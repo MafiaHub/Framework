@@ -229,6 +229,80 @@ MODULE(client_scripting, {
         vfs.Unmount("restart.zip");
         vfs.Unmount("restart-other.zip");
     });
+    IT("tells whether the engine compiled the running script", {
+        auto &vfs = Framework::Utils::Vfs::Get();
+        EQUALS(vfs.Init(nullptr), true);
+        Framework::Utils::Package::Writer writer;
+        EQUALS(writer.Add("package.json", "{\"name\":\"known\",\"version\":\"1.0.0\",\"mafiahub\":{\"clientScripts\":[\"client.js\"]}}"), true);
+        EQUALS(writer.Add("client.js", "const seen = globalThis.seen = {own: compiled(), module: require('./helper')()};"
+                                       "setTimeout(() => { seen.timer = compiled(); }, 1);"
+                                       "(async () => { await null; seen.continuation = compiled(); })();"
+                                       "seen.evaluated = eval('compiled()');"
+                                       "globalThis.made = new Function('return compiled()');"
+                                       "seen.made = made();"
+                                       "import('./helper.js').then(() => { seen.imported = 'loaded'; }, () => { seen.imported = 'refused'; });"),
+            true);
+        EQUALS(writer.Add("helper.js", "module.exports = () => compiled();"), true);
+        std::string blob, zip, error;
+        EQUALS(writer.Build(nullptr, blob) && Framework::Utils::Package::Open(blob, nullptr, zip, error), true);
+        EQUALS(vfs.MountMemory(std::move(zip), "known.zip", Framework::Utils::Vfs::ResourcePath("known"), error), true);
+
+        Framework::Scripting::V8Engine engine;
+        engine.SetModuleRootPath(Framework::Utils::Vfs::kResourceMountRoot);
+        EQUALS(engine.Init(), Framework::Scripting::ScriptingError::SCRIPTING_NONE);
+        // What `source` evaluates to when it is compiled past the engine, under the name of the resource's own file.
+        const auto outside = [&](const char *source) {
+            bool answer = true;
+            ClientValueClasses::In(engine, [&](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+                v8::ScriptOrigin origin(v8::String::NewFromUtf8Literal(isolate, "/resources/known/client.js"));
+                answer = v8::Script::Compile(context, v8::String::NewFromUtf8(isolate, source).ToLocalChecked(), &origin).ToLocalChecked()->Run(context).ToLocalChecked()->IsTrue();
+            });
+            return answer;
+        };
+        {
+            Framework::Scripting::ResourceManagerConfig config;
+            config.resourcesPath = Framework::Utils::Vfs::kResourceMountRoot;
+            config.isClient      = true;
+            Framework::Scripting::ResourceManager manager(&engine, config);
+            ClientValueClasses::In(engine, [](v8::Isolate *isolate, v8::Local<v8::Context> context) {
+                // The engine lets no script make code from a string. A host that does must find that code known too.
+                context->AllowCodeGenerationFromStrings(true);
+                const auto compiled = v8::Function::New(context, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
+                    info.GetReturnValue().Set(Framework::Scripting::V8Engine::FromContext(info.GetIsolate()->GetCurrentContext())->CompiledRunningScript());
+                }).ToLocalChecked();
+                context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "compiled"), compiled).Check();
+                const auto compiledIt = v8::Function::New(context, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
+                    info.GetReturnValue().Set(Framework::Scripting::V8Engine::FromContext(info.GetIsolate()->GetCurrentContext())->CompiledScriptOf(info[0].As<v8::Function>()));
+                }).ToLocalChecked();
+                context->Global()->Set(context, v8::String::NewFromUtf8Literal(isolate, "compiledIt"), compiledIt).Check();
+            });
+            EQUALS(manager.DiscoverResources(), 1u);
+            EQUALS(static_cast<bool>(manager.StartAll()), true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            engine.Tick();
+            // The engine has no dynamic import, so there is no imported module to tell apart.
+            EQUALS(engine.Execute("const want = {own: true, module: true, timer: true, continuation: true, evaluated: true, made: true, imported: 'refused'};"
+                                  "for (const key in want) if (seen[key] !== want[key]) throw Error(key + ': ' + seen[key]);"),
+                true);
+            EQUALS(engine.Execute("if (!compiled()) throw Error('text given to execute');"), true);
+
+            // The file's name does not make a script the engine's, and neither does the code that script makes.
+            EQUALS(outside("compiled()"), false);
+            EQUALS(outside("eval('compiled()')"), false);
+            // V8 hands out one function per text: with the text of `made` this would be the resource's own again.
+            EQUALS(outside("new Function('return !!compiled()')()"), false);
+            // The script that is running answers: the resource's function is the engine's whoever calls it.
+            EQUALS(outside("made()"), true);
+            // A function is told by the script it was written in, whoever asks; one of V8's own is in none.
+            EQUALS(engine.Execute("globalThis.own = () => 0; if (!compiledIt(own) || compiledIt(parseInt)) throw Error('own function');"), true);
+            EQUALS(outside("globalThis.other = () => 0; compiledIt(own) && !compiledIt(other)"), true);
+            EQUALS(engine.Execute("if (compiledIt(other)) throw Error('function written past the engine');"), true);
+            static_cast<void>(manager.StopAll());
+        }
+        engine.Shutdown();
+        vfs.Unmount("known.zip");
+    });
+
     IT("routes thrown client timers and unhandled promises through resource cleanup", {
         auto &vfs = Framework::Utils::Vfs::Get();
         EQUALS(vfs.Init(nullptr), true);
