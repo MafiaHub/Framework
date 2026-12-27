@@ -2219,8 +2219,7 @@ namespace Framework::Integrations::Server {
         }
 
         // Detach signal handlers
-        sig_detach(SIGINT, sig_slot(this, &Instance::OnSignal));
-        sig_detach(SIGTERM, sig_slot(this, &Instance::OnSignal));
+        sig_detach(this);
 
         CoreModules::SetWebserver(nullptr);
         CoreModules::SetNetworkPeer(nullptr);
