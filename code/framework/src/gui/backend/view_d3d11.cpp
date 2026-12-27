@@ -227,9 +227,9 @@ namespace Framework::GUI {
                 const size_t required = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
 
                 // Resize() moves the view at once, CEF reallocates on its next OnPaint. Between the
-                // two the view describes more pixels than the buffer holds, so copying by its
-                // dimensions reads past the end.
-                if (required != 0 && pixelData.size() >= required) {
+                // two the buffer has the old row length and may hold fewer pixels than the view, so
+                // the last texture stays up until a paint matches.
+                if (required != 0 && renderHandler->GetPixelWidth() == width && renderHandler->GetPixelHeight() == height && pixelData.size() >= required) {
                     Graphics::Bitmap bmp;
                     bmp.format = Graphics::BitmapFormat::BGRA8;
                     bmp.width  = width;
@@ -254,9 +254,8 @@ namespace Framework::GUI {
                         backend->UpdateTexture(_cpuTextureID, bmp);
                         renderHandler->ClearPixelDataDirty();
                     }
-
-                    gpuState.texture_1_id = _cpuTextureID;
                 }
+                gpuState.texture_1_id = _cpuTextureID;
             }
         }
 
