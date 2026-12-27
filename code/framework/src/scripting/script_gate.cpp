@@ -10,12 +10,24 @@
 
 #include "resource_monitor.h"
 
+#include <v8-unwinder.h>
+
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+
+// An address in the calling function's stack frame.
+#ifdef _MSC_VER
+#include <intrin.h>
+#define FW_STACK_ADDRESS() _AddressOfReturnAddress()
+#else
+#define FW_STACK_ADDRESS() __builtin_frame_address(0)
+#endif
 
 namespace Framework::Scripting {
     namespace {
@@ -40,13 +52,37 @@ namespace Framework::Scripting {
                 int scriptId = 0;
                 int line     = 0;
                 int column   = 0;
+
+                bool operator==(const NestedCall &) const = default;
             };
-            static constexpr int kMaxNestedCalls = 8;
+            static constexpr int kMaxNestedCalls = 32;
             NestedCall nested[kMaxNestedCalls];
             int nestedCount = 0;
             // More of them than are remembered, or made from deeper than is looked at: no safe point until the
             // outermost call returns.
             bool untracked = false;
+
+            // Where a call was made from, by the return addresses on the stack instead of a stack trace. V8 reports
+            // every API call that could run script, each Object::Set of a native filling an object among them, and
+            // a trace per call was most of what a small native cost.
+            //
+            // Good only for "this is the stack that was traced before", never for "that call has returned": an
+            // address changes under a call in progress when its code moves or is deoptimised. A match is exact
+            // all the same: code moves, and its memory is used again, only in a mark-compact, which forgets them
+            // all, and a deoptimised frame's address is patched to one of its call site's own.
+            struct TracedStack {
+                static constexpr int kMaxFrames = 64;
+                uint64_t collections            = 0;
+                uintptr_t at                    = 0;
+                int count                       = 0;
+                std::array<void *, kMaxFrames> frames;
+                NestedCall call;
+            };
+            static constexpr size_t kTracedStacks = 32;
+            // Made when the first call is traced: most runtimes never need it.
+            std::unique_ptr<std::array<TracedStack, kTracedStacks>> traced;
+            // Mark-compacts so far. From 1: a TracedStack never filled in matches none.
+            uint64_t collections = 1;
         };
 
         std::mutex gIsolatesMutex;
@@ -89,6 +125,47 @@ namespace Framework::Scripting {
             return v8::StackTrace::CurrentStackTrace(isolate, 1, v8::StackTrace::kOverview)->GetFrameCount() > 0;
         }
 
+        // The return addresses of the script and native frames on this thread's stack, from the native that called
+        // the API up. The caller is inside an API call. 0 when there is no script, or V8 cannot tell.
+        int SampleStack(v8::Isolate *isolate, void *at, std::array<void *, IsolateState::TracedStack::kMaxFrames> &frames) {
+            // V8 starts from where script last left for native code; it wants the stack pointer only as a bound.
+            v8::RegisterState registers;
+            registers.pc = nullptr;
+            registers.fp = nullptr;
+            registers.sp = at;
+            v8::SampleInfo info {};
+            isolate->GetStackSample(registers, frames.data(), frames.size(), &info);
+            return static_cast<int>(info.frames_count);
+        }
+
+        IsolateState::TracedStack &TracedSlot(IsolateState &state, uintptr_t at, const std::array<void *, IsolateState::TracedStack::kMaxFrames> &frames, int count) {
+            if (state.traced == nullptr) {
+                state.traced = std::make_unique<std::array<IsolateState::TracedStack, IsolateState::kTracedStacks>>();
+            }
+            uint64_t hash = at;
+            for (int i = 0; i < count; ++i) {
+                hash = (hash ^ reinterpret_cast<uintptr_t>(frames[i])) * 0x9E3779B97F4A7C15ull;
+            }
+            return (*state.traced)[(hash >> 32) % IsolateState::kTracedStacks];
+        }
+
+        // Forgets the nested calls that `stack`, the script's stack now, shows to have returned.
+        void ForgetReturned(IsolateState &state, v8::Local<v8::StackTrace> stack) {
+            v8::Isolate *isolate = state.isolate;
+            const int depth      = stack->GetFrameCount();
+            const auto returned  = [&](const IsolateState::NestedCall &call) {
+                // No deeper than where the call was made from. Otherwise in progress if the frame that made it is
+                // still there and still at that call. Frames come top first.
+                if (depth <= call.depth) {
+                    return true;
+                }
+                const v8::Local<v8::StackFrame> frame = stack->GetFrame(isolate, static_cast<uint32_t>(depth - call.depth));
+                return frame->GetScriptId() != call.scriptId || frame->GetLineNumber() != call.line || frame->GetColumn() != call.column;
+            };
+            const auto end    = std::remove_if(state.nested, state.nested + state.nestedCount, returned);
+            state.nestedCount = static_cast<int>(end - state.nested);
+        }
+
         // Whether native code that called back into script may still be on the stack. Forgets the calls it finds
         // have returned.
         bool UnderNestedCall(IsolateState &state) {
@@ -101,23 +178,11 @@ namespace Framework::Scripting {
             v8::Isolate *isolate = state.isolate;
             v8::HandleScope scope(isolate);
             const v8::Local<v8::StackTrace> stack = ScriptStack(isolate, kMaxTrackedDepth);
-            const int depth                       = stack->GetFrameCount();
-            if (depth >= kMaxTrackedDepth) {
+            if (stack->GetFrameCount() >= kMaxTrackedDepth) {
                 return true;
             }
-            for (int i = 0; i < state.nestedCount; ++i) {
-                const IsolateState::NestedCall &call = state.nested[i];
-                // Deeper than where the call was made from: in progress if the frame that made it is still there
-                // and still at that call. Frames come top first.
-                if (depth > call.depth) {
-                    const v8::Local<v8::StackFrame> frame = stack->GetFrame(isolate, static_cast<uint32_t>(depth - call.depth));
-                    if (frame->GetScriptId() == call.scriptId && frame->GetLineNumber() == call.line && frame->GetColumn() == call.column) {
-                        return true;
-                    }
-                }
-            }
-            state.nestedCount = 0;
-            return false;
+            ForgetReturned(state, stack);
+            return state.nestedCount != 0;
         }
 
         void Request(IsolateState &state) {
@@ -164,16 +229,44 @@ namespace Framework::Scripting {
             }
         }
 
-        // Every call the API makes into script. One made while script is already running came from native code
-        // that script called; any other is the script thread starting to run the isolate.
+        // False when there is no room left for it.
+        bool Remember(IsolateState &state, const IsolateState::NestedCall &call) {
+            // The same call site again, as a native that calls back once per element does: already remembered.
+            if (std::find(state.nested, state.nested + state.nestedCount, call) != state.nested + state.nestedCount) {
+                return true;
+            }
+            if (state.nestedCount == IsolateState::kMaxNestedCalls) {
+                return false;
+            }
+            state.nested[state.nestedCount++] = call;
+            return true;
+        }
+
+        // Every call the API makes that may run script, whether or not it does. One made while script is already
+        // running came from native code that script called; any other is the script thread starting to run the
+        // isolate.
         void OnBeforeCall(v8::Isolate *isolate) {
-            if (gGate.load(std::memory_order_acquire) == nullptr) {
+            // Held off: no safe point until whatever holds it off is done, and this call returns before that.
+            if (tHeldOff != 0 || gGate.load(std::memory_order_acquire) == nullptr) {
                 return;
             }
             IsolateState *state = Find(isolate);
             if (state == nullptr || state->untracked) {
                 return;
             }
+            void *const at = FW_STACK_ADDRESS();
+            std::array<void *, IsolateState::TracedStack::kMaxFrames> frames;
+            const uint64_t collections = state->collections;
+            const int count            = SampleStack(isolate, at, frames);
+            // A full sample may be a part of the stack only, which is not enough to know it by.
+            IsolateState::TracedStack *traced = nullptr;
+            if (count > 0 && count < IsolateState::TracedStack::kMaxFrames) {
+                traced = &TracedSlot(*state, reinterpret_cast<uintptr_t>(at), frames, count);
+                if (traced->collections == state->collections && traced->at == reinterpret_cast<uintptr_t>(at) && traced->count == count && std::equal(frames.begin(), frames.begin() + count, traced->frames.begin()) && Remember(*state, traced->call)) {
+                    return;
+                }
+            }
+
             v8::HandleScope scope(isolate);
             const v8::Local<v8::StackTrace> stack = ScriptStack(isolate, kMaxTrackedDepth);
             const int depth                       = stack->GetFrameCount();
@@ -181,20 +274,32 @@ namespace Framework::Scripting {
                 Rearm(*state);
                 return;
             }
-            if (depth >= kMaxTrackedDepth || state->nestedCount == IsolateState::kMaxNestedCalls) {
+            if (depth >= kMaxTrackedDepth) {
                 state->untracked = true;
                 return;
             }
             const v8::Local<v8::StackFrame> top = stack->GetFrame(isolate, 0);
             const IsolateState::NestedCall call {depth, top->GetScriptId(), top->GetLineNumber(), top->GetColumn()};
-            // The same call site again, as a native that calls back once per element does: already remembered.
-            for (int i = 0; i < state->nestedCount; ++i) {
-                const IsolateState::NestedCall &known = state->nested[i];
-                if (known.depth == call.depth && known.scriptId == call.scriptId && known.line == call.line && known.column == call.column) {
+            if (!Remember(*state, call)) {
+                // Most have returned: a script that works through many natives gets here, not one nested this deep.
+                ForgetReturned(*state, stack);
+                if (!Remember(*state, call)) {
+                    state->untracked = true;
                     return;
                 }
             }
-            state->nested[state->nestedCount++] = call;
+            // The trace allocates, so it can collect: the addresses sampled before it may be out of date.
+            if (traced != nullptr && collections == state->collections) {
+                traced->collections = collections;
+                traced->at          = reinterpret_cast<uintptr_t>(at);
+                traced->count       = count;
+                traced->call        = call;
+                std::copy_n(frames.begin(), count, traced->frames.begin());
+            }
+        }
+
+        void OnMarkCompact(v8::Isolate *, v8::GCType, v8::GCCallbackFlags, void *data) {
+            ++static_cast<IsolateState *>(data)->collections;
         }
 
         // The outermost call into the isolate returned: nothing native is left under script there.
@@ -269,6 +374,7 @@ namespace Framework::Scripting {
     void RegisterIsolate(v8::Isolate *isolate) {
         auto state     = std::make_unique<IsolateState>();
         state->isolate = isolate;
+        isolate->AddGCEpilogueCallback(&OnMarkCompact, state.get(), v8::kGCTypeMarkSweepCompact);
         {
             std::lock_guard lock(gIsolatesMutex);
             gIsolates[isolate] = std::move(state);
@@ -284,6 +390,8 @@ namespace Framework::Scripting {
         {
             std::lock_guard lock(gIsolatesMutex);
             if (const auto it = gIsolates.find(isolate); it != gIsolates.end()) {
+                isolate->RemoveGCEpilogueCallback(&OnMarkCompact, it->second.get());
+                it->second->traced.reset();
                 // Spent: a request that finds it set queues nothing more on an isolate about to go.
                 it->second->requested.store(true, std::memory_order_release);
                 gRetired.push_back(std::move(it->second));

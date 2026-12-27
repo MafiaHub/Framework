@@ -54,6 +54,10 @@ namespace ServerScriptThreadTest {
         std::atomic<bool> inTick {false};
         std::atomic<long> touches {0};
         std::atomic<long> touchesDuringTick {0};
+        // Up for as long as a callBack() is on the script's stack; a tick that sees it up has the world while that
+        // native is in the middle of its call.
+        std::atomic<int> underCallBack {0};
+        int ticksUnderCallBack = 0;
 
         void PostUpdate() override {
             const auto now = Clock::now();
@@ -62,6 +66,9 @@ namespace ServerScriptThreadTest {
             }
             lastTick = now;
             ++ticks;
+            if (underCallBack != 0) {
+                ++ticksUnderCallBack;
+            }
             inTick = true;
             std::this_thread::sleep_for(std::chrono::microseconds(300) + tickWork);
             for (int i = 0; i < tasksPerTick; ++i) {
@@ -104,11 +111,17 @@ namespace ServerScriptThreadTest {
             context->Global()->Set(context, v8pp::to_v8(isolate, "touchWorld"), touch.ToLocalChecked()).Check();
             // callBack(fn): a native that calls back into script and returns, as any binding that constructs a
             // wrapped object does (v8pp runs the class's constructor function).
-            v8::MaybeLocal<v8::Function> callBack = v8::Function::New(context, [](const v8::FunctionCallbackInfo<v8::Value> &info) {
-                if (info.Length() > 0 && info[0]->IsFunction()) {
-                    (void)info[0].As<v8::Function>()->Call(info.GetIsolate()->GetCurrentContext(), v8::Undefined(info.GetIsolate()), 0, nullptr);
-                }
-            });
+            v8::MaybeLocal<v8::Function> callBack = v8::Function::New(
+                context,
+                [](const v8::FunctionCallbackInfo<v8::Value> &info) {
+                    auto *self = static_cast<Server *>(info.Data().As<v8::External>()->Value());
+                    ++self->underCallBack;
+                    if (info.Length() > 0 && info[0]->IsFunction()) {
+                        (void)info[0].As<v8::Function>()->Call(info.GetIsolate()->GetCurrentContext(), v8::Undefined(info.GetIsolate()), 0, nullptr);
+                    }
+                    --self->underCallBack;
+                },
+                v8::External::New(isolate, this));
             context->Global()->Set(context, v8pp::to_v8(isolate, "callBack"), callBack.ToLocalChecked()).Check();
         }
 
@@ -381,6 +394,75 @@ MODULE(server_script_thread, {
             true);
         fprintf(stderr, "server_script_thread: under a native call, longest gap between ticks %.1f ms\n", server.longestGapMs);
         GREATER(server.longestGapMs, 300.0);
+        server.Stop();
+    });
+
+    IT("keeps ticking while a script computes after native calls from more places than are remembered", {
+        ServerScriptThreadTest::Server server;
+        const bool up = server.Start("fw_script_thread_places", R"(
+            const fs = require('node:fs');
+            let rounds = 0;
+            // One call site each, all of them returned by the time the script computes.
+            const places = Array.from({ length: 100 }, (_, i) => new Function('callBack', '\n'.repeat(i) + 'callBack(() => {});'));
+            setInterval(() => {
+                for (const place of places) { place(callBack); }
+                const end = Date.now() + 600;
+                while (Date.now() < end) {}
+                if (++rounds === 3) { fs.writeFileSync('$ROOT/busy', 'done'); }
+            }, 650);
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        EQUALS(server.TickUntil([&] {
+            return std::filesystem::exists(server.Marker("busy"));
+        }),
+            true);
+        fprintf(stderr, "server_script_thread: after calls from 100 places, longest gap between ticks %.1f ms over %d ticks\n", server.longestGapMs, server.ticks);
+        LESSER(server.longestGapMs, ServerScriptThreadTest::kLongestGapMs);
+        server.Stop();
+    });
+
+    IT("never ticks under a native call, whatever was called from the same place before", {
+        ServerScriptThreadTest::Server server;
+        const bool up = server.Start("fw_script_thread_same_place", R"(
+            const fs = require('node:fs');
+            require('node:v8').setFlagsFromString('--expose-gc');
+            const gc = require('node:vm').runInNewContext('gc');
+            const spin = (ms) => { const end = performance.now() + ms; while (performance.now() < end) {} };
+            const quick = () => {};
+            // Longer than a tick's interval: one wants the world meanwhile.
+            const long = () => spin(25);
+            const places = Array.from({ length: 5 }, (_, i) => new Function('callBack', 'fn', '\n'.repeat(i) + 'callBack(fn);'));
+            const at = (depth, place, fn) => depth === 0 ? place(callBack, fn) : at(depth - 1, place, fn);
+            let rounds = 0;
+            setInterval(() => {
+                for (let i = 0; i < 20; ++i) {
+                    // The same stack both times. The first call has returned when a tick gets the world between
+                    // them, so all that is known of it is forgotten; the second is in progress when one wants it.
+                    for (const fn of [quick, long]) {
+                        at(i % 5, places[i % 5], fn);
+                        if (fn === quick) {
+                            if (i % 4 === 3) { gc(); }
+                            long();
+                        }
+                    }
+                }
+                if (++rounds === 2) { fs.writeFileSync('$ROOT/busy', 'done'); }
+            }, 1);
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        EQUALS(server.TickUntil([&] {
+            return std::filesystem::exists(server.Marker("busy"));
+        }, std::chrono::seconds(60)),
+            true);
+        fprintf(stderr, "server_script_thread: %d ticks beside native calls from the same places, %d under one\n", server.ticks, server.ticksUnderCallBack);
+        GREATER(server.ticks, 40);
+        EQUALS(server.ticksUnderCallBack, 0);
         server.Stop();
     });
 
