@@ -12,6 +12,7 @@
 #include <utils/path.h>
 #include <utils/process_shutdown.h>
 #include <utils/profiler.h>
+#include <utils/wine.h>
 
 #include "graphics/backend/d3d12.h"
 #include "gui/backend/view_d3d11.h"
@@ -231,6 +232,12 @@ namespace Framework::GUI {
     Utils::Result<void, Error> Manager::Init(const std::string &rootDir, ViewportConfiguration initialViewport, Graphics::Renderer *renderer, bool gpuAccelerated) {
         if (_cefInitialized) {
             return {};
+        }
+        // Wine: CEF's shared textures open and copy without an error, yet views were reported to stay
+        // invisible under Proton, so nothing would trigger the fallback to the CPU path.
+        if (gpuAccelerated && Utils::IsRunningUnderWine()) {
+            Framework::Logging::GetLogger("Web")->info("Running under Wine: web views are drawn on the CPU");
+            gpuAccelerated = false;
         }
         _graphicsRenderer = renderer;
         _gpuAccelerated   = gpuAccelerated;

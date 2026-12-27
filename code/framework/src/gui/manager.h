@@ -91,6 +91,7 @@ namespace Framework::GUI {
         // An interrupted update or an antivirus quarantine is the usual cause.
         static constexpr int32_t kErrorMissingRuntimeFiles = 1;
 
+        // gpuAccelerated is ignored under Wine, where views are always drawn on the CPU.
         [[nodiscard]] Utils::Result<void, Error> Init(const std::string &rootDir, ViewportConfiguration initialViewport, Graphics::Renderer *renderer, bool gpuAccelerated = false);
         // Has Chromium answer its DevTools protocol on this port of 127.0.0.1, with no password: for development only.
         // Before Init; 0, the default, for not at all.
