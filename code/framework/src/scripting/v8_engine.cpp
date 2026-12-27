@@ -214,6 +214,7 @@ namespace Framework::Scripting {
 
         // Dispose the isolate; its block is freed after it.
         const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
+        _compiledMark.Reset();
         _isolate->Dispose();
         _isolate = nullptr;
         _promiseOwnerKey      = {};
@@ -264,12 +265,15 @@ namespace Framework::Scripting {
         _promiseOwnerKey.Set(_isolate, v8::Private::ForApi(_isolate, v8::String::NewFromUtf8Literal(_isolate, "Framework.promiseOwner")));
         _promiseGenerationKey.Set(_isolate, v8::Private::ForApi(_isolate, v8::String::NewFromUtf8Literal(_isolate, "Framework.promiseGeneration")));
         _isolate->SetPromiseHook(V8EngineCallbacks::PromiseHook);
+        // One element: an array of none is the one V8 gives every script that has no options.
+        _compiledMark.Reset(_isolate, v8::PrimitiveArray::New(_isolate, 1));
 
         // Create context
         v8::Local<v8::Context> context = v8::Context::New(_isolate);
         if (context.IsEmpty()) {
             _lastError = "Failed to create V8 context";
             const std::unique_ptr<IsolateData> data = IsolateData::Detach(_isolate);
+            _compiledMark.Reset();
             _isolate->Dispose();
             _isolate = nullptr;
             _promiseOwnerKey      = {};
@@ -629,7 +633,7 @@ namespace Framework::Scripting {
 
         // Use the resolved path as the script filename for stack traces
         v8::Local<v8::String> v8Source = v8::String::NewFromUtf8(_isolate, wrapped.c_str()).ToLocalChecked();
-        v8::ScriptOrigin origin(v8::String::NewFromUtf8(_isolate, resolvedPath.c_str()).ToLocalChecked());
+        v8::ScriptOrigin origin(v8::String::NewFromUtf8(_isolate, resolvedPath.c_str()).ToLocalChecked(), 0, 0, false, -1, {}, false, false, false, _compiledMark.Get(_isolate));
 
         v8::Local<v8::Script> script;
         if (!v8::Script::Compile(context, v8Source, &origin).ToLocal(&script)) {
