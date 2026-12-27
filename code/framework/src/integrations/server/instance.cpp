@@ -138,6 +138,10 @@ namespace Framework::Integrations::Server {
 
     Instance::~Instance() {
         sig_detach(this);
+        // Still pinging when Init() failed after starting it and nobody called Shutdown().
+        if (_masterlist->IsInitialized()) {
+            _masterlist->Shutdown();
+        }
     }
 
     Utils::Result<void, Error> Instance::Init(InstanceOptions &opts) {
@@ -2201,6 +2205,12 @@ namespace Framework::Integrations::Server {
 
         if (_commandListener) {
             _commandListener->Shutdown();
+        }
+
+        // Joins the ping thread, which may be waiting on an unreachable masterlist: after everything
+        // that has something to lose if the process is killed meanwhile.
+        if (_masterlist->IsInitialized()) {
+            _masterlist->Shutdown();
         }
 
         // Drain, never close: the reporter outlives this instance.

@@ -42,6 +42,8 @@ namespace ServerThreadingTest {
         // The resources folder as the server is given it, relative to the working directory.
         std::string resources;
         std::filesystem::path previousDirectory;
+        // Set before Start: announces the server to this masterlist.
+        std::string masterlistUrl;
 
         ~Server() {
             Stop();
@@ -80,6 +82,8 @@ namespace ServerThreadingTest {
             static char arg0[] = "server";
             static char *argv[] = {arg0, nullptr};
             Framework::Integrations::Server::InstanceOptions opts;
+            opts.services.masterlistUrl = masterlistUrl;
+
             opts.modSlug            = "threading_ut";
             opts.modName            = "Threading test";
             opts.modVersion         = "1.0.0";
@@ -88,7 +92,8 @@ namespace ServerThreadingTest {
             opts.bindHost           = "127.0.0.1";
             opts.bindPort           = TestNetwork::FreePort();
             opts.maxPlayers         = 8;
-            opts.bindPublicServer   = false;
+            opts.bindPublicServer   = !masterlistUrl.empty();
+            opts.bindSecretKey      = masterlistUrl.empty() ? "" : "token";
             opts.enableSignals      = false;
             opts.modConfigFile      = (root / "server.json").string();
             opts.resourcesPath      = resources;
@@ -266,5 +271,35 @@ MODULE(server_threading, {
         EQUALS(leftover, false);
         EQUALS(server.GetScheduler()->PendingBackground(), static_cast<size_t>(0));
         server.Stop();
+    });
+
+    // A ping thread left running ends the process in std::terminate when the server is destroyed.
+    IT("stops announcing itself to the masterlist when it shuts down", {
+        httplib::Server masterlist;
+        std::atomic<int> pings {0};
+        masterlist.Post("/ping", [&](const httplib::Request &, httplib::Response &res) {
+            ++pings;
+            res.set_content("{}", "application/json");
+        });
+        const int masterlistPort = masterlist.bind_to_any_port("127.0.0.1");
+        std::thread listener([&] {
+            masterlist.listen_after_bind();
+        });
+        masterlist.wait_until_ready();
+        {
+            ServerThreadingTest::Server server;
+            server.masterlistUrl = "http://127.0.0.1:" + std::to_string(masterlistPort);
+            const bool up        = server.Start("fw_server_threading_masterlist", 0, 1);
+            EQUALS(up, true);
+            if (up) {
+                EQUALS(server.TickUntil([&] {
+                    return pings.load() > 0;
+                }),
+                    true);
+            }
+            server.Stop();
+        }
+        masterlist.stop();
+        listener.join();
     });
 });
