@@ -111,6 +111,7 @@ namespace {
 
     const Row kRows[] = {
         {"event, handler in same resource", "emitSame", kCrossingLoop, [](double n) { return n; }, "handledSame", true},
+        {"event, no handler", "emitUnheard", kCrossingLoop, [](double n) { return n; }, nullptr, true},
         {"event, handler in other resource", "emitOther", kCrossingLoop, [](double n) { return n; }, "handledOther", true},
         {"event, two other resources in turn", "emitAlternating", kCrossingLoop, [](double n) { return n; }, "handledAlternating", true},
         {"export call, 2 numbers", "exportNumbers", kCrossingLoop, [](double n) { return n * (n - 1) / 2 + 2 * n; }, nullptr, true},
@@ -122,6 +123,8 @@ namespace {
         {"a.add(b)", "add", kBindingLoop, [](double n) { return 1 + 0.5 * n; }},
         {"v.x read", "readX", kBindingLoop, [](double n) { return 0.5 * n; }},
         {"native returning Vector3", "nativeReturning", kBindingLoop, [](double) { return 2.0; }, nullptr, true},
+        {"native returning object, 6 fields set", "nativeObject", kCrossingLoop, [](double n) { return 5 * n; }, nullptr, true},
+        {"  the same, 12 calls deep", "nativeObjectDeep", kCrossingLoop, [](double n) { return 5 * n; }, nullptr, true},
         {"native taking Vector3", "nativeTaking", kBindingLoop, [](double n) { return 0.25 * n; }},
         {"same entity wrapped again", "wrapEntity", kBindingLoop, [](double) { return 1.0; }},
     };
@@ -158,6 +161,7 @@ namespace {
             handledOther() { return callee.handled(); },
             handledAlternating() { return callee.handled() + third.handled(); },
             emitSame(n) { for (let i = 0; i < n; ++i) Events.emit('benchSame', i); return n; },
+            emitUnheard(n) { for (let i = 0; i < n; ++i) Events.emit('benchUnheard', i); return n; },
             emitOther(n) { for (let i = 0; i < n; ++i) Events.emit('benchOther', i); return n; },
             emitAlternating(n) { for (let i = 0; i < n; ++i) Events.emit((i & 1) ? 'benchThird' : 'benchOther', i); return n; },
             exportVector(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += callee.height(b); return sum; },
@@ -169,6 +173,8 @@ namespace {
             add(n) { a.set(1, 2, 3); for (let i = 0; i < n; ++i) a.add(b); return a.x; },
             readX(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += b.x; return sum; },
             nativeReturning(n) { let last; for (let i = 0; i < n; ++i) last = Bench.position(); return last.y; },
+            nativeObject(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += Bench.record().field5; return sum; },
+            nativeObjectDeep(n) { const at = (depth) => depth === 0 ? globalThis.__bench.nativeObject(n) : at(depth - 1); return at(11); },
             nativeTaking(n) { let sum = 0; for (let i = 0; i < n; ++i) sum += Bench.height(b); return sum; },
             wrapEntity(n) { let last; for (let i = 0; i < n; ++i) last = Bench.entity(); return last.id === Bench.entityId ? 1 : 0; },
         };
@@ -176,6 +182,16 @@ namespace {
 
     Framework::Scripting::Builtins::Vector3 Position() {
         return Framework::Scripting::Builtins::Vector3(1.0f, 2.0f, 3.0f);
+    }
+
+    // As a mod's getter builds what it returns. Each Set is a call V8 reports to the gate, though it runs no script.
+    v8::Local<v8::Value> Record(v8::Isolate *isolate) {
+        v8::Local<v8::Context> context = isolate->GetCurrentContext();
+        v8::Local<v8::Object> record   = v8::Object::New(isolate);
+        for (const char *name : {"field0", "field1", "field2", "field3", "field4", "field5"}) {
+            record->Set(context, v8::String::NewFromUtf8(isolate, name, v8::NewStringType::kInternalized).ToLocalChecked(), v8::Integer::New(isolate, name[5] - '0')).Check();
+        }
+        return record;
     }
 
     float Height(const Framework::Scripting::Builtins::Vector3 &position) {
@@ -246,6 +262,7 @@ namespace {
 
         v8::Local<v8::Object> bench = v8::Object::New(isolate);
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "position"), v8pp::wrap_function(isolate, "position", &Position)).Check();
+        bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "record"), v8pp::wrap_function(isolate, "record", &Record)).Check();
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "height"), v8pp::wrap_function(isolate, "height", &Height)).Check();
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "entity"), v8pp::wrap_function(isolate, "entity", &WrapEntity)).Check();
         bench->Set(context, v8::String::NewFromUtf8Literal(isolate, "entityId"), v8::Number::New(isolate, static_cast<double>(gEntity))).Check();

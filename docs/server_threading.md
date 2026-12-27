@@ -179,9 +179,12 @@ function call; the script keeps its place and carries on afterwards). So:
   V8 does not report the return, so each such call is remembered by where
   it was made from (how deep the stack was, and which call in which script
   was at the top of it): it is over once the stack is no deeper than that,
-  or that place on the stack holds something else. Up to eight are
-  remembered at once; past that, or made from deeper than 48 frames, no
+  or that place on the stack holds something else. Up to 32 can
+  be in progress at once; past that, or made from deeper than 48 frames, no
   safe point is taken until the outermost call into the isolate returns.
+  V8 reports every API call that may run script, `Object::Set` on a plain
+  object too, so a stack traced lately is recognised by its return addresses
+  instead of being traced again.
 - A script blocked inside a native call that takes long on its own
   (`fs.readFileSync` of a large file, `execSync`) cannot be interrupted
   either. Use the asynchronous forms.
