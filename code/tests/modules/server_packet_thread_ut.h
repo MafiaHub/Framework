@@ -514,6 +514,8 @@ namespace ServerPacketThreadTest {
         bool readySignalled = false;
         // Set before connecting: the client joins and never reports its world loaded.
         bool neverReady = false;
+        // Set before connecting: the client never answers the resource list with a join.
+        bool neverJoins = false;
         std::vector<uint32_t> pongs;
         std::vector<std::string> chat; // the lines it was sent
         // Messages sent with an acknowledgement asked for that the server has acknowledged.
@@ -534,6 +536,9 @@ namespace ServerPacketThreadTest {
                 ready = true;
             });
             net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *packet) {
+                if (neverJoins) {
+                    return;
+                }
                 Framework::Networking::RPC::ClientJoin join;
                 net.SendRPC(join, packet->guid);
                 joined = true;
@@ -1225,8 +1230,7 @@ MODULE(server_packet_thread, {
             break;
         }
         ServerPacketThreadTest::Client client;
-        // Never answers the resource list with a join.
-        client.net.RegisterRPC<Framework::Networking::RPC::ServerResources>([](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *) {});
+        client.neverJoins = true;
         EQUALS(client.Connect(server.port), true);
         EQUALS(Pump(server, {&client}, [&] {
             return client.connected && server.Net()->GetPlayerCount() == 1;
@@ -1272,7 +1276,7 @@ MODULE(server_packet_thread, {
             true);
 
         ServerPacketThreadTest::Client client;
-        client.net.RegisterRPC<Framework::Networking::RPC::ServerResources>([](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *) {});
+        client.neverJoins = true;
         EQUALS(client.Connect(server.port, "Leaver"), true);
         EQUALS(Pump(server, {&client}, [&] {
             return client.connected && server.Net()->GetPlayerCount() == 1;
