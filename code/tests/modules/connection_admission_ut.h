@@ -48,6 +48,8 @@ class ConnectionAdmissionRig {
     std::unique_ptr<Framework::Networking::NetworkClient> client = std::make_unique<Framework::Networking::NetworkClient>("127.0.0.1");
     Observed seen;
     int32_t port = 0;
+    // Connections the server reported.
+    int serverConnects = 0;
 
     // Starts the server on a free-looking loopback port, retrying a few in case one is taken.
     bool StartServer(bool withRequestCallback, uint16_t pendingPerAddress = 4) {
@@ -82,6 +84,10 @@ class ConnectionAdmissionRig {
         }
         server->SetOnSessionAbandonedCallback([this](MafiaNet::RakNetGUID guid) {
             seen.abandoned.push_back(guid.g);
+        });
+
+        server->SetOnPlayerConnectCallback([this](MafiaNet::Packet *) {
+            ++serverConnects;
         });
 
         client->SetOnPlayerConnectedCallback([this](MafiaNet::Packet *) {
@@ -267,6 +273,67 @@ MODULE(connection_admission, {
         EQUALS(rig.PumpUntil([&] { return !rig.seen.abandoned.empty(); }), true);
         EQUALS(rig.seen.abandoned[0], guid);
         EQUALS(rig.server->GetPlayerCount(), 0u);
+    });
+
+    // A client keeps its guid while it runs, so its next request looks like the last one but for its number.
+    IT("does not answer a client's next request with the answer to its last", {
+        Rig rig;
+        EQUALS(rig.StartServer(true), true);
+        EQUALS(rig.Connect(Rig::IdentityPayload("First", "")), true);
+        EQUALS(rig.PumpUntil([&] { return rig.seen.requestGuids.size() == 1; }), true);
+        const MafiaNet::RakNetGUID guid = rig.seen.requestGuids[0];
+        const uint64_t first            = rig.server->GetSessionRequest(guid);
+        EQUALS(static_cast<bool>(rig.client->Disconnect()), true);
+        EQUALS(rig.PumpUntil([&] { return !rig.seen.abandoned.empty(); }), true);
+        EQUALS(rig.server->GetSessionRequest(guid), 0ull);
+
+        EQUALS(rig.Connect(Rig::IdentityPayload("Second", "")), true);
+        EQUALS(rig.PumpUntil([&] { return rig.seen.requestGuids.size() == 2; }), true);
+        EQUALS(rig.seen.requestGuids[1].g, guid.g);
+        const uint64_t second = rig.server->GetSessionRequest(guid);
+        EQUALS(second != first, true);
+
+        rig.seen.clientDisconnected = false;
+        EQUALS(rig.server->AcceptRequest(guid, first) == MafiaNet::SessionAcceptResult::Expired, true);
+        EQUALS(rig.server->RejectRequest(guid, first, "late"), false);
+        rig.PumpFor(300);
+        EQUALS(rig.seen.clientConnected, false);
+        EQUALS(rig.seen.clientDisconnected, false);
+
+        EQUALS(rig.server->AcceptRequest(guid, second) == MafiaNet::SessionAcceptResult::Accepted, true);
+        EQUALS(rig.PumpUntil([&] { return rig.seen.clientConnected && rig.serverConnects == 1; }), true);
+    });
+
+    // The accept lands between MafiaNet taking the next request and the server reading it: MafiaNet only
+    // knows the guid, and lets the unread request in.
+    IT("drops a client that connected on the answer to an earlier request", {
+        Rig rig;
+        EQUALS(rig.StartServer(true), true);
+        EQUALS(rig.Connect(Rig::IdentityPayload("First", "")), true);
+        EQUALS(rig.PumpUntil([&] { return rig.seen.requestGuids.size() == 1; }), true);
+        const MafiaNet::RakNetGUID guid = rig.seen.requestGuids[0];
+        const uint64_t first            = rig.server->GetSessionRequest(guid);
+
+        EQUALS(static_cast<bool>(rig.client->Disconnect()), true);
+        EQUALS(rig.Connect(Rig::IdentityPayload("Second", "")), true);
+        // Only the client is pumped: the server's MafiaNet takes the request on its own thread.
+        auto accepted       = MafiaNet::SessionAcceptResult::Expired;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (int i = 0; i < 100; ++i) {
+            rig.client->Update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        while (accepted != MafiaNet::SessionAcceptResult::Accepted && std::chrono::steady_clock::now() < deadline) {
+            rig.client->Update();
+            accepted = rig.server->AcceptRequest(guid, first);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EQUALS(accepted == MafiaNet::SessionAcceptResult::Accepted, true);
+
+        rig.seen.clientDisconnected = false;
+        EQUALS(rig.PumpUntil([&] { return rig.seen.clientDisconnected && rig.server->GetPlayerCount() == 0u; }), true);
+        EQUALS(rig.seen.requestGuids.size(), 2u);
+        EQUALS(rig.serverConnects, 0);
     });
 
     IT("admits at once when nothing answers requests", {

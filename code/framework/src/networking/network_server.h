@@ -76,6 +76,16 @@ namespace Framework::Networking {
         // Identities from the session request, kept for the connection's lifetime.
         std::unordered_map<uint64_t, RPC::ClientIdentity> _peerIdentities;
 
+        // The connection request read last from each client, until it is refused, given up or connected.
+        struct SessionRequest {
+            uint64_t number   = 0;
+            uint64_t accepted = 0; // the number AcceptSession or AcceptRequest answered, 0 for none
+        };
+        std::unordered_map<uint64_t, SessionRequest> _sessionRequests;
+        uint64_t _lastSessionRequest = 0;
+        // Whether the connection that just came up is the request that was accepted; forgets the request.
+        bool TakeAcceptedRequest(MafiaNet::RakNetGUID guid);
+
         // Set when a packet thread starts on this server: the handler table and the world's
         // registered states are read there without a lock, so nothing is added to them afterwards.
         std::atomic<bool> _registrationsClosed {false};
@@ -186,6 +196,14 @@ namespace Framework::Networking {
         // Expired means it is gone. Reserved may take any free slot.
         MafiaNet::SessionAcceptResult AcceptSession(MafiaNet::RakNetGUID guid, MafiaNet::ConnectionSlot slot = MafiaNet::ConnectionSlot::Public);
         void RejectSession(MafiaNet::RakNetGUID guid, const std::string &reason);
+
+        // The same for an answer that took time. A client keeps its guid while it runs, so by then it may
+        // have given up and asked again, and the answer is not for that request. GetSessionRequest, read in
+        // the request callback, numbers the request (0: none is waiting); one that is no longer the
+        // client's latest is Expired to AcceptRequest, and false to RejectRequest, which does nothing.
+        uint64_t GetSessionRequest(MafiaNet::RakNetGUID guid) const;
+        MafiaNet::SessionAcceptResult AcceptRequest(MafiaNet::RakNetGUID guid, uint64_t request);
+        bool RejectRequest(MafiaNet::RakNetGUID guid, uint64_t request, const std::string &reason);
 
         // A line for a client whose request is still waiting; restarts its session timeout on both
         // ends. Ignored once the request is decided or gone.

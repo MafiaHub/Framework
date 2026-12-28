@@ -65,7 +65,7 @@ namespace Framework::Integrations::Server {
         _timeout   = timeout;
     }
 
-    bool ConnectionGate::Begin(MafiaNet::RakNetGUID guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address) {
+    bool ConnectionGate::Begin(MafiaNet::RakNetGUID guid, uint64_t request, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address) {
         auto *engine          = _scripting ? _scripting->GetEngine() : nullptr;
         auto *resourceManager = _scripting ? _scripting->GetResourceManager() : nullptr;
         if (!engine || !resourceManager || !engine->IsInitialized()) {
@@ -83,7 +83,7 @@ namespace Framework::Integrations::Server {
         // In the table before any handler runs: one that calls reject() synchronously has to find it.
         Pending &pending = _pending[guid.g];
         pending.guid     = guid;
-        pending.request  = ++_lastRequest;
+        pending.request  = request;
         pending.nickname = identity.name;
         pending.address  = address;
         pending.since    = std::chrono::steady_clock::now();
@@ -92,7 +92,7 @@ namespace Framework::Integrations::Server {
         // Before the emit: a handler that answers synchronously logs its answer inside it.
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} is waiting on {}", identity.name, guid.g, kEventName);
 
-        const v8::Local<v8::Object> connection = Scripting::Builtins::PendingConnection::Create(isolate, context, guid.g, pending.request, identity, address);
+        const v8::Local<v8::Object> connection = Scripting::Builtins::PendingConnection::Create(isolate, context, guid.g, request, identity, address);
         const v8::Local<v8::Promise> verdict   = events.EmitReserved(isolate, context, kEventName, {connection});
 
         // Looked up again: nothing a handler can reach inserts into the table, but it is not this
@@ -133,6 +133,10 @@ namespace Framework::Integrations::Server {
             return false;
         }
         const auto it = _pending.find(guid);
+        // The client gave up, and Drop() is on its way: the line is not for the request it made since.
+        if (_server->GetSessionRequest(it->second.guid) != it->second.request) {
+            return false;
+        }
         TruncateUtf8(message, kMaxStatusLength);
 
         // MafiaNet restarts its own session timer on both ends with this; the gate restarts its own:
@@ -185,7 +189,7 @@ namespace Framework::Integrations::Server {
             const v8::Local<v8::Promise> verdict  = pending.verdict.Get(isolate);
             const v8::Promise::PromiseState state = verdict.IsEmpty() ? v8::Promise::PromiseState::kPending : verdict->State();
 
-            AdmissionDecision decision {pending.guid, AdmissionOutcome::Refused, {}};
+            AdmissionDecision decision {pending.guid, pending.request, AdmissionOutcome::Refused, {}};
             if (pending.refusal.has_value()) {
                 decision.reason = *pending.refusal;
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} refused: {}", pending.nickname, it->first, decision.reason);

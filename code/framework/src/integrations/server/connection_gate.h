@@ -40,6 +40,7 @@ namespace Framework::Integrations::Server {
     // refusal, and empty on an admission.
     struct AdmissionDecision {
         MafiaNet::RakNetGUID guid;
+        uint64_t request         = 0; // the one decided on, as Begin() was given it
         AdmissionOutcome outcome = AdmissionOutcome::Refused;
         std::string reason;
     };
@@ -72,8 +73,8 @@ namespace Framework::Integrations::Server {
         void Init(Scripting::ServerScriptingModule *scripting, Framework::Networking::NetworkServer *server, std::chrono::milliseconds timeout);
 
         // Start deciding on a connection request. False when nothing listens for playerConnecting, in
-        // which case the caller admits at once.
-        bool Begin(MafiaNet::RakNetGUID guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address);
+        // which case the caller admits at once. `request` is NetworkServer::GetSessionRequest's number for it.
+        bool Begin(MafiaNet::RakNetGUID guid, uint64_t request, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address);
 
         // A client keeps its guid while it runs, so one that gave up and asks again has two requests under
         // it, one after the other. `request` is the number of the one meant; 0 means whichever waits now.
@@ -127,6 +128,5 @@ namespace Framework::Integrations::Server {
         Framework::Networking::NetworkServer *_server = nullptr;
         std::chrono::milliseconds _timeout {30000};
         std::unordered_map<uint64_t, Pending> _pending;
-        uint64_t _lastRequest = 0;
     };
 } // namespace Framework::Integrations::Server
