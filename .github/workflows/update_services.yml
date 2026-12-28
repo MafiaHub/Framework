@@ -264,7 +264,8 @@ jobs:
   notify_failure:
     name: Send Failure Notification
     needs: [check_submodule, notify_start, build, release]
-    if: failure()
+    # A job that never gets a runner ends as cancelled, which failure() does not see.
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Send Discord Notification
