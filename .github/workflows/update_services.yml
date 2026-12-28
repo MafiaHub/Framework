@@ -133,6 +133,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build build-essential libcurl4-openssl-dev autoconf autoconf-archive automake libtool
         if: runner.os == 'Linux'
+      - name: Install tools on macOS
+        run: |
+          # libsodium's vcpkg port builds with autotools on macOS and refuses to configure without them.
+          brew install autoconf autoconf-archive automake libtool
+        if: runner.os == 'macOS'
       - name: Set up CMake
         uses: lukka/get-cmake@latest
         with:
