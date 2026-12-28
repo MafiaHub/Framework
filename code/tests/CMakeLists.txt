@@ -85,6 +85,15 @@ add_executable(FrameworkReplicationBench bench/replication_bench.cpp ../framewor
 target_include_directories(FrameworkReplicationBench PRIVATE ../framework/src)
 target_link_libraries(FrameworkReplicationBench Framework FrameworkServer libnode)
 
+# Not a test: what a crowd that all talks at once costs a server, and does to its replication (see the
+# file). Build it in RelWithDebInfo or Release. It runs its players as processes of their own (popen).
+if(NOT WIN32)
+    add_executable(FrameworkVoiceCrowdBench bench/voice_crowd_bench.cpp
+        ../framework/src/networking/network_client.cpp)
+    target_include_directories(FrameworkVoiceCrowdBench PRIVATE ../framework/src)
+    target_link_libraries(FrameworkVoiceCrowdBench Framework FrameworkServer libnode)
+endif()
+
 # Not a test: what copying a value between two resources costs (see the file). Build it in
 # RelWithDebInfo or Release.
 add_executable(FrameworkValueTransferBench bench/value_transfer_bench.cpp)
