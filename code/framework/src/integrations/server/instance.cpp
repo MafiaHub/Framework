@@ -960,7 +960,7 @@ namespace Framework::Integrations::Server {
             else {
                 // Let in, and gone before it joined: no mod and no script knows it as a player.
                 PostToScripts([this, guid = guid.g] {
-                    _connectionGate.Abort(guid, "disconnected");
+                    _connectionGate.Abort(guid, JoinAbortReason::Disconnected);
                 });
             }
             {
@@ -1031,7 +1031,7 @@ namespace Framework::Integrations::Server {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
                 // Before the kick, whose disconnection would report it as one of those.
                 PostToScripts([this, guid = guid.g] {
-                    _connectionGate.Abort(guid, "full");
+                    _connectionGate.Abort(guid, JoinAbortReason::Full);
                 });
                 net->KickPlayer(guid, Framework::Networking::DisconnectionReason::KICKED_CUSTOM, kServerFullReason);
                 return;
@@ -1239,7 +1239,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: the server is full", guid.g);
             ++_admissionStats.full;
             RecordAdmission(guid.g, "full");
-            _connectionGate.Abort(guid.g, "full");
+            _connectionGate.Abort(guid.g, JoinAbortReason::Full);
             return;
         }
         // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
@@ -1256,7 +1256,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
             ++_admissionStats.full;
             RecordAdmission(guid.g, "full");
-            _connectionGate.Abort(guid.g, "full");
+            _connectionGate.Abort(guid.g, JoinAbortReason::Full);
         }
     }
 
@@ -1283,17 +1283,17 @@ namespace Framework::Integrations::Server {
             case AdmissionOutcome::HandlerFailed:
                 ++_admissionStats.handlerFailed;
                 RecordAdmission(decision.guid.g, "handlerFailed", decision.reason);
-                _connectionGate.Abort(decision.guid.g, "failed");
+                _connectionGate.Abort(decision.guid.g, JoinAbortReason::Failed);
                 break;
             case AdmissionOutcome::TimedOut:
                 ++_admissionStats.timedOut;
                 RecordAdmission(decision.guid.g, "timedOut", decision.reason);
-                _connectionGate.Abort(decision.guid.g, "timedOut");
+                _connectionGate.Abort(decision.guid.g, JoinAbortReason::TimedOut);
                 break;
             default:
                 ++_admissionStats.refused;
                 RecordAdmission(decision.guid.g, "refused", decision.reason);
-                _connectionGate.Abort(decision.guid.g, "refused");
+                _connectionGate.Abort(decision.guid.g, JoinAbortReason::Refused);
                 break;
             }
         }

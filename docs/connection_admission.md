@@ -134,8 +134,10 @@ waits up to two minutes for an answer; it is always the server that decides.
 ### How a request ends
 
 Each request `playerConnecting` was raised for ends in one of two ways: the
-player joins, or `playerJoinAborted` is raised with the same connection and a
-reason. A queue can free the place it held at once instead of asking
+player joins, or `playerJoinAborted` is raised with a connection of the same
+`id` and a reason. It is not the same object: each event hands a resource its
+own copy, so match the two by `id`. `accountId` does not name a request either,
+as one account can have several open. A queue can free the place it held at once instead of asking
 `isPending()` over and over, or waiting out a timeout for a player who closed
 the game during the download.
 
@@ -152,8 +154,11 @@ requests still open: let go of what is kept outside the script then.
 | `disconnected` | let in, then gone or kicked before `ClientJoin` |
 
 ```js
+Events.on("playerConnecting", async (connection) => {
+    await queue.waitForPlace(connection.id);
+});
 Events.on("playerJoinAborted", (connection, reason) => {
-    queue.release(connection.accountId);
+    queue.release(connection.id);
 });
 ```
 
@@ -168,6 +173,7 @@ that does it in its own `OnPlayerConnect`, and says so itself.
 
 | Member | |
 |---|---|
+| `id` | the number of this request, never given to another while the server runs |
 | `nickname` | the name the player asked to join under |
 | `accountId` | the account the player **proved** (section 5); the same value `player.accountId` reads once they are in |
 | `steamId`, `epicId`, `discordId`, `discordName`, `hardwareId` | as reported by the client; empty when absent |

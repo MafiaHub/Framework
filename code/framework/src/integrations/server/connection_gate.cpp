@@ -59,6 +59,18 @@ namespace Framework::Integrations::Server {
         }
     } // namespace
 
+    const char *ToString(JoinAbortReason reason) {
+        switch (reason) {
+        case JoinAbortReason::Left: return "left";
+        case JoinAbortReason::Refused: return "refused";
+        case JoinAbortReason::Failed: return "failed";
+        case JoinAbortReason::TimedOut: return "timedOut";
+        case JoinAbortReason::Full: return "full";
+        case JoinAbortReason::Disconnected: return "disconnected";
+        }
+        return "";
+    }
+
     void ConnectionGate::Init(Scripting::ServerScriptingModule *scripting, Framework::Networking::NetworkServer *server, std::chrono::milliseconds timeout) {
         _scripting = scripting;
         _server    = server;
@@ -151,7 +163,7 @@ namespace Framework::Integrations::Server {
     void ConnectionGate::Drop(uint64_t guid) {
         const auto it = _pending.find(guid);
         if (it == _pending.end()) {
-            Abort(guid, "left");
+            Abort(guid, JoinAbortReason::Left);
             return;
         }
 
@@ -165,15 +177,15 @@ namespace Framework::Integrations::Server {
                 _scripting->GetResourceManager()->GetEvents().CancelPendingEmission(isolate, it->second.verdict.Get(isolate));
             }
             it->second.verdict.Reset();
+            _decided.insert_or_assign(guid, std::move(it->second.connection));
         }
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} left while waiting on {}", it->second.nickname, guid, kEventName);
-        _decided.insert_or_assign(guid, std::move(it->second.connection));
         _pending.erase(it);
-        Abort(guid, "left");
+        Abort(guid, JoinAbortReason::Left);
     }
 
-    void ConnectionGate::Abort(uint64_t guid, const char *reason) {
+    void ConnectionGate::Abort(uint64_t guid, JoinAbortReason reason) {
         const auto it = _decided.find(guid);
         if (it == _decided.end()) {
             return;
@@ -195,7 +207,7 @@ namespace Framework::Integrations::Server {
             return;
         }
         // Nothing waits on the handlers; the event system logs the ones that fail.
-        static_cast<void>(events.EmitReserved(isolate, scope.Context(), kAbortedEventName, {connection, v8pp::to_v8(isolate, reason)}));
+        static_cast<void>(events.EmitReserved(isolate, scope.Context(), kAbortedEventName, {connection, v8pp::to_v8(isolate, ToString(reason))}));
     }
 
     void ConnectionGate::Joined(uint64_t guid) {
