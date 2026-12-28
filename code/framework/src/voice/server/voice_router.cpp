@@ -212,8 +212,78 @@ namespace Framework::Voice {
         }
     }
 
-    void VoiceRouter::ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out) {
+    bool VoiceRouter::InCrowd(const Listener &listener, uint64_t lastPass) const {
+        // Three quarters of what it took to get in, so a gathering at the edge does not switch back and
+        // forth with every breath.
+        const uint64_t scale = lastPass != 0 && listener.state->crowdPass == lastPass ? 3 : 4;
+        return listener.talkers * uint64_t {4} > _crowdSettings.talkers * scale && listener.streams * 4 > _crowdSettings.streams * scale;
+    }
+
+    void VoiceRouter::RememberHeard(PlayerState &listener) const {
+        std::ranges::sort(listener.heard);
+        listener.heardPass = _relayPass;
+    }
+
+    void VoiceRouter::ServeCrowds(const std::vector<Speaker> &speakers, size_t listenerCount, uint64_t lastPass, RelayTable &out, std::vector<CrowdGroup> &crowds) {
+        bool planned = false;
+        for (size_t i = 0; i < listenerCount; i++) {
+            Listener &listener = _listeners[i];
+            if (!InCrowd(listener, lastPass)) {
+                continue;
+            }
+
+            // The groups are the same for every listener, and nobody pays for them outside a crowd.
+            if (!planned) {
+                planned = true;
+                _crowdSpeakers.clear();
+                for (const Speaker &speaker : speakers) {
+                    const PlayerState *state = Find(speaker.guid);
+                    if (state == nullptr || !CanSpeak(*state)) {
+                        continue;
+                    }
+                    const bool whisper = state->range <= 0.0f && state->tier == VoiceTier::Whisper;
+                    _crowdSpeakers.push_back({speaker.guid, state->position, state->virtualWorld, ResolveRange(*state), speaker.talking || speaker.recent, !whisper});
+                }
+                _planner.Begin(_crowdSpeakers, _crowdSettings);
+            }
+
+            PlayerState &state = *listener.state;
+            _reach.assign(_crowdSpeakers.size(), {});
+            for (size_t at = 0; at < _crowdSpeakers.size(); at++) {
+                const CrowdPlanner::Speaker &speaker = _crowdSpeakers[at];
+                const PlayerState &talker            = *Find(speaker.guid);
+                const float rangeSq                  = speaker.range * speaker.range;
+                float distSq                         = 0.0f;
+                if (speaker.guid == listener.guid || !Hears(state, speaker.guid, talker, rangeSq * kCrowdRangeSlack * kCrowdRangeSlack, distSq)) {
+                    continue;
+                }
+                const bool incumbent = std::ranges::binary_search(state.heard, speaker.guid);
+                _reach[at]           = {distSq <= rangeSq, true, incumbent ? distSq * kIncumbentAdvantage * kIncumbentAdvantage : distSq};
+            }
+
+            _alone.clear();
+            _planner.Serve(listener.guid, _reach, _alone);
+
+            state.crowdPass = _relayPass;
+            state.heard.clear();
+            for (const uint32_t at : _alone) {
+                out[_crowdSpeakers[at].guid].push_back(listener.guid);
+                state.heard.push_back(_crowdSpeakers[at].guid);
+            }
+            RememberHeard(state);
+            listener.candidates.clear();
+        }
+
+        if (planned) {
+            _planner.Finish(crowds);
+        }
+    }
+
+    void VoiceRouter::ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out, std::vector<CrowdGroup> *crowds) {
         out.clear();
+        if (crowds != nullptr) {
+            crowds->clear();
+        }
 
         const size_t cap        = _maxTalkersPerListener;
         const uint64_t lastPass = _relayPass++;
@@ -233,6 +303,8 @@ namespace Framework::Voice {
             listener.guid      = guid;
             listener.state     = &state;
             listener.candidates.clear();
+            listener.talkers = 0;
+            listener.streams = 0;
             // A set the player was given longer ago than the last pass makes nobody an incumbent.
             if (state.heardPass != lastPass) {
                 state.heard.clear();
@@ -251,6 +323,7 @@ namespace Framework::Voice {
             return a.speaker < b.speaker;
         };
         constexpr float kIncumbentScale = kIncumbentAdvantage * kIncumbentAdvantage; // on distance squared
+        const bool mayCrowd             = crowds != nullptr && cap == 0 && _crowdSettings.enabled;
 
         for (const Speaker &speaker : speakers) {
             const PlayerState *talkerState = Find(speaker.guid);
@@ -260,6 +333,7 @@ namespace Framework::Voice {
 
             const float range   = ResolveRange(*talkerState);
             const float rangeSq = range * range;
+            _audience.clear();
             for (size_t i = 0; i < listenerCount; i++) {
                 Listener &listener = _listeners[i];
                 float distSq       = 0.0f;
@@ -271,6 +345,9 @@ namespace Framework::Voice {
                 Candidate candidate {speaker.guid, distSq, static_cast<uint8_t>(speaker.talking ? 2 : (speaker.recent ? 1 : 0))};
                 if (cap == 0) {
                     candidates.push_back(candidate);
+                    if (mayCrowd && candidate.activity > 0) {
+                        _audience.push_back(static_cast<uint32_t>(i));
+                    }
                     continue;
                 }
 
@@ -292,6 +369,14 @@ namespace Framework::Voice {
                     std::push_heap(candidates.begin(), candidates.end(), ahead);
                 }
             }
+            for (const uint32_t i : _audience) {
+                _listeners[i].talkers++;
+                _listeners[i].streams += _audience.size();
+            }
+        }
+
+        if (mayCrowd) {
+            ServeCrowds(speakers, listenerCount, lastPass, out, *crowds);
         }
 
         for (size_t i = 0; i < listenerCount; i++) {
@@ -311,8 +396,7 @@ namespace Framework::Voice {
                 for (const Candidate &candidate : listener.candidates) {
                     heard.push_back(candidate.speaker);
                 }
-                std::sort(heard.begin(), heard.end());
-                listener.state->heardPass = _relayPass;
+                RememberHeard(*listener.state);
             }
         }
     }

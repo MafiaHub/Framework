@@ -43,6 +43,11 @@ namespace Framework::Voice {
 
         void SetBitrate(uint32_t bitsPerSecond);
 
+        // For a mix of voices whose own encoders already left out their silence: Opus works as hard as
+        // `complexity` says, 0 to 10, and codes every frame it is given. Below 7 it can not tell a held
+        // note from noise, and would take people singing for silence.
+        void SetForMix(int complexity);
+
         // A captured frame the gate let through. Returns the packet to send for it, empty
         // when there is none: silence past its first frame. The span is valid until the next call.
         std::span<const uint8_t> Encode(const int16_t *frame);

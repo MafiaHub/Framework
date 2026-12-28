@@ -50,6 +50,13 @@ namespace Framework::Voice {
         }
     }
 
+    void VoiceUplink::SetForMix(int complexity) {
+        if (_encoder != nullptr) {
+            opus_encoder_ctl(_encoder, OPUS_SET_DTX(0));
+            opus_encoder_ctl(_encoder, OPUS_SET_COMPLEXITY(complexity));
+        }
+    }
+
     std::span<const uint8_t> VoiceUplink::Encode(const int16_t *frame) {
         if (_encoder == nullptr || frame == nullptr) {
             return {};

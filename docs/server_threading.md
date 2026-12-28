@@ -32,6 +32,7 @@ tick thread waits for it.
 | Packet | Everything that arrives: RPC handlers, inbound entity state, connections opening and closing | one |
 | Script | Every resource's runtime, and what the other threads post to scripts | one |
 | Network (MafiaNet) | Sockets, reliability, the voice relay | one |
+| Crowd mixer (`Voice::CrowdMixer`) | A crowd's farther voices: decoded, mixed in groups, encoded, sent. Asleep without a crowd | one, and up to three workers: half the cores, four at most |
 | Replication workers | MafiaNet's interest rebuild in the pass, and a game's own per-tick loops (`ForkJoinPool`) | `replication-threads` |
 | Background workers | Blocking work handed off the tick | `background-threads` |
 | Script platform | V8 collection and compilation for every resource's isolate | cores |

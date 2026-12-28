@@ -115,6 +115,7 @@ Servers also have:
 | `chat.status` | R | lines and commands received |
 | `chat.broadcast` | | show everyone a line |
 | `voice.players` | R | who is heard by whom |
+| `voice.crowds` | R | the groups of a crowd mixed into one voice each, and for how many |
 | `voice.set` | | a player's tier, range, muted, deaf |
 
 Clients also have:
