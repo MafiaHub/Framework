@@ -413,6 +413,9 @@ namespace ServerPacketThreadTest {
             return (root / name).generic_string();
         }
 
+        // Set before Start: one player slot, and one more connection that may download meanwhile.
+        bool oneSlot = false;
+
         bool Start(const char *name, const std::string &serverScript = "", int32_t replicationThreads = 0) {
             Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
             Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>();
@@ -465,6 +468,10 @@ namespace ServerPacketThreadTest {
             if (eventLimits[0] >= 0.0) {
                 opts.clientEventRate  = eventLimits[0];
                 opts.clientEventBurst = eventLimits[1];
+            }
+            if (oneSlot) {
+                opts.maxPlayers     = 1;
+                opts.maxDownloading = 1;
             }
             if (messageLimits) {
                 opts.messageRate      = (*messageLimits)[0];
@@ -1291,6 +1298,45 @@ MODULE(server_packet_thread, {
         PumpFor(server, {}, std::chrono::milliseconds(100));
         STREQUALS(aborted().c_str(), "Leaver disconnected false\n");
         EQUALS(server.connects.load(), 1);
+        server.Stop();
+    });
+
+    // The slot was free when it was let in, and taken when its download was done.
+    IT("tells the scripts that a connection found the server full after its download", {
+        ServerPacketThreadTest::Server server;
+        server.oneSlot = true;
+        const bool up  = server.Start("fw_packet_thread_join_full", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', () => {});
+            Events.on('playerJoinAborted', (connection, reason) => {
+                fs.appendFileSync('$ROOT/aborted.txt', connection.nickname + ' ' + reason + '\n');
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto aborted = [&server] {
+            std::ifstream file(server.root / "aborted.txt");
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        ServerPacketThreadTest::Client late;
+        late.neverJoins = true;
+        EQUALS(late.Connect(server.port, "Late"), true);
+        EQUALS(Pump(server, {&late}, [&] {
+            return late.connected;
+        }),
+            true);
+        ServerPacketThreadTest::Client player;
+        EQUALS(Join(server, player, {&late}), true);
+        Framework::Networking::RPC::ClientJoin join;
+        late.net.SendRPC(join, late.server);
+        EQUALS(Pump(server, {&late, &player}, [&] {
+            return late.disconnected && !aborted().empty();
+        }),
+            true);
+        PumpFor(server, {&player}, std::chrono::milliseconds(100));
+        STREQUALS(aborted().c_str(), "Late full\n");
         server.Stop();
     });
 

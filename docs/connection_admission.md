@@ -139,13 +139,16 @@ reason. A queue can free the place it held at once instead of asking
 `isPending()` over and over, or waiting out a timeout for a player who closed
 the game during the download.
 
+A server that shuts down, and a resource that stops, get no event for the
+requests still open: let go of what is kept outside the script then.
+
 | Reason | |
 |---|---|
 | `left` | gave up, or the transport dropped, before being let in |
 | `refused` | `connection.reject()` |
 | `failed` | a handler threw, or its Promise rejected |
 | `timedOut` | the handlers did not settle in time |
-| `full` | the handlers let the player in, and no player slot was free |
+| `full` | the handlers let the player in, and no player slot was free, then or when the download was done |
 | `disconnected` | let in, then gone or kicked before `ClientJoin` |
 
 ```js

@@ -1029,6 +1029,10 @@ namespace Framework::Integrations::Server {
             // on the packet thread alone, so nothing joins between the count and the accept.
             if (net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
+                // Before the kick, whose disconnection would report it as one of those.
+                PostToScripts([this, guid = guid.g] {
+                    _connectionGate.Abort(guid, "full");
+                });
                 net->KickPlayer(guid, Framework::Networking::DisconnectionReason::KICKED_CUSTOM, kServerFullReason);
                 return;
             }

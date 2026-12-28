@@ -132,7 +132,7 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
 
         catalog.data_type("EventMap")
             .add_property(ConnectionGate::kAbortedEventName, "[connection: PendingConnection, reason: string]",
-                "Dispatched when a player `playerConnecting` was raised for does not join after all, with that connection. Every such request ends in this event or in the player joining, so a queue or a whitelist can let go of what it kept for them. `reason` is "
+                "Dispatched when a player `playerConnecting` was raised for does not join after all, with that connection. While the server runs, every such request ends in this event or in the player joining, so a queue or a whitelist can let go of what it kept for them. `reason` is "
                 "`left` (gave up, or the connection dropped, before it was let in), `refused` (`connection.reject()`), `failed` (a handler threw or rejected), `timedOut` (the handlers did not settle in time), `full` (no player slot was free) or "
                 "`disconnected` (let in, and gone or kicked while still downloading). Nothing can be done with the connection anymore.");
 
