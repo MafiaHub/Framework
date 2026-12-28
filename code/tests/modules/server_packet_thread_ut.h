@@ -1301,6 +1301,46 @@ MODULE(server_packet_thread, {
         server.Stop();
     });
 
+    // MafiaNet lets in by guid, so a request can connect on the answer to the client's last one. The handlers
+    // were still deciding on it, and nothing they answer reaches it anymore.
+    IT("tells the scripts about a request that connected before they decided on it", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_join_stale", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', () => {
+                fs.writeFileSync('$ROOT/asked.txt', 'yes');
+                return new Promise(() => {});
+            });
+            Events.on('playerJoinAborted', (connection, reason) => {
+                fs.appendFileSync('$ROOT/aborted.txt', connection.nickname + ' ' + reason + '\n');
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto aborted = [&server] {
+            std::ifstream file(server.root / "aborted.txt");
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        ServerPacketThreadTest::Client client;
+        EQUALS(client.Connect(server.port, "Stale"), true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return std::filesystem::exists(server.root / "asked.txt");
+        }),
+            true);
+        // Past NetworkServer, which therefore knows of no answer to this request.
+        EQUALS(server.Net()->GetPeer()->AcceptSession(client.net.GetPeer()->GetMyGUID(), "", 0) == MafiaNet::SessionAcceptResult::Accepted, true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return client.disconnected && !aborted().empty();
+        }),
+            true);
+        PumpFor(server, {}, std::chrono::milliseconds(100));
+        STREQUALS(aborted().c_str(), "Stale left\n");
+        EQUALS(server.connects.load(), 0);
+        server.Stop();
+    });
+
     // The slot was free when it was let in, and taken when its download was done.
     IT("tells the scripts that a connection found the server full after its download", {
         ServerPacketThreadTest::Server server;
