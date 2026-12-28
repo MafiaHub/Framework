@@ -83,6 +83,7 @@ namespace Framework::Integrations::Server {
         // In the table before any handler runs: one that calls reject() synchronously has to find it.
         Pending &pending = _pending[guid.g];
         pending.guid     = guid;
+        pending.request  = ++_lastRequest;
         pending.nickname = identity.name;
         pending.address  = address;
         pending.since    = std::chrono::steady_clock::now();
@@ -91,7 +92,7 @@ namespace Framework::Integrations::Server {
         // Before the emit: a handler that answers synchronously logs its answer inside it.
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} is waiting on {}", identity.name, guid.g, kEventName);
 
-        const v8::Local<v8::Object> connection = Scripting::Builtins::PendingConnection::Create(isolate, context, guid.g, identity, address);
+        const v8::Local<v8::Object> connection = Scripting::Builtins::PendingConnection::Create(isolate, context, guid.g, pending.request, identity, address);
         const v8::Local<v8::Promise> verdict   = events.EmitReserved(isolate, context, kEventName, {connection});
 
         // Looked up again: nothing a handler can reach inserts into the table, but it is not this
@@ -102,9 +103,9 @@ namespace Framework::Integrations::Server {
         return true;
     }
 
-    bool ConnectionGate::IsPending(uint64_t guid) const {
+    bool ConnectionGate::IsPending(uint64_t guid, uint64_t request) const {
         const auto it = _pending.find(guid);
-        return it != _pending.end() && !it->second.refusal.has_value();
+        return it != _pending.end() && (request == 0 || it->second.request == request) && !it->second.refusal.has_value();
     }
 
     std::vector<ConnectionGate::Waiting> ConnectionGate::List() const {
@@ -118,20 +119,20 @@ namespace Framework::Integrations::Server {
         return waiting;
     }
 
-    void ConnectionGate::Refuse(uint64_t guid, std::string reason) {
-        const auto it = _pending.find(guid);
-        if (it == _pending.end() || it->second.refusal.has_value()) {
+    void ConnectionGate::Refuse(uint64_t guid, std::string reason, uint64_t request) {
+        if (!IsPending(guid, request)) {
             return;
         }
+        const auto it = _pending.find(guid);
         TruncateUtf8(reason, kMaxReasonLength);
         it->second.refusal = reason.empty() ? std::string(kRefusedReason) : std::move(reason);
     }
 
-    bool ConnectionGate::SendStatus(uint64_t guid, std::string message) {
-        const auto it = _pending.find(guid);
-        if (it == _pending.end() || it->second.refusal.has_value() || !_server) {
+    bool ConnectionGate::SendStatus(uint64_t guid, std::string message, uint64_t request) {
+        if (!IsPending(guid, request) || !_server) {
             return false;
         }
+        const auto it = _pending.find(guid);
         TruncateUtf8(message, kMaxStatusLength);
 
         // MafiaNet restarts its own session timer on both ends with this; the gate restarts its own:

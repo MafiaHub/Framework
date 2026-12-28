@@ -54,6 +54,10 @@ class ConnectionGateTestRig {
                 case "async-admit": await sleep(20); return;
                 case "async-refuse": await sleep(20); connection.reject("Banned until Friday"); return;
                 case "hang": await new Promise(() => {}); return;
+                case "keep":
+                    globalThis.__kept = connection;
+                    await new Promise(() => {});
+                    return;
                 case "probe":
                     globalThis.__probe = connection;
                     globalThis.__pendingDuring = connection.isPending() ? 1 : 0;
@@ -250,6 +254,21 @@ MODULE(connection_gate, {
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__probe.isPending() ? 1 : 0"), 0);
             // A decided connection's calls do nothing rather than throw.
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__probe.reject('late'); 7"), 7);
+        });
+
+        // A client keeps its guid for as long as it runs: one that gives up and asks again is a new request
+        // under the same guid, and whoever still holds the first one's object must not answer for the second.
+        IT("keeps a request's object from answering for the client's next request", {
+            EQUALS(gate.Begin(Rig::Guid(12), Rig::Identity("keep"), "10.0.0.12"), true);
+            EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__kept.isPending() ? 1 : 0"), 1);
+            gate.Drop(12);
+            EQUALS(gate.Begin(Rig::Guid(12), Rig::Identity("async-admit"), "10.0.0.12"), true);
+            EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__kept.isPending() ? 1 : 0"), 0);
+            EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__kept.update('late'); globalThis.__kept.reject('late'); 7"), 7);
+            EQUALS(gate.IsPending(12), true);
+            const auto decisions = Rig::Settle(module, gate);
+            EQUALS(decisions.size(), 1u);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Admitted, true);
         });
 
         static_cast<void>(resources->StopAll());

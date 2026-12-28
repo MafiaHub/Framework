@@ -75,7 +75,9 @@ namespace Framework::Integrations::Server {
         // which case the caller admits at once.
         bool Begin(MafiaNet::RakNetGUID guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address);
 
-        bool IsPending(uint64_t guid) const;
+        // A client keeps its guid while it runs, so one that gave up and asks again has two requests under
+        // it, one after the other. `request` is the number of the one meant; 0 means whichever waits now.
+        bool IsPending(uint64_t guid, uint64_t request = 0) const;
 
         // A connection the handlers are still deciding on.
         struct Waiting {
@@ -89,10 +91,10 @@ namespace Framework::Integrations::Server {
         std::vector<Waiting> List() const;
 
         // PendingConnection.reject(). No-op once the connection is decided or gone.
-        void Refuse(uint64_t guid, std::string reason);
+        void Refuse(uint64_t guid, std::string reason, uint64_t request = 0);
 
         // PendingConnection.update(). False once the connection is decided or gone.
-        bool SendStatus(uint64_t guid, std::string message);
+        bool SendStatus(uint64_t guid, std::string message, uint64_t request = 0);
 
         // The request was abandoned while it waited (the client left, or MafiaNet timed it out): forget it
         // without a decision.
@@ -108,6 +110,7 @@ namespace Framework::Integrations::Server {
       private:
         struct Pending {
             MafiaNet::RakNetGUID guid;
+            uint64_t request = 0;
             std::string nickname; // this and the next two only to be told about
             std::string address;
             std::string status;
@@ -124,5 +127,6 @@ namespace Framework::Integrations::Server {
         Framework::Networking::NetworkServer *_server = nullptr;
         std::chrono::milliseconds _timeout {30000};
         std::unordered_map<uint64_t, Pending> _pending;
+        uint64_t _lastRequest = 0;
     };
 } // namespace Framework::Integrations::Server
