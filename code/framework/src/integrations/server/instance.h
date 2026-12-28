@@ -386,7 +386,7 @@ namespace Framework::Integrations::Server {
         void OnSessionRequest(MafiaNet::RakNetGUID guid, const std::optional<Framework::Networking::RPC::ClientIdentity> &identity);
         // Let a waiting request in, if a player slot is free; the connection then becomes real on both
         // sides and the usual build check, resource list and join follow.
-        void AdmitSession(MafiaNet::RakNetGUID guid);
+        void AdmitSession(MafiaNet::RakNetGUID guid, uint64_t request);
         // Runs once per tick, after scripting: acts on what the gate settled.
         void ApplyAdmissionDecisions();
         void RecordAdmission(uint64_t guid, const char *outcome, const std::string &reason = {});

@@ -1203,14 +1203,14 @@ namespace Framework::Integrations::Server {
             _devtools->Events().Record({.kind = "admission.request", .player = guid.g, .data = {{"name", identity.name}, {"address", net->GetAddress(guid)}}});
         }
         // playerConnecting is raised where scripts run; the request waits in MafiaNet's pool meanwhile.
-        PostToScripts([this, guid, identity, address = net->GetAddress(guid)] {
-            if (!_connectionGate.Begin(guid, identity, address)) {
-                AdmitSession(guid);
+        PostToScripts([this, guid, identity, request = net->GetSessionRequest(guid), address = net->GetAddress(guid)] {
+            if (!_connectionGate.Begin(guid, request, identity, address)) {
+                AdmitSession(guid, request);
             }
         });
     }
 
-    void Instance::AdmitSession(MafiaNet::RakNetGUID guid) {
+    void Instance::AdmitSession(MafiaNet::RakNetGUID guid, uint64_t request) {
         auto *net = _networkingEngine->GetNetworkServer();
         // The pool let the request in whatever the player count, so a queue can hold people while the
         // server is full. Letting one in still needs a free slot: a player slot for the world it will
@@ -1218,22 +1218,26 @@ namespace Framework::Integrations::Server {
         const bool worldFull       = net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers);
         const bool connectionsFull = net->GetPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers + _opts.maxDownloading);
         if (worldFull || connectionsFull) {
+            if (!net->RejectRequest(guid, request, kServerFullReason)) {
+                return;
+            }
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: the server is full", guid.g);
-            net->RejectSession(guid, kServerFullReason);
             ++_admissionStats.full;
             RecordAdmission(guid.g, "full");
             return;
         }
         // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
         // refuses it the same way as above instead.
-        const MafiaNet::SessionAcceptResult accepted = net->AcceptSession(guid);
+        const MafiaNet::SessionAcceptResult accepted = net->AcceptRequest(guid, request);
         if (accepted == MafiaNet::SessionAcceptResult::Accepted) {
             ++_admissionStats.admitted;
             RecordAdmission(guid.g, "admitted");
         }
         else if (accepted == MafiaNet::SessionAcceptResult::Full) {
+            if (!net->RejectRequest(guid, request, kServerFullReason)) {
+                return;
+            }
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
-            net->RejectSession(guid, kServerFullReason);
             ++_admissionStats.full;
             RecordAdmission(guid.g, "full");
         }
@@ -1251,10 +1255,13 @@ namespace Framework::Integrations::Server {
         auto *net = _networkingEngine->GetNetworkServer();
         for (const AdmissionDecision &decision : _admissionDecisions) {
             if (decision.outcome == AdmissionOutcome::Admitted) {
-                AdmitSession(decision.guid);
+                AdmitSession(decision.guid, decision.request);
                 continue;
             }
-            net->RejectSession(decision.guid, decision.reason);
+            // The client gave up while this was decided, and may have asked again: not an answer to that.
+            if (!net->RejectRequest(decision.guid, decision.request, decision.reason)) {
+                continue;
+            }
             switch (decision.outcome) {
             case AdmissionOutcome::HandlerFailed:
                 ++_admissionStats.handlerFailed;

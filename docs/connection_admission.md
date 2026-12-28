@@ -121,6 +121,12 @@ per server tick, never from inside the script call. `connection.update(message)`
 shows the player one line and restarts both the gate's timeout and MafiaNet's
 session timeout, so a queue that keeps its players informed is never timed out.
 
+A decision answers the request it was made for, never the client's next one: a
+client keeps its guid while it runs, so `NetworkServer` numbers the requests
+(`GetSessionRequest`), and `AcceptRequest` / `RejectRequest` ignore an answer to
+one the client has given up. MafiaNet itself accepts by guid; a client that
+connects on the answer to its earlier request is dropped as it connects.
+
 MafiaNet keeps a waiting request 15 s longer than the gate's timeout, so the
 player always reads the gate's reason rather than a silent drop. The client
 waits up to two minutes for an answer; it is always the server that decides.

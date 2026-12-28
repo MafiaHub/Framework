@@ -54,6 +54,10 @@ class ConnectionGateTestRig {
                 case "async-admit": await sleep(20); return;
                 case "async-refuse": await sleep(20); connection.reject("Banned until Friday"); return;
                 case "hang": await new Promise(() => {}); return;
+                case "keep":
+                    globalThis.__kept = connection;
+                    await new Promise(() => {});
+                    return;
                 case "probe":
                     globalThis.__probe = connection;
                     globalThis.__pendingDuring = connection.isPending() ? 1 : 0;
@@ -151,7 +155,7 @@ MODULE(connection_gate, {
 
     if (moduleReady) {
         IT("admits at once when nothing listens for playerConnecting", {
-            EQUALS(gate.Begin(Rig::Guid(1), Rig::Identity("admit"), "127.0.0.1"), false);
+            EQUALS(gate.Begin(Rig::Guid(1), 1, Rig::Identity("admit"), "127.0.0.1"), false);
             EQUALS(gate.IsPending(1), false);
         });
 
@@ -165,7 +169,7 @@ MODULE(connection_gate, {
         });
 
         IT("admits a connection whose handler returns", {
-            EQUALS(gate.Begin(Rig::Guid(2), Rig::Identity("admit"), "10.0.0.2"), true);
+            EQUALS(gate.Begin(Rig::Guid(2), 2, Rig::Identity("admit"), "10.0.0.2"), true);
             EQUALS(gate.IsPending(2), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
@@ -180,7 +184,7 @@ MODULE(connection_gate, {
         });
 
         IT("refuses with the script's reason", {
-            EQUALS(gate.Begin(Rig::Guid(3), Rig::Identity("refuse"), "10.0.0.3"), true);
+            EQUALS(gate.Begin(Rig::Guid(3), 3, Rig::Identity("refuse"), "10.0.0.3"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
@@ -188,7 +192,7 @@ MODULE(connection_gate, {
         });
 
         IT("refuses with a generic reason when the script gives none", {
-            EQUALS(gate.Begin(Rig::Guid(4), Rig::Identity("refuse-default"), "10.0.0.4"), true);
+            EQUALS(gate.Begin(Rig::Guid(4), 4, Rig::Identity("refuse-default"), "10.0.0.4"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
@@ -196,7 +200,7 @@ MODULE(connection_gate, {
         });
 
         IT("cuts an overlong reason rather than dropping it", {
-            EQUALS(gate.Begin(Rig::Guid(5), Rig::Identity("refuse-long"), "10.0.0.5"), true);
+            EQUALS(gate.Begin(Rig::Guid(5), 5, Rig::Identity("refuse-long"), "10.0.0.5"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
@@ -204,7 +208,7 @@ MODULE(connection_gate, {
         });
 
         IT("fails closed when a handler throws", {
-            EQUALS(gate.Begin(Rig::Guid(6), Rig::Identity("throw"), "10.0.0.6"), true);
+            EQUALS(gate.Begin(Rig::Guid(6), 6, Rig::Identity("throw"), "10.0.0.6"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::HandlerFailed, true);
@@ -213,14 +217,14 @@ MODULE(connection_gate, {
         });
 
         IT("waits for an async handler before admitting", {
-            EQUALS(gate.Begin(Rig::Guid(7), Rig::Identity("async-admit"), "10.0.0.7"), true);
+            EQUALS(gate.Begin(Rig::Guid(7), 7, Rig::Identity("async-admit"), "10.0.0.7"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Admitted, true);
         });
 
         IT("takes a refusal made after an await", {
-            EQUALS(gate.Begin(Rig::Guid(8), Rig::Identity("async-refuse"), "10.0.0.8"), true);
+            EQUALS(gate.Begin(Rig::Guid(8), 8, Rig::Identity("async-refuse"), "10.0.0.8"), true);
             const auto decisions = Rig::Settle(module, gate);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
@@ -229,7 +233,7 @@ MODULE(connection_gate, {
 
         IT("refuses a connection whose handler never settles once the timeout passes", {
             const auto begun = std::chrono::steady_clock::now();
-            EQUALS(gate.Begin(Rig::Guid(9), Rig::Identity("hang"), "10.0.0.9"), true);
+            EQUALS(gate.Begin(Rig::Guid(9), 9, Rig::Identity("hang"), "10.0.0.9"), true);
             const auto decisions = Rig::Settle(module, gate, 2000);
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::TimedOut, true);
@@ -237,19 +241,35 @@ MODULE(connection_gate, {
         });
 
         IT("forgets a player who leaves while waiting", {
-            EQUALS(gate.Begin(Rig::Guid(10), Rig::Identity("hang"), "10.0.0.10"), true);
+            EQUALS(gate.Begin(Rig::Guid(10), 10, Rig::Identity("hang"), "10.0.0.10"), true);
             gate.Drop(10);
             EQUALS(gate.IsPending(10), false);
             EQUALS(Rig::Settle(module, gate, 400).empty(), true);
         });
 
         IT("reports pending while undecided and not after", {
-            EQUALS(gate.Begin(Rig::Guid(11), Rig::Identity("probe"), "10.0.0.11"), true);
+            EQUALS(gate.Begin(Rig::Guid(11), 11, Rig::Identity("probe"), "10.0.0.11"), true);
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__pendingDuring"), 1);
             EQUALS(Rig::Settle(module, gate).size(), 1u);
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__probe.isPending() ? 1 : 0"), 0);
             // A decided connection's calls do nothing rather than throw.
             EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__probe.reject('late'); 7"), 7);
+        });
+
+        // A client keeps its guid for as long as it runs: one that gives up and asks again is a new request
+        // under the same guid, and whoever still holds the first one's object must not answer for the second.
+        IT("keeps a request's object from answering for the client's next request", {
+            EQUALS(gate.Begin(Rig::Guid(12), 12, Rig::Identity("keep"), "10.0.0.12"), true);
+            EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__kept.isPending() ? 1 : 0"), 1);
+            gate.Drop(12);
+            EQUALS(gate.Begin(Rig::Guid(12), 13, Rig::Identity("async-admit"), "10.0.0.12"), true);
+            EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__kept.isPending() ? 1 : 0"), 0);
+            EQUALS(Rig::EvalInt(module.GetEngine(), "globalThis.__kept.update('late'); globalThis.__kept.reject('late'); 7"), 7);
+            EQUALS(gate.IsPending(12), true);
+            const auto decisions = Rig::Settle(module, gate);
+            EQUALS(decisions.size(), 1u);
+            EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Admitted, true);
+            EQUALS(decisions[0].request, 13ull);
         });
 
         static_cast<void>(resources->StopAll());

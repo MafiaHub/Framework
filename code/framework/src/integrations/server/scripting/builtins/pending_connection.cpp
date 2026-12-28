@@ -30,8 +30,23 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
             return gate;
         }
 
-        uint64_t GuidOf(const v8::FunctionCallbackInfo<v8::Value> &info) {
-            return info.Data().As<v8::BigInt>()->Uint64Value();
+        // Which request a method was made for. Kept in the function itself as one BigInt of two words.
+        struct Target {
+            uint64_t guid    = 0;
+            uint64_t request = 0;
+        };
+
+        v8::Local<v8::BigInt> PackTarget(v8::Local<v8::Context> context, Target target) {
+            const uint64_t words[] = {target.guid, target.request};
+            return v8::BigInt::NewFromWords(context, 0, 2, words).ToLocalChecked();
+        }
+
+        Target TargetOf(const v8::FunctionCallbackInfo<v8::Value> &info) {
+            uint64_t words[2] = {};
+            int negative      = 0;
+            int count         = 2;
+            info.Data().As<v8::BigInt>()->ToWordsArray(&negative, &count, words);
+            return {words[0], words[1]};
         }
 
         void DefineValue(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> target, const char *name, v8::Local<v8::Value> value) {
@@ -40,7 +55,7 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         }
     } // namespace
 
-    v8::Local<v8::Object> PendingConnection::Create(v8::Isolate *isolate, v8::Local<v8::Context> context, uint64_t guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address) {
+    v8::Local<v8::Object> PendingConnection::Create(v8::Isolate *isolate, v8::Local<v8::Context> context, uint64_t guid, uint64_t request, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address) {
         v8::EscapableHandleScope handleScope(isolate);
         v8::Local<v8::Object> connection = v8::Object::New(isolate);
 
@@ -54,7 +69,7 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         DefineValue(isolate, context, connection, "ticket", v8pp::to_v8(isolate, identity.ticket));
         DefineValue(isolate, context, connection, "ip", v8pp::to_v8(isolate, address));
 
-        const v8::Local<v8::BigInt> data = v8::BigInt::NewFromUnsigned(isolate, guid);
+        const v8::Local<v8::BigInt> data = PackTarget(context, {guid, request});
         const auto method                = [&](const char *name, v8::FunctionCallback callback) {
             DefineValue(isolate, context, connection, name, v8::Function::New(context, callback, data).ToLocalChecked());
         };
@@ -77,7 +92,8 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         if (!gate) {
             return;
         }
-        gate->Refuse(GuidOf(info), info.Length() > 0 && info[0]->IsString() ? v8pp::from_v8<std::string>(isolate, info[0]) : std::string());
+        const Target target = TargetOf(info);
+        gate->Refuse(target.guid, info.Length() > 0 && info[0]->IsString() ? v8pp::from_v8<std::string>(isolate, info[0]) : std::string(), target.request);
     }
 
     void PendingConnection::JS_Update(const v8::FunctionCallbackInfo<v8::Value> &info) {
@@ -92,7 +108,8 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         if (!gate) {
             return;
         }
-        gate->SendStatus(GuidOf(info), v8pp::from_v8<std::string>(isolate, info[0]));
+        const Target target = TargetOf(info);
+        gate->SendStatus(target.guid, v8pp::from_v8<std::string>(isolate, info[0]), target.request);
     }
 
     void PendingConnection::JS_IsPending(const v8::FunctionCallbackInfo<v8::Value> &info) {
@@ -100,7 +117,8 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         if (!gate) {
             return;
         }
-        info.GetReturnValue().Set(gate->IsPending(GuidOf(info)));
+        const Target target = TargetOf(info);
+        info.GetReturnValue().Set(gate->IsPending(target.guid, target.request));
     }
 
     void PendingConnection::Register(v8::Isolate *isolate) {

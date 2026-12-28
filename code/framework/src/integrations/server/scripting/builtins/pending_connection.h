@@ -21,15 +21,15 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
     // that answer them. A plain object rather than a Player: there is no body, no entity and no
     // network id yet, and there may never be one.
     //
-    // Its methods reach the ConnectionGate through CoreModules and address the connection by its
-    // guid, so an object kept past its decision (or its player leaving) simply stops doing
-    // anything, as a stale handle does everywhere else.
+    // Its methods reach the ConnectionGate through CoreModules and address the request by its guid
+    // and number, so an object kept past its decision (or its player leaving) simply stops doing
+    // anything, as a stale handle does everywhere else, also when the same client asks again.
     class PendingConnection final {
       public:
         // Declares the type and the playerConnecting event in the catalog; installs no global.
         static void Register(v8::Isolate *isolate);
 
-        static v8::Local<v8::Object> Create(v8::Isolate *isolate, v8::Local<v8::Context> context, uint64_t guid, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address);
+        static v8::Local<v8::Object> Create(v8::Isolate *isolate, v8::Local<v8::Context> context, uint64_t guid, uint64_t request, const Framework::Networking::RPC::ClientIdentity &identity, const std::string &address);
 
       private:
         static void JS_Reject(const v8::FunctionCallbackInfo<v8::Value> &info);

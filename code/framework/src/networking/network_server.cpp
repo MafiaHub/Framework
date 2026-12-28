@@ -35,6 +35,9 @@ namespace Framework::Networking {
 
         // What a client dropped for flooding is told.
         constexpr const char *kMessageFloodReason = "Too many messages sent to the server.";
+
+        // What a client let in on the answer to its earlier request is told.
+        constexpr const char *kStaleRequestRefusal = "Your connection request was replaced by a newer one. Try again.";
     } // namespace
 
     uint64_t Sender::Avatar() const {
@@ -238,6 +241,10 @@ namespace Framework::Networking {
             const unsigned int offset                         = static_cast<unsigned int>(_packetDataOffset) + 1;
             const std::string_view payload                    = packet->length > offset ? std::string_view(reinterpret_cast<const char *>(packet->data) + offset, packet->length - offset) : std::string_view();
             Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Connection request from {}", MafiaNet::to_string(packet->guid));
+            {
+                const std::lock_guard guard(_clientsMutex);
+                _sessionRequests[packet->guid.g] = {.number = ++_lastSessionRequest};
+            }
             // Build gate, before anything reads the rest: a client of another build is refused with
             // the reason its UI shows as a version mismatch. The request came over the encrypted
             // handshake, so the token was not readable on the way.
@@ -260,6 +267,7 @@ namespace Framework::Networking {
             {
                 const std::lock_guard guard(_clientsMutex);
                 _peerIdentities.erase(packet->guid.g);
+                _sessionRequests.erase(packet->guid.g);
             }
             if (_onSessionAbandonedCallback) {
                 _onSessionAbandonedCallback(packet->guid);
@@ -269,6 +277,13 @@ namespace Framework::Networking {
 
         case ID_NEW_INCOMING_CONNECTION: {
             Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Incoming connection request {}", MafiaNet::to_string(packet->guid));
+            // MafiaNet accepts by guid: a client that asked again just as its last request was accepted
+            // is let in on that answer. Its new request was read before this, so it shows here.
+            if (!TakeAcceptedRequest(packet->guid)) {
+                Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Dropping {}: it connected on the answer to an earlier request", MafiaNet::to_string(packet->guid));
+                KickPlayer(packet->guid, DisconnectionReason::CONNECTION_REFUSED, kStaleRequestRefusal);
+                return true;
+            }
             if (_onPlayerConnectCallback) {
                 _onPlayerConnectCallback(packet);
             }
@@ -327,6 +342,12 @@ namespace Framework::Networking {
         return MafiaNet::to_string(address, false);
     }
     MafiaNet::SessionAcceptResult NetworkServer::AcceptSession(MafiaNet::RakNetGUID guid, MafiaNet::ConnectionSlot slot) {
+        {
+            const std::lock_guard guard(_clientsMutex);
+            if (const auto it = _sessionRequests.find(guid.g); it != _sessionRequests.end()) {
+                it->second.accepted = it->second.number;
+            }
+        }
         return _peer->AcceptSession(guid, _sessionConfig.data(), static_cast<unsigned int>(_sessionConfig.size()), slot);
     }
 
@@ -334,8 +355,52 @@ namespace Framework::Networking {
         {
             const std::lock_guard guard(_clientsMutex);
             _peerIdentities.erase(guid.g);
+            _sessionRequests.erase(guid.g);
         }
         _peer->RejectSession(guid, reason.c_str());
+    }
+
+    uint64_t NetworkServer::GetSessionRequest(MafiaNet::RakNetGUID guid) const {
+        const std::lock_guard guard(_clientsMutex);
+        const auto it = _sessionRequests.find(guid.g);
+        return it != _sessionRequests.end() ? it->second.number : 0;
+    }
+
+    MafiaNet::SessionAcceptResult NetworkServer::AcceptRequest(MafiaNet::RakNetGUID guid, uint64_t request) {
+        {
+            const std::lock_guard guard(_clientsMutex);
+            const auto it = _sessionRequests.find(guid.g);
+            if (it == _sessionRequests.end() || it->second.number != request) {
+                return MafiaNet::SessionAcceptResult::Expired;
+            }
+            it->second.accepted = request;
+        }
+        return _peer->AcceptSession(guid, _sessionConfig.data(), static_cast<unsigned int>(_sessionConfig.size()), MafiaNet::ConnectionSlot::Public);
+    }
+
+    bool NetworkServer::RejectRequest(MafiaNet::RakNetGUID guid, uint64_t request, const std::string &reason) {
+        {
+            const std::lock_guard guard(_clientsMutex);
+            const auto it = _sessionRequests.find(guid.g);
+            if (it == _sessionRequests.end() || it->second.number != request) {
+                return false;
+            }
+            _sessionRequests.erase(it);
+            _peerIdentities.erase(guid.g);
+        }
+        _peer->RejectSession(guid, reason.c_str());
+        return true;
+    }
+
+    bool NetworkServer::TakeAcceptedRequest(MafiaNet::RakNetGUID guid) {
+        const std::lock_guard guard(_clientsMutex);
+        const auto it = _sessionRequests.find(guid.g);
+        if (it == _sessionRequests.end()) {
+            return false;
+        }
+        const bool accepted = it->second.accepted == it->second.number;
+        _sessionRequests.erase(it);
+        return accepted;
     }
 
     void NetworkServer::SendSessionStatus(MafiaNet::RakNetGUID guid, const std::string &status) {
