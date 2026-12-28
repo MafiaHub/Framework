@@ -1270,6 +1270,8 @@ MODULE(js_features, {
         EQUALS(RunJSBool(engine, "ExecutionEnvironment.isServer === false"), true);
         EQUALS(RunJSBool(engine, (std::string("ExecutionEnvironment.frameworkVersion === '") + Framework::Utils::Version::rel + "'").c_str()), true);
         EQUALS(RunJSBool(engine, "ExecutionEnvironment.modVersion === '1.2.3-rc.1'"), true);
+        // A client is never told how many slots its server has.
+        EQUALS(RunJSBool(engine, "!('maxPlayers' in ExecutionEnvironment)"), true);
         EQUALS(RunJSBool(engine, "!Reflect.set(ExecutionEnvironment, 'modVersion', 'x') && !Reflect.deleteProperty(ExecutionEnvironment, 'modVersion')"), true);
         EQUALS(RunJSBool(engine, "typeof Environment === 'undefined'"), true);
         EQUALS(RunJSBool(engine, "ExecutionEnvironment.IsClient === undefined"), true);

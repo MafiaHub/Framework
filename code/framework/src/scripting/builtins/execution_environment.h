@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <v8pp/module.hpp>
 
@@ -21,6 +23,7 @@ namespace Framework::Scripting::Builtins {
      * - ExecutionEnvironment.isServer - true if running on the server side (read-only)
      * - ExecutionEnvironment.frameworkVersion - local Framework release (read-only)
      * - ExecutionEnvironment.modVersion - local multiplayer mod version (read-only)
+     * - ExecutionEnvironment.maxPlayers - player slots the server runs with (read-only, server only)
      */
     class ExecutionEnvironment final {
       public:
@@ -31,8 +34,9 @@ namespace Framework::Scripting::Builtins {
          * @param target Object to attach ExecutionEnvironment to (e.g., the global root)
          * @param isClient true if this is the client side, false for server
          * @param modVersion Local application's mod version; empty if unspecified
+         * @param maxPlayers Player slots of the server; none on a client
          */
-        static void Register(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> target, bool isClient, const std::string &modVersion = {});
+        static void Register(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> target, bool isClient, const std::string &modVersion = {}, std::optional<int32_t> maxPlayers = std::nullopt);
     };
 
 } // namespace Framework::Scripting::Builtins

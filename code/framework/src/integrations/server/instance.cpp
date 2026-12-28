@@ -492,6 +492,7 @@ namespace Framework::Integrations::Server {
         _scriptingModule->SetResourcesPath(_opts.resourcesPath);
         _scriptingModule->SetDevMode(_opts.developmentMode);
         _scriptingModule->SetModVersion(_opts.modVersion);
+        _scriptingModule->SetMaxPlayers(_opts.maxPlayers);
         // A host that fills the options in code may pass a negative one: off, like 0.
         Framework::Scripting::ScriptLimits limits;
         limits.timeMs    = std::max(_opts.maxScriptMs, 0);
