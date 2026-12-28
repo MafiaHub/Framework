@@ -162,6 +162,8 @@ namespace ServerPacketThreadTest {
         std::optional<std::array<uint32_t, 3>> messageLimits;
         // Connection requests one address may make at once; high, since every test client shares one.
         double attemptBurst = 1000.0;
+        // Set before Start: InstanceOptions::maxPlayersHardCap.
+        int32_t maxPlayersHardCap = 0;
         // Client script events that got past the limit to where scripts handle them.
         std::atomic<int> clientEvents {0};
         // The payload size of the last of them.
@@ -446,6 +448,7 @@ namespace ServerPacketThreadTest {
             opts.bindHost           = "127.0.0.1";
             opts.bindPort           = TestNetwork::FreePort();
             opts.maxPlayers         = 8;
+            opts.maxPlayersHardCap  = maxPlayersHardCap;
             opts.bindPublicServer   = false;
             opts.enableSignals      = false;
             opts.verifyBuildToken   = false;
@@ -1194,6 +1197,23 @@ MODULE(server_packet_thread, {
         EQUALS(server.leftAvatar.load(), avatar);
         EQUALS(server.leftAvatarAlive.load(), true);
         server.Stop();
+    });
+
+    // What a script would otherwise read from server.json, where the build's own limit is not applied.
+    IT("tells scripts how many player slots the server runs with", {
+        for (const int32_t cap : {0, 6}) {
+            ServerPacketThreadTest::Server server;
+            server.maxPlayersHardCap = cap;
+            const bool up            = server.Start("fw_packet_thread_max_players", "require('fs').writeFileSync('$ROOT/slots', String(ExecutionEnvironment.maxPlayers));");
+            EQUALS(up, true);
+            if (!up) {
+                break;
+            }
+            std::string slots;
+            std::ifstream(server.root / "slots") >> slots;
+            STREQUALS(slots.c_str(), cap == 0 ? "8" : "6");
+            server.Stop();
+        }
     });
 
     // A connection that never joined was never a player: no script heard of it.

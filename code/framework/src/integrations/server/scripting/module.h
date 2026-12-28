@@ -11,6 +11,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -132,6 +133,13 @@ namespace Framework::Integrations::Server::Scripting {
         }
 
         /**
+         * Set the player slots exposed as ExecutionEnvironment.maxPlayers. Must be set before Init().
+         */
+        void SetMaxPlayers(int32_t maxPlayers) {
+            _maxPlayers = maxPlayers;
+        }
+
+        /**
          * Get list of resources to send to clients.
          * Only includes resources with client entry points defined.
          */
@@ -158,6 +166,7 @@ namespace Framework::Integrations::Server::Scripting {
         Framework::Scripting::NodeEngine *_interruptEngine = nullptr;
         std::unique_ptr<Framework::Scripting::ResourceManager> _resourceManager;
         std::string _modVersion;
+        std::optional<int32_t> _maxPlayers;
 
         std::string _resourcesPath = "resources";
         bool _devMode              = false;

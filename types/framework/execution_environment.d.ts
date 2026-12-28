@@ -8,4 +8,6 @@ declare const ExecutionEnvironment: {
     readonly frameworkVersion: string;
     /** Local mod version from InstanceOptions.modVersion; empty when unset. */
     readonly modVersion: string;
+    /** Player slots the server runs with: `maxplayers`, or the build's hard cap when that is lower. Server only. */
+    readonly maxPlayers?: number;
 };
