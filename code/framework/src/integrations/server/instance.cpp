@@ -957,6 +957,12 @@ namespace Framework::Integrations::Server {
                     OnPlayerDisconnect(MafiaNet::ToPeerGuid(guid), net->GetReplicationManager()->GetWorld());
                 });
             }
+            else {
+                // Let in, and gone before it joined: no mod and no script knows it as a player.
+                PostToScripts([this, guid = guid.g] {
+                    _connectionGate.Abort(guid, JoinAbortReason::Disconnected);
+                });
+            }
             {
                 const std::lock_guard guard(_connectionsMutex);
                 _armedSpawnBarrierGuids.erase(guid.g);
@@ -1023,6 +1029,10 @@ namespace Framework::Integrations::Server {
             // on the packet thread alone, so nothing joins between the count and the accept.
             if (net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
+                // Before the kick, whose disconnection would report it as one of those.
+                PostToScripts([this, guid = guid.g] {
+                    _connectionGate.Abort(guid, JoinAbortReason::Full);
+                });
                 net->KickPlayer(guid, Framework::Networking::DisconnectionReason::KICKED_CUSTOM, kServerFullReason);
                 return;
             }
@@ -1031,6 +1041,10 @@ namespace Framework::Integrations::Server {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Ignoring the join of guid {}: it could not be put on the player roster", guid.g);
                 return;
             }
+            // Before the mod hears of the player, so nothing it does with it comes between.
+            PostToScripts([this, guid = guid.g] {
+                _connectionGate.Joined(guid);
+            });
 
             // The game builds the avatar and registers it as this connection's viewer; hand it the
             // metadata so it spawns with the real nickname/slot.
@@ -1225,6 +1239,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: the server is full", guid.g);
             ++_admissionStats.full;
             RecordAdmission(guid.g, "full");
+            _connectionGate.Abort(guid.g, JoinAbortReason::Full);
             return;
         }
         // MafiaNet checks the slot itself and leaves a request it has no room for waiting; this server
@@ -1241,6 +1256,7 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing guid {}: no free connection slot", guid.g);
             ++_admissionStats.full;
             RecordAdmission(guid.g, "full");
+            _connectionGate.Abort(guid.g, JoinAbortReason::Full);
         }
     }
 
@@ -1267,14 +1283,17 @@ namespace Framework::Integrations::Server {
             case AdmissionOutcome::HandlerFailed:
                 ++_admissionStats.handlerFailed;
                 RecordAdmission(decision.guid.g, "handlerFailed", decision.reason);
+                _connectionGate.Abort(decision.guid.g, JoinAbortReason::Failed);
                 break;
             case AdmissionOutcome::TimedOut:
                 ++_admissionStats.timedOut;
                 RecordAdmission(decision.guid.g, "timedOut", decision.reason);
+                _connectionGate.Abort(decision.guid.g, JoinAbortReason::TimedOut);
                 break;
             default:
                 ++_admissionStats.refused;
                 RecordAdmission(decision.guid.g, "refused", decision.reason);
+                _connectionGate.Abort(decision.guid.g, JoinAbortReason::Refused);
                 break;
             }
         }

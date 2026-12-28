@@ -334,6 +334,8 @@ MODULE(connection_admission, {
         EQUALS(rig.PumpUntil([&] { return rig.seen.clientDisconnected && rig.server->GetPlayerCount() == 0u; }), true);
         EQUALS(rig.seen.requestGuids.size(), 2u);
         EQUALS(rig.serverConnects, 0);
+        // Both ended: the first as its client gave up, the second with the connection that used it up.
+        EQUALS(rig.seen.abandoned.size(), 2u);
     });
 
     IT("admits at once when nothing answers requests", {

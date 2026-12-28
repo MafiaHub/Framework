@@ -281,6 +281,11 @@ namespace Framework::Networking {
             // is let in on that answer. Its new request was read before this, so it shows here.
             if (!TakeAcceptedRequest(packet->guid)) {
                 Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->warn("Dropping {}: it connected on the answer to an earlier request", MafiaNet::to_string(packet->guid));
+                // The connection used up the new request, which nobody can answer anymore. MafiaNet does not
+                // report it abandoned, so whoever is still deciding on it is told here.
+                if (_onSessionAbandonedCallback) {
+                    _onSessionAbandonedCallback(packet->guid);
+                }
                 KickPlayer(packet->guid, DisconnectionReason::CONNECTION_REFUSED, kStaleRequestRefusal);
                 return true;
             }

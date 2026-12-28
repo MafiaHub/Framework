@@ -36,6 +36,19 @@ namespace Framework::Integrations::Server {
         TimedOut,
     };
 
+    // Why a request playerConnecting was raised for did not become a player.
+    enum class JoinAbortReason {
+        Left,         // gave up, or the connection dropped, before it was let in
+        Refused,      // a handler said so
+        Failed,       // a handler threw or rejected
+        TimedOut,     // the handlers did not settle in time
+        Full,         // let in by the handlers, and no player slot was free
+        Disconnected, // let in, and gone before it joined
+    };
+
+    // As playerJoinAborted handlers read it.
+    const char *ToString(JoinAbortReason reason);
+
     // What the gate settled for one connection. reason is the text the player is shown on a
     // refusal, and empty on an admission.
     struct AdmissionDecision {
@@ -59,9 +72,14 @@ namespace Framework::Integrations::Server {
     //
     // Decisions are collected by the instance once per tick, never acted on from inside a script
     // callback, so a refusal cannot close a connection under the handler still running for it.
+    //
+    // A request that comes to nothing, waiting or already let in, is reported with "playerJoinAborted"
+    // and the connection "playerConnecting" was raised with: every request ends in that or in a join.
+    // A resource gets its own copy of the connection for each event, so scripts match the two by its id.
     class ConnectionGate final {
       public:
-        static constexpr const char *kEventName = "playerConnecting";
+        static constexpr const char *kEventName        = "playerConnecting";
+        static constexpr const char *kAbortedEventName = "playerJoinAborted";
 
         // Longest refusal the player is shown; longer text is cut rather than refused, since the
         // decision itself must still reach them.
@@ -97,12 +115,20 @@ namespace Framework::Integrations::Server {
         // PendingConnection.update(). False once the connection is decided or gone.
         bool SendStatus(uint64_t guid, std::string message, uint64_t request = 0);
 
-        // The request was abandoned while it waited (the client left, or MafiaNet timed it out): forget it
-        // without a decision.
+        // MafiaNet gave the request up (the client left, or MafiaNet timed it out): forget it without a decision.
+        // It may have been let in this very moment, before MafiaNet could act on that.
         void Drop(uint64_t guid);
 
+        // A decided request did not become a player, for `reason`: tell the handlers. No-op for a request
+        // playerConnecting was not raised for, and for one already joined or aborted.
+        void Abort(uint64_t guid, JoinAbortReason reason);
+
+        // A request that was let in joined the world, so it can no longer be aborted.
+        void Joined(uint64_t guid);
+
         // Settle every connection whose handlers finished, that a script refused, or whose
-        // deadline passed. Appends to out; the caller admits or refuses.
+        // deadline passed. Appends to out; the caller admits or refuses, and calls Abort() for each
+        // that is not let in after all.
         void Collect(std::vector<AdmissionDecision> &out);
 
         // Release every held Promise. Must run while the scripting engine is still alive.
@@ -116,6 +142,7 @@ namespace Framework::Integrations::Server {
             std::string address;
             std::string status;
             std::chrono::steady_clock::time_point since;
+            v8::Global<v8::Object> connection; // what playerConnecting was raised with
             v8::Global<v8::Promise> verdict;
             std::chrono::steady_clock::time_point deadline;
             std::optional<std::string> refusal;
@@ -127,6 +154,8 @@ namespace Framework::Integrations::Server {
         Scripting::ServerScriptingModule *_scripting = nullptr;
         Framework::Networking::NetworkServer *_server = nullptr;
         std::chrono::milliseconds _timeout {30000};
+        // The connections of decided requests that neither joined nor were aborted yet.
+        std::unordered_map<uint64_t, v8::Global<v8::Object>> _decided;
         std::unordered_map<uint64_t, Pending> _pending;
     };
 } // namespace Framework::Integrations::Server

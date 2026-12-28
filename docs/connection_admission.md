@@ -131,12 +131,49 @@ MafiaNet keeps a waiting request 15 s longer than the gate's timeout, so the
 player always reads the gate's reason rather than a silent drop. The client
 waits up to two minutes for an answer; it is always the server that decides.
 
+### How a request ends
+
+Each request `playerConnecting` was raised for ends in one of two ways: the
+player joins, or `playerJoinAborted` is raised with a connection of the same
+`id` and a reason. It is not the same object: each event hands a resource its
+own copy, so match the two by `id`. `accountId` does not name a request either,
+as one account can have several open. A queue can free the place it held at once instead of asking
+`isPending()` over and over, or waiting out a timeout for a player who closed
+the game during the download.
+
+A server that shuts down, and a resource that stops, get no event for the
+requests still open: let go of what is kept outside the script then.
+
+| Reason | |
+|---|---|
+| `left` | gave up, or the transport dropped, before being let in |
+| `refused` | `connection.reject()` |
+| `failed` | a handler threw, or its Promise rejected |
+| `timedOut` | the handlers did not settle in time |
+| `full` | the handlers let the player in, and no player slot was free, then or when the download was done |
+| `disconnected` | let in, then gone or kicked before `ClientJoin` |
+
+```js
+Events.on("playerConnecting", async (connection) => {
+    await queue.waitForPlace(connection.id);
+});
+Events.on("playerJoinAborted", (connection, reason) => {
+    queue.release(connection.id);
+});
+```
+
+Nothing waits on these handlers. A request the server refused before
+`playerConnecting`, and one no handler was asked about, raises neither event.
+"Joined" is the framework's `ClientJoin`: a mod that turns a player away after
+that does it in its own `OnPlayerConnect`, and says so itself.
+
 ---
 
 ## 4. `PendingConnection`
 
 | Member | |
 |---|---|
+| `id` | the number of this request, never given to another while the server runs |
 | `nickname` | the name the player asked to join under |
 | `accountId` | the account the player **proved** (section 5); the same value `player.accountId` reads once they are in |
 | `steamId`, `epicId`, `discordId`, `discordName`, `hardwareId` | as reported by the client; empty when absent |

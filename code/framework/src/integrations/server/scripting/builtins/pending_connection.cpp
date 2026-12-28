@@ -59,6 +59,8 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         v8::EscapableHandleScope handleScope(isolate);
         v8::Local<v8::Object> connection = v8::Object::New(isolate);
 
+        // Numbered from 1 up, so far below where a double stops being exact.
+        DefineValue(isolate, context, connection, "id", v8::Number::New(isolate, static_cast<double>(request)));
         DefineValue(isolate, context, connection, "nickname", v8pp::to_v8(isolate, identity.name));
         DefineValue(isolate, context, connection, "accountId", v8pp::to_v8(isolate, Framework::Networking::AccountIdOf(identity.publicKey)));
         DefineValue(isolate, context, connection, "steamId", v8pp::to_v8(isolate, identity.steamId));
@@ -130,9 +132,16 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
                 "handler has returned and every Promise a handler returned has settled, then it is let in if a player slot is free (otherwise it is refused as full). `connection.reject()` turns it away instead, and so does a handler "
                 "that throws or rejects, or handlers that have not settled within the server's admission timeout (30 seconds by default, restarted by every `connection.update()`). With no handler at all, every request is let in at once.");
 
+        catalog.data_type("EventMap")
+            .add_property(ConnectionGate::kAbortedEventName, "[connection: PendingConnection, reason: \"left\" | \"refused\" | \"failed\" | \"timedOut\" | \"full\" | \"disconnected\"]",
+                "Dispatched when a player `playerConnecting` was raised for does not join after all. `connection` describes the same request and has the same `id`, but is not the same object: match them by `id`. While the server runs, every such request ends in this event or in the player joining, so a queue or a whitelist can let go of what it kept for them. `reason` is "
+                "`left` (gave up, or the connection dropped, before it was let in), `refused` (`connection.reject()`), `failed` (a handler threw or rejected), `timedOut` (the handlers did not settle in time), `full` (no player slot was free) or "
+                "`disconnected` (let in, and gone or kicked while still downloading). Nothing can be done with the connection anymore.");
+
         auto &type = catalog.data_type("PendingConnection",
             "A player asking to join, handed to `playerConnecting`. `accountId` is proven: the server checked the request was signed with that account's key before raising the event. Every other identifier is reported by the player's own client "
             "and is not verified by the server.");
+        type.add_property("id", "number", "The number of this request, never given to another while the server runs. `playerJoinAborted` carries the same one: key what you keep for a request by it, since one account can have several requests open.", true);
         type.add_property("nickname", "string", "The name the player asked to join under.", true);
         type.add_property("accountId", "string", "The account the player proved, as `player.accountId` will read once they are in. Check bans and whitelists against it.", true);
         type.add_property("steamId", "string", "Steam identifier the client reported, or an empty string when it had none.", true);

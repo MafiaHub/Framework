@@ -413,6 +413,9 @@ namespace ServerPacketThreadTest {
             return (root / name).generic_string();
         }
 
+        // Set before Start: one player slot, and one more connection that may download meanwhile.
+        bool oneSlot = false;
+
         bool Start(const char *name, const std::string &serverScript = "", int32_t replicationThreads = 0) {
             Framework::Networking::Replication::EntityRegistry::Get().Register<Avatar>();
             Framework::Networking::Replication::EntityRegistry::Get().Register<Prop>();
@@ -466,6 +469,10 @@ namespace ServerPacketThreadTest {
                 opts.clientEventRate  = eventLimits[0];
                 opts.clientEventBurst = eventLimits[1];
             }
+            if (oneSlot) {
+                opts.maxPlayers     = 1;
+                opts.maxDownloading = 1;
+            }
             if (messageLimits) {
                 opts.messageRate      = (*messageLimits)[0];
                 opts.messageBurst     = (*messageLimits)[1];
@@ -514,6 +521,8 @@ namespace ServerPacketThreadTest {
         bool readySignalled = false;
         // Set before connecting: the client joins and never reports its world loaded.
         bool neverReady = false;
+        // Set before connecting: the client never answers the resource list with a join.
+        bool neverJoins = false;
         std::vector<uint32_t> pongs;
         std::vector<std::string> chat; // the lines it was sent
         // Messages sent with an acknowledgement asked for that the server has acknowledged.
@@ -534,6 +543,9 @@ namespace ServerPacketThreadTest {
                 ready = true;
             });
             net.RegisterRPC<Framework::Networking::RPC::ServerResources>([this](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *packet) {
+                if (neverJoins) {
+                    return;
+                }
                 Framework::Networking::RPC::ClientJoin join;
                 net.SendRPC(join, packet->guid);
                 joined = true;
@@ -1225,8 +1237,7 @@ MODULE(server_packet_thread, {
             break;
         }
         ServerPacketThreadTest::Client client;
-        // Never answers the resource list with a join.
-        client.net.RegisterRPC<Framework::Networking::RPC::ServerResources>([](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *) {});
+        client.neverJoins = true;
         EQUALS(client.Connect(server.port), true);
         EQUALS(Pump(server, {&client}, [&] {
             return client.connected && server.Net()->GetPlayerCount() == 1;
@@ -1241,6 +1252,131 @@ MODULE(server_packet_thread, {
             true);
         EQUALS(server.connects.load(), 0);
         EQUALS(server.disconnects.load(), 0);
+        server.Stop();
+    });
+
+    // Let in and gone during the download: only the script that let it in has to hear of it.
+    IT("tells the scripts about a connection that was let in and left before joining, once", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_join_aborted", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', () => {});
+            Events.on('playerJoinAborted', (connection, reason) => {
+                fs.appendFileSync('$ROOT/aborted.txt', connection.nickname + ' ' + reason + ' ' + connection.isPending() + '\n');
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto aborted = [&server] {
+            std::ifstream file(server.root / "aborted.txt");
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        // One that joins and leaves again is a player who left, not a join that failed.
+        ServerPacketThreadTest::Client player;
+        EQUALS(Join(server, player), true);
+        (void)player.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return server.disconnects.load() == 1;
+        }),
+            true);
+
+        ServerPacketThreadTest::Client client;
+        client.neverJoins = true;
+        EQUALS(client.Connect(server.port, "Leaver"), true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return client.connected && server.Net()->GetPlayerCount() == 1;
+        }),
+            true);
+        EQUALS(aborted().empty(), true);
+        (void)client.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return !aborted().empty();
+        }),
+            true);
+        PumpFor(server, {}, std::chrono::milliseconds(100));
+        STREQUALS(aborted().c_str(), "Leaver disconnected false\n");
+        EQUALS(server.connects.load(), 1);
+        server.Stop();
+    });
+
+    // MafiaNet lets in by guid, so a request can connect on the answer to the client's last one. The handlers
+    // were still deciding on it, and nothing they answer reaches it anymore.
+    IT("tells the scripts about a request that connected before they decided on it", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_join_stale", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', () => {
+                fs.writeFileSync('$ROOT/asked.txt', 'yes');
+                return new Promise(() => {});
+            });
+            Events.on('playerJoinAborted', (connection, reason) => {
+                fs.appendFileSync('$ROOT/aborted.txt', connection.nickname + ' ' + reason + '\n');
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto aborted = [&server] {
+            std::ifstream file(server.root / "aborted.txt");
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        ServerPacketThreadTest::Client client;
+        EQUALS(client.Connect(server.port, "Stale"), true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return std::filesystem::exists(server.root / "asked.txt");
+        }),
+            true);
+        // Past NetworkServer, which therefore knows of no answer to this request.
+        EQUALS(server.Net()->GetPeer()->AcceptSession(client.net.GetPeer()->GetMyGUID(), "", 0) == MafiaNet::SessionAcceptResult::Accepted, true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return client.disconnected && !aborted().empty();
+        }),
+            true);
+        PumpFor(server, {}, std::chrono::milliseconds(100));
+        STREQUALS(aborted().c_str(), "Stale left\n");
+        EQUALS(server.connects.load(), 0);
+        server.Stop();
+    });
+
+    // The slot was free when it was let in, and taken when its download was done.
+    IT("tells the scripts that a connection found the server full after its download", {
+        ServerPacketThreadTest::Server server;
+        server.oneSlot = true;
+        const bool up  = server.Start("fw_packet_thread_join_full", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', () => {});
+            Events.on('playerJoinAborted', (connection, reason) => {
+                fs.appendFileSync('$ROOT/aborted.txt', connection.nickname + ' ' + reason + '\n');
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto aborted = [&server] {
+            std::ifstream file(server.root / "aborted.txt");
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        ServerPacketThreadTest::Client late;
+        late.neverJoins = true;
+        EQUALS(late.Connect(server.port, "Late"), true);
+        EQUALS(Pump(server, {&late}, [&] {
+            return late.connected;
+        }),
+            true);
+        ServerPacketThreadTest::Client player;
+        EQUALS(Join(server, player, {&late}), true);
+        Framework::Networking::RPC::ClientJoin join;
+        late.net.SendRPC(join, late.server);
+        EQUALS(Pump(server, {&late, &player}, [&] {
+            return late.disconnected && !aborted().empty();
+        }),
+            true);
+        PumpFor(server, {&player}, std::chrono::milliseconds(100));
+        STREQUALS(aborted().c_str(), "Late full\n");
         server.Stop();
     });
 
