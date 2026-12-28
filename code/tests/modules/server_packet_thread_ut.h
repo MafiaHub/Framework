@@ -1244,6 +1244,52 @@ MODULE(server_packet_thread, {
         server.Stop();
     });
 
+    // Let in and gone during the download: only the script that let it in has to hear of it.
+    IT("tells the scripts about a connection that was let in and left before joining, once", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_join_aborted", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', () => {});
+            Events.on('playerJoinAborted', (connection, reason) => {
+                fs.appendFileSync('$ROOT/aborted.txt', connection.nickname + ' ' + reason + ' ' + connection.isPending() + '\n');
+            });
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto aborted = [&server] {
+            std::ifstream file(server.root / "aborted.txt");
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        // One that joins and leaves again is a player who left, not a join that failed.
+        ServerPacketThreadTest::Client player;
+        EQUALS(Join(server, player), true);
+        (void)player.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return server.disconnects.load() == 1;
+        }),
+            true);
+
+        ServerPacketThreadTest::Client client;
+        client.net.RegisterRPC<Framework::Networking::RPC::ServerResources>([](const Framework::Networking::RPC::ServerResources &, MafiaNet::Packet *) {});
+        EQUALS(client.Connect(server.port, "Leaver"), true);
+        EQUALS(Pump(server, {&client}, [&] {
+            return client.connected && server.Net()->GetPlayerCount() == 1;
+        }),
+            true);
+        EQUALS(aborted().empty(), true);
+        (void)client.net.Disconnect();
+        EQUALS(Pump(server, {}, [&] {
+            return !aborted().empty();
+        }),
+            true);
+        PumpFor(server, {}, std::chrono::milliseconds(100));
+        STREQUALS(aborted().c_str(), "Leaver disconnected false\n");
+        EQUALS(server.connects.load(), 1);
+        server.Stop();
+    });
+
     IT("leaves an entity a handler creates out of the resource whose script is running", {
         ServerPacketThreadTest::Server server;
         const bool up = server.Start("fw_packet_thread_owner");

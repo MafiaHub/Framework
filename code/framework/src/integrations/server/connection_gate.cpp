@@ -98,6 +98,7 @@ namespace Framework::Integrations::Server {
         // Looked up again: nothing a handler can reach inserts into the table, but it is not this
         // function's to assume the reference survived arbitrary script.
         if (const auto it = _pending.find(guid.g); it != _pending.end()) {
+            it->second.connection.Reset(isolate, connection);
             it->second.verdict.Reset(isolate, verdict);
         }
         return true;
@@ -150,6 +151,7 @@ namespace Framework::Integrations::Server {
     void ConnectionGate::Drop(uint64_t guid) {
         const auto it = _pending.find(guid);
         if (it == _pending.end()) {
+            Abort(guid, "left");
             return;
         }
 
@@ -166,7 +168,47 @@ namespace Framework::Integrations::Server {
         }
 
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Player {} guid {} left while waiting on {}", it->second.nickname, guid, kEventName);
+        _decided.insert_or_assign(guid, std::move(it->second.connection));
         _pending.erase(it);
+        Abort(guid, "left");
+    }
+
+    void ConnectionGate::Abort(uint64_t guid, const char *reason) {
+        const auto it = _decided.find(guid);
+        if (it == _decided.end()) {
+            return;
+        }
+        auto *engine          = _scripting ? _scripting->GetEngine() : nullptr;
+        auto *resourceManager = _scripting ? _scripting->GetResourceManager() : nullptr;
+        if (!engine || !resourceManager || !engine->IsInitialized()) {
+            return;
+        }
+
+        Framework::Scripting::EngineScope scope(engine);
+        v8::Isolate *isolate = scope.Isolate();
+        // Out of the table before any handler runs, so the request is reported once.
+        const v8::Local<v8::Object> connection = it->second.Get(isolate);
+        _decided.erase(it);
+
+        auto &events = resourceManager->GetEvents();
+        if (events.GetListenerCount(kAbortedEventName) == 0) {
+            return;
+        }
+        // Nothing waits on the handlers; the event system logs the ones that fail.
+        static_cast<void>(events.EmitReserved(isolate, scope.Context(), kAbortedEventName, {connection, v8pp::to_v8(isolate, reason)}));
+    }
+
+    void ConnectionGate::Joined(uint64_t guid) {
+        const auto it = _decided.find(guid);
+        if (it == _decided.end()) {
+            return;
+        }
+        auto *engine = _scripting ? _scripting->GetEngine() : nullptr;
+        if (!engine || !engine->IsInitialized()) {
+            return;
+        }
+        Framework::Scripting::EngineScope scope(engine);
+        _decided.erase(it);
     }
 
     void ConnectionGate::Collect(std::vector<AdmissionDecision> &out) {
@@ -219,6 +261,7 @@ namespace Framework::Integrations::Server {
                 resourceManager->GetEvents().CancelPendingEmission(isolate, verdict);
             }
             pending.verdict.Reset();
+            _decided.insert_or_assign(it->first, std::move(pending.connection));
             out.push_back(std::move(decision));
             it = _pending.erase(it);
         }
@@ -226,15 +269,20 @@ namespace Framework::Integrations::Server {
 
     void ConnectionGate::Shutdown() {
         auto *engine = _scripting ? _scripting->GetEngine() : nullptr;
-        if (!_pending.empty() && engine && engine->IsInitialized()) {
+        if ((!_pending.empty() || !_decided.empty()) && engine && engine->IsInitialized()) {
             v8::Isolate *isolate = engine->GetIsolate();
             v8::Locker locker(isolate);
             v8::Isolate::Scope isolateScope(isolate);
             for (auto &[guid, pending] : _pending) {
                 pending.verdict.Reset();
+                pending.connection.Reset();
+            }
+            for (auto &[guid, connection] : _decided) {
+                connection.Reset();
             }
         }
         _pending.clear();
+        _decided.clear();
     }
 
     std::string ConnectionGate::DescribeRejection(v8::Isolate *isolate, v8::Local<v8::Context> context, v8::Local<v8::Value> reason) {

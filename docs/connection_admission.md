@@ -131,6 +131,34 @@ MafiaNet keeps a waiting request 15 s longer than the gate's timeout, so the
 player always reads the gate's reason rather than a silent drop. The client
 waits up to two minutes for an answer; it is always the server that decides.
 
+### How a request ends
+
+Each request `playerConnecting` was raised for ends in one of two ways: the
+player joins, or `playerJoinAborted` is raised with the same connection and a
+reason. A queue can free the place it held at once instead of asking
+`isPending()` over and over, or waiting out a timeout for a player who closed
+the game during the download.
+
+| Reason | |
+|---|---|
+| `left` | gave up, or the transport dropped, before being let in |
+| `refused` | `connection.reject()` |
+| `failed` | a handler threw, or its Promise rejected |
+| `timedOut` | the handlers did not settle in time |
+| `full` | the handlers let the player in, and no player slot was free |
+| `disconnected` | let in, then gone or kicked before `ClientJoin` |
+
+```js
+Events.on("playerJoinAborted", (connection, reason) => {
+    queue.release(connection.accountId);
+});
+```
+
+Nothing waits on these handlers. A request the server refused before
+`playerConnecting`, and one no handler was asked about, raises neither event.
+"Joined" is the framework's `ClientJoin`: a mod that turns a player away after
+that does it in its own `OnPlayerConnect`, and says so itself.
+
 ---
 
 ## 4. `PendingConnection`

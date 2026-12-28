@@ -43,6 +43,8 @@ class ConnectionGateTestRig {
         std::ofstream(ResourcesPath() + "/gate/package.json") << R"({ "name": "gate", "version": "1.0.0", "mafiahub": { "server": "main.js" } })";
         std::ofstream(ResourcesPath() + "/gate/main.js") << R"(
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            globalThis.__aborted = [];
+            Events.on("playerJoinAborted", (connection, reason) => { globalThis.__aborted.push(`${connection.nickname}:${reason}`); });
             Events.on("playerConnecting", async (connection) => {
                 globalThis.__seen = `${connection.nickname}|${connection.ticket}|${connection.ip}|${connection.steamId}|${connection.accountId}`;
                 switch (connection.nickname) {
@@ -197,6 +199,45 @@ MODULE(connection_gate, {
             EQUALS(decisions.size(), 1u);
             EQUALS(decisions[0].outcome == Framework::Integrations::Server::AdmissionOutcome::Refused, true);
             STREQUALS(decisions[0].reason.c_str(), "The server refused the connection.");
+        });
+
+        // Every request ends in a join or in playerJoinAborted, never in both, and never twice.
+        const auto aborted = [&] {
+            return Rig::EvalString(module.GetEngine(), "globalThis.__aborted.splice(0).join()");
+        };
+        IT("tells the handlers how a request ended that did not become a player", {
+            static_cast<void>(aborted());
+            EQUALS(gate.Begin(Rig::Guid(20), Rig::Identity("hang"), "10.0.0.20"), true);
+            gate.Drop(20);
+            STREQUALS(aborted().c_str(), "hang:left");
+            gate.Drop(20);
+            gate.Abort(20, "refused");
+            STREQUALS(aborted().c_str(), "");
+
+            // Decided, and what the instance made of it.
+            EQUALS(gate.Begin(Rig::Guid(21), Rig::Identity("async-admit"), "10.0.0.21"), true);
+            EQUALS(Rig::Settle(module, gate).size(), 1u);
+            STREQUALS(aborted().c_str(), "");
+            gate.Abort(21, "full");
+            gate.Abort(21, "full");
+            STREQUALS(aborted().c_str(), "async-admit:full");
+
+            // Let in and joined: what happens to the player later is no longer the request's.
+            EQUALS(gate.Begin(Rig::Guid(22), Rig::Identity("async-admit"), "10.0.0.22"), true);
+            EQUALS(Rig::Settle(module, gate).size(), 1u);
+            gate.Joined(22);
+            gate.Abort(22, "disconnected");
+            STREQUALS(aborted().c_str(), "");
+
+            // Let in by the handlers in the moment the player gave up: MafiaNet only says it is gone.
+            EQUALS(gate.Begin(Rig::Guid(23), Rig::Identity("async-admit"), "10.0.0.23"), true);
+            EQUALS(Rig::Settle(module, gate).size(), 1u);
+            gate.Drop(23);
+            STREQUALS(aborted().c_str(), "async-admit:left");
+
+            // Nobody was asked about this one.
+            gate.Abort(24, "disconnected");
+            STREQUALS(aborted().c_str(), "");
         });
 
         IT("cuts an overlong reason rather than dropping it", {

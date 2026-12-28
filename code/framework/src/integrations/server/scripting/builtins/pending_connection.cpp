@@ -130,6 +130,12 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
                 "handler has returned and every Promise a handler returned has settled, then it is let in if a player slot is free (otherwise it is refused as full). `connection.reject()` turns it away instead, and so does a handler "
                 "that throws or rejects, or handlers that have not settled within the server's admission timeout (30 seconds by default, restarted by every `connection.update()`). With no handler at all, every request is let in at once.");
 
+        catalog.data_type("EventMap")
+            .add_property(ConnectionGate::kAbortedEventName, "[connection: PendingConnection, reason: string]",
+                "Dispatched when a player `playerConnecting` was raised for does not join after all, with that connection. Every such request ends in this event or in the player joining, so a queue or a whitelist can let go of what it kept for them. `reason` is "
+                "`left` (gave up, or the connection dropped, before it was let in), `refused` (`connection.reject()`), `failed` (a handler threw or rejected), `timedOut` (the handlers did not settle in time), `full` (no player slot was free) or "
+                "`disconnected` (let in, and gone or kicked while still downloading). Nothing can be done with the connection anymore.");
+
         auto &type = catalog.data_type("PendingConnection",
             "A player asking to join, handed to `playerConnecting`. `accountId` is proven: the server checked the request was signed with that account's key before raising the event. Every other identifier is reported by the player's own client "
             "and is not verified by the server.");
