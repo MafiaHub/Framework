@@ -17,10 +17,10 @@
 #include "push_to_talk_gate.h"
 #include "spatial_mix.h"
 #include "voice/voice_config.h"
+#include "voice/voice_uplink.h"
 #include "voice_activity_gate.h"
 #include "voice_streams.h"
 #include "voice_transport.h"
-#include "voice_uplink.h"
 
 #include <mafianet/types.h>
 

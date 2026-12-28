@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "speaker_stream.h"
+#include "voice/speaker_stream.h"
 #include "voice/voice_config.h"
 
 #include <algorithm>

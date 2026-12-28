@@ -10,10 +10,6 @@ add_executable(FrameworkTests
         groups/servers_ut.cpp
         groups/voice_ut.cpp
         ../framework/src/voice/client/mixer.cpp
-        # The voice path from packets to audio and back: Opus and the jitter buffer, with no device
-        # and no network, so a simulated connection drives the real thing.
-        ../framework/src/voice/client/speaker_stream.cpp
-        ../framework/src/voice/client/voice_uplink.cpp
         ../framework/src/voice/client/voice_streams.cpp
         ../framework/src/voice/client/spatial_mix.cpp
         ../framework/src/voice/client/voice_transport.cpp

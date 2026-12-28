@@ -14,7 +14,7 @@
 #include "voice/client/spatial_mix.h"
 #include "voice/client/voice_streams.h"
 #include "voice/client/voice_transport.h"
-#include "voice/client/voice_uplink.h"
+#include "voice/voice_uplink.h"
 #include "voice/server/voice_server.h"
 #include "voice/voice_config.h"
 #include "voice_stream_ut.h"

@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include "voice/client/speaker_stream.h"
+#include "voice/speaker_stream.h"
 #include "voice/client/voice_streams.h"
-#include "voice/client/voice_uplink.h"
+#include "voice/voice_uplink.h"
 #include "voice/voice_config.h"
 
 #include <algorithm>
