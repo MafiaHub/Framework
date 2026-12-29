@@ -36,6 +36,13 @@ namespace Framework::Voice {
             const float limited  = kLimiterKnee + headroom * (excess / (1.0f + excess));
             return sample < 0.0f ? -limited : limited;
         }
+
+        // How far a one-pole low-pass moves towards its input each sample. All the way at no
+        // occlusion: the filter is then the input itself, and stepping in or out of it is silent.
+        float OcclusionStep(float occlusion) {
+            static const float occluded = 1.0f - std::exp(-2.0f * 3.14159265358979323846f * kOcclusionCutoffHz / static_cast<float>(kSampleRate));
+            return std::pow(occluded, occlusion);
+        }
     } // namespace
 
     SpeakerGain ComputeGain(const ListenerTransform &listener, const glm::vec3 &speakerPos, float range, float fullVolumeFraction) {
@@ -96,6 +103,37 @@ namespace Framework::Voice {
             stereoOut[i * 2] += sample * gain.left;
             stereoOut[i * 2 + 1] += sample * gain.right;
         }
+    }
+
+    void MixOccludedFrameInto(float *stereoOut, const int16_t *monoIn, uint32_t samples, SpeakerGain gain, float occlusion, OcclusionFilter &filter) {
+        if (samples == 0) {
+            return;
+        }
+
+        if (occlusion == 0.0f && filter.occlusion == 0.0f) {
+            MixFrameInto(stereoOut, monoIn, samples, gain);
+            return;
+        }
+
+        const float reach = static_cast<float>(samples) / static_cast<float>(kOcclusionRampSamples);
+        const float from  = filter.occlusion;
+        const float to    = std::clamp(occlusion, from - reach, from + reach);
+
+        // The curves are worked out at both ends of the stretch and drawn straight between them.
+        float step            = OcclusionStep(from);
+        float level           = std::pow(kOcclusionGain, from);
+        const float stepRise  = (OcclusionStep(to) - step) / static_cast<float>(samples);
+        const float levelRise = (std::pow(kOcclusionGain, to) - level) / static_cast<float>(samples);
+
+        for (uint32_t i = 0; i < samples; i++) {
+            step += stepRise;
+            level += levelRise;
+            filter.low[0] += step * (static_cast<float>(monoIn[i]) * kInt16Scale - filter.low[0]);
+            filter.low[1] += step * (filter.low[0] - filter.low[1]);
+            stereoOut[i * 2] += filter.low[1] * level * gain.left;
+            stereoOut[i * 2 + 1] += filter.low[1] * level * gain.right;
+        }
+        filter.occlusion = to;
     }
 
     void LimitStereoBuffer(float *stereoOut, uint32_t samples, float volume) {

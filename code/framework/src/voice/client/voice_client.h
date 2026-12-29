@@ -328,6 +328,12 @@ namespace Framework::Voice {
         // From the VoiceSpeakerRange RPC. A range <= 0 falls back to the tier's radius. Our own
         // GUID carries the tier the server holds us on, adopted when it is not the one we asked for.
         void SetSpeakerRange(uint64_t speaker, float range, VoiceTier tier);
+        // How much stands between this speaker and the listener, clamped to [0, 1]: 0 plays them
+        // clear, 1 as somebody in the next room. The host's or a script's to work out, from
+        // whatever it knows of its walls. Forgotten once a speaker update leaves them out, since
+        // it was measured to where they stood.
+        void SetSpeakerOcclusion(uint64_t speaker, float occlusion);
+        float GetSpeakerOcclusion(uint64_t speaker) const;
         void RemoveSpeaker(uint64_t speaker);
 
         // Ignores the push-to-talk key, cutting the release delay short. Set by the client Instance
@@ -600,6 +606,8 @@ namespace Framework::Voice {
         std::unordered_map<uint64_t, float> _speakerRanges;
         // Only talkers off Normal; kept alongside the ranges, for the same reason.
         std::unordered_map<uint64_t, VoiceTier> _speakerTiers;
+        // Only the occluded, and only while they are placed.
+        std::unordered_map<uint64_t, float> _speakerOcclusion;
         uint32_t _placementGeneration = 0;
         float _hearingRange           = 0.0f;
         float _defaultSpeakerRange    = kDefaultProximityRange;

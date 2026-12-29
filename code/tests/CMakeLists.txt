@@ -165,15 +165,30 @@ add_executable(FrameworkClientScriptingTests client_scripting_ut.cpp
     # Fonts.register's checks, without the atlas it hands families to.
     ../framework/src/integrations/client/scripting/builtins/fonts.cpp
     # The transport half of the client, as for FrameworkTests: a client's world to wrap entities from.
-    ../framework/src/networking/network_client.cpp)
+    ../framework/src/networking/network_client.cpp
+    # The Voice builtin, and the voice client it sets, on the test's devices as for FrameworkTests.
+    ../framework/src/integrations/client/scripting/builtins/voice.cpp
+    ../framework/src/voice/client/audio_thread_priority.cpp
+    ../framework/src/voice/client/frame_signal.cpp
+    ../framework/src/voice/client/mixer.cpp
+    ../framework/src/voice/client/noise_suppressor.cpp
+    ../framework/src/voice/client/spatial_mix.cpp
+    ../framework/src/voice/client/speaker_stream.cpp
+    ../framework/src/voice/client/voice_client.cpp
+    ../framework/src/voice/client/voice_streams.cpp
+    ../framework/src/voice/client/voice_transport.cpp
+    ../framework/src/voice/client/voice_uplink.cpp
+    voice_test_devices.cpp
+    ../framework/src/utils/key_names.cpp)
 target_include_directories(FrameworkClientScriptingTests PRIVATE . ../framework/src)
 if(WIN32)
     # Key.bind dispatch, without linking the rest of FrameworkClient.
     target_sources(FrameworkClientScriptingTests PRIVATE
-        ../framework/src/integrations/client/scripting/builtins/keybinds.cpp
-        ../framework/src/utils/key_names.cpp)
+        ../framework/src/integrations/client/scripting/builtins/keybinds.cpp)
+    target_link_libraries(FrameworkClientScriptingTests avrt)
 endif()
 target_link_libraries(FrameworkClientScriptingTests Framework FrameworkServer libnode)
+target_link_libraries(FrameworkClientScriptingTests SpeexDSP::SpeexDSP MafiaNet::opus MafiaNet::rnnoise)
 
 # The SDK smoke test: install this build into a prefix, then configure and build a consumer project
 # against that prefix alone (code/tests/sdk-consumer), the way a mod does through

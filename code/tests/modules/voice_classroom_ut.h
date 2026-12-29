@@ -24,9 +24,11 @@
 #include <mafianet/types.h>
 #include <mafianet/voice.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -435,6 +437,137 @@ MODULE(voice_classroom, {
         EQUALS(streams.Count(), static_cast<size_t>(3));
         LESSEREQ(streams.Totals().late, 0ull);
         GREATEREQ(streams.Totals().decoded, static_cast<uint64_t>(3 * 95));
+    });
+
+    IT("muffles an occluded speaker from the first word, and from the first one after a pause", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::SpatialMix mix;
+        Framework::Voice::VoiceUplink uplink;
+        int64_t _now       = 1000;
+        uint16_t _sequence = 0;
+        int64_t _sample    = 0;
+        const auto place   = [&](float occlusion) {
+            const Framework::Voice::SpeakerPlacement placed {7, glm::vec3(0, 0, -1), 15.0f, occlusion};
+            mix.Publish({}, &placed, 1);
+        };
+        // Runs 20ms at a time and returns the loudest sample there was. The note is steady, so
+        // that how loud it is depends on nothing but the occlusion.
+        const auto run = [&](int frames, bool talking) {
+            float loudest = 0.0f;
+            for (int frame = 0; frame < frames; frame++) {
+                if (talking) {
+                    std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                    for (int16_t &sample : pcm) {
+                        sample = static_cast<int16_t>(12000.0 * std::sin(6.283185307 * 1000.0 * static_cast<double>(_sample++) / Framework::Voice::kSampleRate));
+                    }
+                    const auto packet = uplink.Encode(pcm.data());
+                    streams.Push(7, _sequence++, packet.data(), static_cast<uint32_t>(packet.size()), _now);
+                }
+                else if (frame == 0) {
+                    const auto marker = uplink.Close();
+                    streams.Push(7, _sequence++, marker.data(), static_cast<uint32_t>(marker.size()), _now);
+                }
+                std::array<float, Framework::Voice::kFrameSamples * 2> out {};
+                mix.Render(streams, out.data(), Framework::Voice::kFrameSamples, _now + 7);
+                for (const float sample : out) {
+                    loudest = std::max(loudest, std::abs(sample));
+                }
+                _now += 20;
+            }
+            return loudest;
+        };
+
+        place(1.0f);
+        const float firstWord = run(25, true);
+        // The wall goes, and stands again before they next say anything.
+        place(0.0f);
+        run(25, true);
+        const float clear = run(25, true);
+        run(25, false);
+        const float silence = run(1, false);
+        place(1.0f);
+        const float afterPause = run(25, true);
+        // The device stops between two words, and the wall goes up before it starts again.
+        place(0.0f);
+        run(25, true);
+        mix.Reset();
+        place(1.0f);
+        const float afterStop = run(25, true);
+
+        GREATER(clear, 0.05f);
+        EQUALS(silence, 0.0f);
+        GREATER(firstWord, 0.0f);
+        LESSER(firstWord, clear / 5.0f);
+        GREATER(afterPause, 0.0f);
+        LESSER(afterPause, clear / 5.0f);
+        GREATER(afterStop, 0.0f);
+        LESSER(afterStop, clear / 5.0f);
+    });
+
+    IT("muffles the first word after a pause too short to leave a whole block silent", {
+        // A device that asks for more than a frame at a time: 960 samples of speech, 960 of
+        // silence, and speech again leave some audio in each of the blocks they fall in.
+        constexpr uint32_t kBlock = 1024;
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::SpatialMix mix;
+        Framework::Voice::VoiceUplink uplink;
+        int64_t _now       = 1000;
+        uint16_t _sequence = 0;
+        int64_t _sample    = 0;
+        const auto place   = [&](float occlusion) {
+            const Framework::Voice::SpeakerPlacement placed {7, glm::vec3(0, 0, -1), 15.0f, occlusion};
+            mix.Publish({}, &placed, 1);
+        };
+        const auto say = [&] {
+            std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+            for (int16_t &sample : pcm) {
+                sample = static_cast<int16_t>(12000.0 * std::sin(6.283185307 * 1000.0 * static_cast<double>(_sample++) / Framework::Voice::kSampleRate));
+            }
+            const auto packet = uplink.Encode(pcm.data());
+            streams.Push(7, _sequence++, packet.data(), static_cast<uint32_t>(packet.size()), _now);
+        };
+        // The samples of one ear, a block at a time.
+        std::vector<float> ear;
+        const auto play = [&](int blocks) {
+            for (int block = 0; block < blocks; block++) {
+                std::array<float, kBlock * 2> out {};
+                mix.Render(streams, out.data(), kBlock, _now + 7);
+                for (uint32_t i = 0; i < kBlock; i++) {
+                    ear.push_back(out[i * 2]);
+                }
+            }
+        };
+
+        // A sentence, and the wall going up in the block its last word ends in.
+        place(0.0f);
+        for (int frame = 0; frame < 20; frame++) {
+            say();
+        }
+        const auto marker = uplink.Close();
+        streams.Push(7, _sequence++, marker.data(), static_cast<uint32_t>(marker.size()), _now);
+        size_t blocks = 0;
+        while (blocks < 60 && (ear.size() < kBlock || ear.back() != 0.0f || blocks < 5)) {
+            play(1);
+            blocks++;
+        }
+        const float clear = *std::max_element(ear.begin(), ear.end());
+        const size_t ends = ear.size();
+        place(1.0f);
+        for (int frame = 0; frame < 20; frame++) {
+            say();
+        }
+        play(15);
+        size_t resumes = ends;
+        while (resumes < ear.size() && ear[resumes] == 0.0f) {
+            resumes++;
+        }
+        const float word = *std::max_element(ear.begin() + static_cast<std::ptrdiff_t>(ends), ear.end());
+
+        GREATER(clear, 0.05f);
+        // Or this is the test above again: no block between the two sentences was silent throughout.
+        LESSER(resumes - ends, static_cast<size_t>(kBlock));
+        GREATER(word, 0.0f);
+        LESSER(word, clear / 5.0f);
     });
 
     IT("mixes against the world as it was published, while the game publishes the next ones", {

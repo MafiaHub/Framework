@@ -10,8 +10,11 @@
 
 #include "voice/client/mixer.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace {
     // glm's basis: -Z forward, +Y up, so +X is the right ear.
@@ -34,6 +37,30 @@ namespace {
 
     bool NearlyEqual(float a, float b) {
         return std::fabs(a - b) < 0.02f;
+    }
+
+    std::vector<int16_t> Tone(float hz, uint32_t samples) {
+        std::vector<int16_t> out(samples);
+        for (uint32_t i = 0; i < samples; i++) {
+            out[i] = static_cast<int16_t>(16000.0f * std::sin(6.2831853f * hz * static_cast<float>(i) / static_cast<float>(Framework::Voice::kSampleRate)));
+        }
+        return out;
+    }
+
+    // How much of a tone's level is left in the left ear once `occlusion` has settled.
+    float LeftOver(float hz, float occlusion) {
+        const std::vector<int16_t> tone = Tone(hz, Framework::Voice::kSampleRate / 2);
+        std::vector<float> out(tone.size() * 2, 0.0f);
+        Framework::Voice::OcclusionFilter filter {.occlusion = occlusion};
+        Framework::Voice::MixOccludedFrameInto(out.data(), tone.data(), static_cast<uint32_t>(tone.size()), {1.0f, 0.5f}, occlusion, filter);
+
+        double in = 0.0, left = 0.0;
+        for (size_t i = tone.size() / 2; i < tone.size(); i++) {
+            const double sample = static_cast<double>(tone[i]) / 32768.0;
+            in += sample * sample;
+            left += static_cast<double>(out[i * 2]) * out[i * 2];
+        }
+        return static_cast<float>(std::sqrt(left / in));
     }
 } // namespace
 
@@ -221,5 +248,67 @@ MODULE(voice_mixer, {
 
         EQUALS(NearlyEqual(half[0], 0.25f), true);
         EQUALS(NearlyEqual(muted[0], 0.0f), true);
+    });
+
+    IT("plays a speaker nothing stands in front of exactly as it did without a filter", {
+        const std::vector<int16_t> tone = Tone(1000.0f, 960);
+        std::vector<float> plain(tone.size() * 2, 0.1f);
+        std::vector<float> filtered = plain;
+        Framework::Voice::OcclusionFilter filter;
+
+        Framework::Voice::MixFrameInto(plain.data(), tone.data(), 960, {0.7f, 0.3f});
+        Framework::Voice::MixOccludedFrameInto(filtered.data(), tone.data(), 960, {0.7f, 0.3f}, 0.0f, filter);
+        EQUALS(plain == filtered, true);
+    });
+
+    IT("takes the consonants of an occluded speaker and leaves the voice", {
+        // The pitch and first formant of speech against the band that makes it intelligible.
+        const float voice     = LeftOver(250.0f, 1.0f);
+        const float consonant = LeftOver(4000.0f, 1.0f);
+        GREATER(voice, 0.15f);
+        LESSER(voice, 0.3f);
+        LESSER(consonant, voice / 20.0f);
+    });
+
+    IT("muffles more the more stands in the way", {
+        float quieterThan = 1.01f;
+        for (const float occlusion : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+            const float left = LeftOver(1000.0f, occlusion);
+            LESSER(left, quieterThan);
+            quieterThan = left;
+        }
+    });
+
+    IT("fades a change of occlusion in, whatever the size of the blocks, without a click", {
+        // A door shuts and opens again in the middle of a held note, both near the top of a wave:
+        // at a zero crossing, a level that jumped would not show.
+        const std::vector<int16_t> tone = Tone(200.0f, Framework::Voice::kSampleRate);
+        const auto play                 = [&](uint32_t block) {
+            std::vector<float> out(tone.size() * 2, 0.0f);
+            Framework::Voice::OcclusionFilter filter;
+            for (uint32_t at = 0; at < tone.size(); at += block) {
+                const float occlusion = at >= 9660 && at < 28860 ? 1.0f : 0.0f;
+                Framework::Voice::MixOccludedFrameInto(out.data() + static_cast<size_t>(at) * 2, tone.data() + at, std::min(block, static_cast<uint32_t>(tone.size()) - at), {1.0f, 1.0f}, occlusion, filter);
+            }
+            return out;
+        };
+
+        for (const uint32_t block : {1u, 480u, 960u}) {
+            const std::vector<float> out = play(block);
+            float jump = 0.0f, shut = 0.0f, reopened = 0.0f;
+            for (size_t i = 1; i < tone.size(); i++) {
+                jump = std::max(jump, std::fabs(out[i * 2] - out[(i - 1) * 2]));
+                if (i >= 19200 && i < 28860) {
+                    shut = std::max(shut, std::fabs(out[i * 2]));
+                }
+                if (i >= 38400) {
+                    reopened = std::max(reopened, std::fabs(out[i * 2]));
+                }
+            }
+            // The note itself moves 0.0128 a sample at its steepest.
+            LESSER(jump, 0.0145f);
+            LESSER(shut, 0.13f);
+            GREATER(reopened, 0.48f);
+        }
     });
 });

@@ -23,6 +23,11 @@ namespace Framework::Voice {
         std::swap(_published, _next);
     }
 
+    void SpatialMix::Reset() {
+        Publish({}, nullptr, 0);
+        _filters.clear();
+    }
+
     void SpatialMix::SetMasterVolume(float volume) {
         // std::clamp passes NaN through; keep the last good volume rather than silence the mix.
         if (!std::isfinite(volume)) {
@@ -42,6 +47,19 @@ namespace Framework::Voice {
         _fullVolumeFraction.store(std::clamp(fraction, 0.0001f, 1.0f), std::memory_order_relaxed);
     }
 
+    void SpatialMix::CarryFilters() {
+        _nextFilters.clear();
+        auto held = _filters.cbegin();
+        for (const SpeakerPlacement &placement : _rendering.speakers) {
+            while (held != _filters.cend() && held->speaker < placement.speaker) {
+                ++held;
+            }
+            const bool known = held != _filters.cend() && held->speaker == placement.speaker;
+            _nextFilters.push_back(known ? *held : SpeakerFilter {.speaker = placement.speaker});
+        }
+        _filters.swap(_nextFilters);
+    }
+
     void SpatialMix::Render(VoiceStreams &streams, float *stereoOut, uint32_t frameCount, int64_t nowMs) {
         {
             // A copy into storage this thread keeps, which allocates only when more speakers are
@@ -51,6 +69,7 @@ namespace Framework::Voice {
             _rendering.speakers.assign(_published.speakers.begin(), _published.speakers.end());
         }
         const World &world = _rendering;
+        CarryFilters();
 
         // Read once per block so every speaker in it is mixed against the same curve.
         const float fullVolumeFraction = _fullVolumeFraction.load(std::memory_order_relaxed);
@@ -66,10 +85,20 @@ namespace Framework::Voice {
 
             const SpeakerGain gain = ComputeGain(world.listener, it->position, it->range, fullVolumeFraction);
             if (gain.left > 0.0f || gain.right > 0.0f) {
-                MixFrameInto(stereoOut + static_cast<size_t>(offset) * 2, pcm, count, gain);
+                SpeakerFilter &own = _filters[static_cast<size_t>(it - world.speakers.begin())];
+                // A change is faded in only while they are heard without a gap. After one, however
+                // short, they start as occluded as they are now: the first word from behind a
+                // wall, or after a pause in which the door was shut, must not come through clear.
+                if (own.end != _played + offset) {
+                    own.filter = {.occlusion = it->occlusion};
+                }
+                MixOccludedFrameInto(stereoOut + static_cast<size_t>(offset) * 2, pcm, count, gain, it->occlusion, own.filter);
+                own.end       = _played + offset + count;
                 mixedAnything = true;
             }
         });
+
+        _played += frameCount;
 
         if (mixedAnything) {
             LimitStereoBuffer(stereoOut, frameCount, _masterVolume.load(std::memory_order_relaxed));

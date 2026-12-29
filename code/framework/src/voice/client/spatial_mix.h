@@ -32,6 +32,10 @@ namespace Framework::Voice {
         // must not pile up and burst out the moment they come back into earshot.
         void Render(VoiceStreams &streams, float *stereoOut, uint32_t frameCount, int64_t nowMs);
 
+        // Forgets where everyone stood and what they were last heard through. Only while nothing
+        // renders: what is played after a stop is then never placed or faded in from before it.
+        void Reset();
+
         // Applied after mixing, before limiting. Clamped to [0, 4].
         void SetMasterVolume(float volume);
         float GetMasterVolume() const {
@@ -45,6 +49,9 @@ namespace Framework::Voice {
         }
 
       private:
+        // Lines _filters up with the speakers of _rendering, each keeping their own.
+        void CarryFilters();
+
         struct World {
             ListenerTransform listener;
             // Sorted by speaker.
@@ -57,6 +64,17 @@ namespace Framework::Voice {
         // however long a block takes.
         World _next;
         World _rendering;
+        // The device thread's too: the filter of everyone in _rendering, in the same order, and
+        // the list the next block's is put together in.
+        struct SpeakerFilter {
+            uint64_t speaker = 0;
+            OcclusionFilter filter;
+            // Where on _played's clock the audio last put through it ended.
+            uint64_t end = UINT64_MAX;
+        };
+        std::vector<SpeakerFilter> _filters;
+        std::vector<SpeakerFilter> _nextFilters;
+        uint64_t _played = 0; // samples rendered before this block
         std::mutex _publishedMutex;
         World _published;
 
