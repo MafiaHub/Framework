@@ -120,7 +120,7 @@ namespace VoiceClassroomTest {
 
             for (Player *player : everyone) {
                 player->client->GetPeer()->AttachPlugin(&player->transport);
-                player->transport.Open(player->client->GetPeer()->GetGUIDFromIndex(0), player->client->GetPeer()->GetMyGUID());
+                player->transport.Open(player->client->GetServerGuid(), player->client->GetPeer()->GetMyGUID());
             }
             return true;
         }

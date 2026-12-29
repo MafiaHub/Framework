@@ -560,6 +560,15 @@ MODULE(network_packets, {
         EQUALS(net.server.ShortPayloadsDropped(), std::uint64_t {0});
     });
 
+    IT("names the server a client is connected to, for as long as it is", {
+        NetworkPacketsTest::Loopback net;
+        EQUALS(net.client.GetServerGuid() == MafiaNet::UNASSIGNED_RAKNET_GUID, true);
+        EQUALS(net.Connect(), true);
+        EQUALS(net.client.GetServerGuid() == net.server.GetPeer()->GetMyGUID(), true);
+        EQUALS(static_cast<bool>(net.client.Disconnect()), true);
+        EQUALS(net.client.GetServerGuid() == MafiaNet::UNASSIGNED_RAKNET_GUID, true);
+    });
+
     IT("drops an RPC whose payload was cut short before its handler, counts it and says so", {
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
@@ -591,7 +600,7 @@ MODULE(network_packets, {
         message.text = "Lumos";
         MafiaNet::BitStream whole;
         message.Serialize(&whole, true);
-        const MafiaNet::RakNetGUID server = net.client.GetPeer()->GetGUIDFromIndex(0);
+        const MafiaNet::RakNetGUID server = net.client.GetServerGuid();
         // Three that stop part of the way, then a raw one with nothing in it, then one in order.
         for (const unsigned int length : {0u, 2u, whole.GetNumberOfBytesUsed() - 1}) {
             MafiaNet::BitStream cut(whole.GetData(), length, true);

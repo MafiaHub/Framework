@@ -287,12 +287,7 @@ namespace Framework::Voice {
         }
 
         if (_server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
-            // A client is joined to exactly one server, so index 0 is it. Unassigned means the
-            // connection has not settled; retry next tick rather than key the session on nothing.
-            _server = _client->GetPeer()->GetGUIDFromIndex(0);
-            if (_server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
-                return;
-            }
+            _server = _client->GetServerGuid();
         }
 
         // Announced whether or not a session follows: voice being off is exactly what lets

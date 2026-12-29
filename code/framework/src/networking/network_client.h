@@ -29,6 +29,7 @@ namespace Framework::Networking {
         std::string _bindHost;
 
         PeerState _state;
+        MafiaNet::RakNetGUID _server = MafiaNet::UNASSIGNED_RAKNET_GUID;
 
         PacketCallback _onPlayerConnectedCallback;
         DisconnectPacketCallback _onPlayerDisconnectedCallback;
@@ -81,6 +82,12 @@ namespace Framework::Networking {
 
         PeerState GetConnectionState() const {
             return _state;
+        }
+
+        // The server, while connected, unassigned otherwise. Not asked of RakPeer: its table of
+        // connections is written by the network thread (GetGUIDFromIndex).
+        MafiaNet::RakNetGUID GetServerGuid() const {
+            return _server;
         }
 
         bool IsInitialReplicationDownloadComplete() const {

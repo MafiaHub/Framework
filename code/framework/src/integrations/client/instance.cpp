@@ -1760,7 +1760,7 @@ namespace Framework::Integrations::Client {
         if (!_initialDownloadDone) {
             _initialDownloadDone = true;
 
-            const auto serverGuid = net->GetPeer()->GetGUIDFromIndex(0);
+            const auto serverGuid = net->GetServerGuid();
             Framework::Networking::RPC::ClientJoin join;
             net->SendRPC(join, serverGuid);
 
@@ -1815,7 +1815,7 @@ namespace Framework::Integrations::Client {
         _spawnBarrierArmed = false;
         _spawnReadySent    = true;
         Framework::Networking::RPC::ClientSpawnReady ready;
-        net->SendRPC(ready, net->GetPeer()->GetGUIDFromIndex(0));
+        net->SendRPC(ready, net->GetServerGuid());
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Initial replication download and project spawn are ready");
     }
 
