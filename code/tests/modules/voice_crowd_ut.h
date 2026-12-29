@@ -1133,6 +1133,22 @@ MODULE(voice_crowd, {
         EQUALS(listener.voice.IsSpeakerTalking(88), true);
     });
 
+    IT("forgets who talked in a mix when it is shut down and started again", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(1, true), true);
+        auto &listener = world.Listener();
+        Framework::Networking::RPC::VoiceCrowdTalkers changes;
+        changes.mixes = {{77, true, {78}}};
+        EQUALS(world.PumpUntil([&] {
+            listener.voice.OnCrowdTalkers(changes);
+            return listener.voice.IsSpeakerTalking(78);
+        }), true);
+        listener.voice.Shutdown();
+        EQUALS(listener.voice.Init(listener.client.get()), true);
+        listener.voice.Update();
+        EQUALS(listener.voice.IsSpeakerTalking(78), false);
+    });
+
     IT("reads a talkers message that is cut short, or claims more than it holds, without inventing anyone", {
         Framework::Networking::RPC::VoiceCrowdTalkers sent;
         sent.gone  = {1, 2, 3};

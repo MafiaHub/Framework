@@ -180,6 +180,10 @@ namespace Framework::Voice {
         _published.clear();
         _streams.Clear();
         _levels.clear();
+        // The next client may be on as many connections as this one was, and FollowConnection see no change.
+        _inMix.clear();
+        _mixEndedAtMs.clear();
+        _connection = 0;
     }
 
     void VoiceClient::OpenSession() {
