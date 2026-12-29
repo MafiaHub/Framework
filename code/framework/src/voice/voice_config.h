@@ -75,6 +75,10 @@ namespace Framework::Voice {
     // voices it does not have yet.
     constexpr uint64_t kCrowdWarmUpFrames = 5;
 
+    // How often the listeners of a crowd's mixes are told who started or stopped talking in them
+    // (CrowdTalkers), for the mouths and icons of people they are not sent one by one.
+    constexpr uint32_t kCrowdTalkersMs = 100;
+
     // How long the relay holds a listener's frames to send them together (RakVoice::
     // SetRelayBatching), instead of one datagram per talker per frame. Every frame pays up to this
     // much more on the way to each listener, plus up to one network-thread cycle (10ms at most)

@@ -10,12 +10,15 @@
 
 #include "voice/client/voice_streams.h"
 #include "voice/client/voice_transport.h"
+#include "networking/rpc/voice_crowd_talkers.h"
 #include "voice/server/crowd_mixer.h"
+#include "voice/server/crowd_talkers.h"
 #include "voice/server/voice_router.h"
 #include "voice/speaker_stream.h"
 #include "voice/voice_config.h"
 #include "voice/voice_uplink.h"
 #include "voice_classroom_ut.h"
+#include "voice_client_ut.h"
 
 #include <glm/glm.hpp>
 #include <mafianet/types.h>
@@ -30,6 +33,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <set>
 #include <span>
@@ -955,6 +959,207 @@ MODULE(voice_crowd, {
         EQUALS(followedMs > 0 && servedMs > 0, true);
         EQUALS(hole, false);
         GREATEREQ(servedMs - followedMs, static_cast<int64_t>(Framework::Voice::kCrowdWarmUpMs) - 20);
+    });
+
+    IT("tells every listener who talks in their mixes, and only what changed", {
+        std::mt19937 random(11);
+        Framework::Voice::CrowdTalkers talkers;
+        // What each listener's client makes of what it was sent: player -> (voice, talks).
+        std::map<uint64_t, std::map<uint64_t, std::pair<uint64_t, bool>>> clients;
+        std::set<uint64_t> talking;
+        VoiceCrowdTest::Groups groups;
+        int wrong = 0;
+        int idle  = 0;
+        for (int step = 0; step < 400; step++) {
+            for (int i = 0; i < 4; i++) {
+                const uint64_t player = 1 + random() % 40;
+                if (!talking.erase(player)) {
+                    talking.insert(player);
+                }
+            }
+            const bool still = step % 10 == 9;
+            if (step % 5 == 0) {
+                // Forty players cut up anew, each piece for some of twenty listeners. Sometimes nobody.
+                groups.clear();
+                std::vector<uint64_t> players(40);
+                std::iota(players.begin(), players.end(), uint64_t {1});
+                std::shuffle(players.begin(), players.end(), random);
+                for (size_t at = 0; at + 1 < players.size() && step % 45 != 0;) {
+                    const size_t size = std::min<size_t>(players.size() - at, 2 + random() % 7);
+                    Framework::Voice::CrowdGroup group;
+                    group.members.assign(players.begin() + static_cast<std::ptrdiff_t>(at), players.begin() + static_cast<std::ptrdiff_t>(at + size));
+                    std::ranges::sort(group.members);
+                    group.voice = group.members[random() % size];
+                    for (uint64_t listener = 100; listener < 120; listener++) {
+                        if (random() % 3 != 0) {
+                            group.listeners.push_back(listener);
+                        }
+                    }
+                    groups.push_back(group);
+                    at += size;
+                }
+            }
+            if (step % 37 == 0) {
+                // Left, and back under the same GUID with a client that knows nothing.
+                talkers.Forget(105);
+                clients.erase(105);
+            }
+
+            const auto update = [&] {
+                int sent = 0;
+                talkers.Update(
+                    groups,
+                    [&](uint64_t player) {
+                        return talking.contains(player);
+                    },
+                    [&](uint64_t listener, Framework::Networking::RPC::VoiceCrowdTalkers &changes) {
+                        sent++;
+                        MafiaNet::BitStream bs;
+                        changes.Serialize(&bs, true);
+                        Framework::Networking::RPC::VoiceCrowdTalkers read;
+                        read.Serialize(&bs, false);
+                        auto &client = clients[listener];
+                        for (const uint64_t player : read.gone) {
+                            wrong += client.erase(player) == 1 ? 0 : 1;
+                        }
+                        for (const auto &mix : read.mixes) {
+                            client[mix.voice] = {mix.voice, mix.voiceTalks};
+                            for (const uint64_t talker : mix.talkers) {
+                                client[talker] = {mix.voice, true};
+                            }
+                        }
+                    });
+                return sent;
+            };
+            update();
+            if (still) {
+                idle += update();
+            }
+
+            for (uint64_t listener = 100; listener < 120; listener++) {
+                std::map<uint64_t, std::pair<uint64_t, bool>> truth;
+                for (const auto &group : groups) {
+                    if (std::ranges::find(group.listeners, listener) == group.listeners.end()) {
+                        continue;
+                    }
+                    truth[group.voice] = {group.voice, talking.contains(group.voice)};
+                    for (const uint64_t member : group.members) {
+                        if (member != group.voice && talking.contains(member)) {
+                            truth[member] = {group.voice, true};
+                        }
+                    }
+                }
+                wrong += truth == clients[listener] ? 0 : 1;
+            }
+        }
+        EQUALS(wrong, 0);
+        EQUALS(idle, 0);
+    });
+
+    IT("reads a talkers message that is cut short, or claims more than it holds, without inventing anyone", {
+        Framework::Networking::RPC::VoiceCrowdTalkers sent;
+        sent.gone  = {1, 2, 3};
+        sent.mixes = {{10, true, {11, 12}}, {20, false, {21}}};
+        MafiaNet::BitStream whole;
+        sent.Serialize(&whole, true);
+        for (unsigned int bytes = 0; bytes < whole.GetNumberOfBytesUsed(); bytes++) {
+            MafiaNet::BitStream cut(whole.GetData(), bytes, true);
+            Framework::Networking::RPC::VoiceCrowdTalkers read;
+            read.Serialize(&cut, false);
+            LESSEREQ(read.gone.size(), 3u);
+            LESSEREQ(read.mixes.size(), 2u);
+        }
+        const std::array<unsigned char, 2> claims {0xFF, 0xFF};
+        MafiaNet::BitStream lying(const_cast<unsigned char *>(claims.data()), 2, true);
+        Framework::Networking::RPC::VoiceCrowdTalkers read;
+        read.Serialize(&lying, false);
+        EQUALS(read.gone.empty() && read.mixes.empty(), true);
+    });
+
+    // The mouths and icons a game draws come from these two calls: everyone who talks, whether alone or
+    // in a mix, and nobody who does not, whoever a mix arrives as.
+    IT("shows a client who talks in a crowd, mixed or not, and nobody who is silent", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(40, true), true);
+        world.Listener().client->RegisterRPC<Framework::Networking::RPC::VoiceCrowdTalkers>([&](const Framework::Networking::RPC::VoiceCrowdTalkers &payload, MafiaNet::Packet *) {
+            world.Listener().voice.OnCrowdTalkers(payload);
+        });
+        Framework::Voice::CrowdSettings settings;
+        settings.talkers    = 6;
+        settings.streams    = 6;
+        settings.nearVoices = 6;
+        world.voice.SetCrowdSettings(settings);
+
+        const auto &listener = world.Listener().voice;
+        const auto wrong     = [&](const std::set<size_t> &silent) {
+            int count = 0;
+            for (size_t i = 1; i < world.players.size(); i++) {
+                const uint64_t guid = world.players[i]->Guid();
+                const bool talks    = !silent.contains(i);
+                count += listener.IsSpeakerTalking(guid) == talks && (listener.GetSpeakerLevel(guid) > 0.01f) == talks ? 0 : 1;
+            }
+            return count;
+        };
+        const auto served = [&] {
+            size_t mixed = 0;
+            for (const auto &group : world.voice.GetCrowdGroups()) {
+                mixed += group.listeners.empty() ? 0 : group.members.size();
+            }
+            return mixed;
+        };
+        world.EveryoneTalks(true);
+        EQUALS(world.PumpUntil([&] { return served() > 12 && wrong({}) == 0; }, 8000), true);
+
+        // Whoever the mixes arrive as falls silent, and another member with them. The mixes go on.
+        std::set<size_t> silent;
+        const auto groups = world.voice.GetCrowdGroups();
+        for (const auto &group : groups) {
+            int quiet = group.listeners.empty() ? 2 : 0;
+            for (size_t i = 1; i < world.players.size(); i++) {
+                const uint64_t guid = world.players[i]->Guid();
+                if (guid == group.voice || (quiet == 0 && std::ranges::binary_search(group.members, guid))) {
+                    quiet += guid == group.voice ? 0 : 1;
+                    silent.insert(i);
+                    world.Talk(i, false);
+                }
+            }
+        }
+        GREATER(silent.size(), 3u);
+        EQUALS(world.PumpUntil([&] { return wrong(silent) == 0; }, 5000), true);
+        // And stays right, tables being rebuilt meanwhile.
+        int mistaken = 0;
+        std::map<size_t, int64_t> restingSince;
+        int64_t longestRest = 0;
+        world.PumpUntil([&] {
+            const int64_t nowMs = Framework::Utils::Time::GetTime();
+            for (size_t i = 1; i < world.players.size(); i++) {
+                const uint64_t guid = world.players[i]->Guid();
+                const bool talks    = !silent.contains(i);
+                const bool moves    = listener.GetSpeakerLevel(guid) > 0.01f;
+                mistaken += listener.IsSpeakerTalking(guid) != talks || (moves && !talks) ? 1 : 0;
+                // A mouth may rest while its mix goes over to another player's name, as in any pause.
+                if (talks && !moves) {
+                    longestRest = std::max(longestRest, nowMs - restingSince.try_emplace(i, nowMs).first->second);
+                }
+                else {
+                    restingSince.erase(i);
+                }
+            }
+            return false;
+        }, 1500);
+        printf("   mistaken %d times, longest rest %lld ms\n", mistaken, static_cast<long long>(longestRest));
+        EQUALS(mistaken, 0);
+        LESSER(longestRest, int64_t {400});
+
+        world.EveryoneTalks(false);
+        EQUALS(world.PumpUntil([&] {
+            for (size_t i = 1; i < world.players.size(); i++) {
+                if (listener.IsSpeakerTalking(world.players[i]->Guid())) {
+                    return false;
+                }
+            }
+            return true;
+        }, 5000), true);
     });
 
     // More talkers than any limit there ever was, through the shipped server and client, most of them

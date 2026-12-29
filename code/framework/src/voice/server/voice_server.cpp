@@ -105,6 +105,8 @@ namespace Framework::Voice {
         _talkerStarted       = false;
         _relayTableBuiltAtMs = 0;
         _followed.clear();
+        _crowdTalkers.Clear();
+        _crowdTalkersAtMs = 0;
         _talking.clear();
         _lastFrame.clear();
         _talkingChanges.clear();
@@ -136,6 +138,29 @@ namespace Framework::Voice {
         }
 
         PublishRelayTable();
+        TellCrowdTalkers(nowMs);
+    }
+
+    void VoiceServer::TellCrowdTalkers(int64_t nowMs) {
+        if (_server == nullptr || nowMs - _crowdTalkersAtMs < static_cast<int64_t>(kCrowdTalkersMs)) {
+            return;
+        }
+        _crowdTalkersAtMs = nowMs;
+
+        // Only _mutex's holder replaces _crowdPlan.
+        static const CrowdPlan kNoCrowd;
+        const CrowdPlan &plan = _crowdPlan != nullptr ? *_crowdPlan : kNoCrowd;
+        _crowdTalkers.Update(
+            plan.groups,
+            [&](uint64_t player) {
+                // Held across the gaps between words as a client holds those it hears alone.
+                const auto last = _lastFrame.find(player);
+                return last != _lastFrame.end() && last->second.atMs != 0 && nowMs - last->second.atMs < static_cast<int64_t>(kSpeakerTalkingHoldMs);
+            },
+            [&](uint64_t listener, CrowdTalkers::Changes &changes) {
+                // On voice's own channel: nothing of the game's waits for it, nor it for the game.
+                _server->SendRPC(changes, MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(listener)), MafiaNet::Priority::Medium, MafiaNet::Reliability::ReliableOrdered, Networking::Channel::VoiceControl);
+            });
     }
 
     void VoiceServer::TakeArrivals() {
@@ -385,6 +410,7 @@ namespace Framework::Voice {
         _speakers.erase(guid);
         _tierAppliedAtMs.erase(guid);
         _pendingTiers.erase(guid);
+        _crowdTalkers.Forget(guid);
         InvalidateRecipients();
     }
 

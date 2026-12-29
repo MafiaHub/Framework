@@ -9,6 +9,7 @@
 #pragma once
 
 #include "crowd_mixer.h"
+#include "crowd_talkers.h"
 #include "voice_router.h"
 
 #include <mafianet/voice.h>
@@ -233,6 +234,9 @@ namespace Framework::Voice {
         // Gives the listeners of a group with somebody the mixer does not follow yet their voices one by
         // one instead, in _tableScratch, until it does (kCrowdWarmUpMs).
         void WarmUpCrowds(int64_t nowMs);
+        CrowdTalkers _crowdTalkers;
+        int64_t _crowdTalkersAtMs = 0;
+        void TellCrowdTalkers(int64_t nowMs);
         // Someone started talking since the table was built; see PublishRelayTable.
         bool _talkerStarted = false;
         // Every player heard this session: the relay can only forward for a talker in the table,

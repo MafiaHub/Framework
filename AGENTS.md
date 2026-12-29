@@ -317,8 +317,12 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   alone or in one mix, and a group holding someone a listener must not hear (themselves, somebody
   muted, another world) is never mixed for them. Whispers never are.
 - **A mix is an ordinary relay frame** of one member of its group, under that player's GUID and in
-  step with their frame numbers: clients know nothing of crowds. Sending anything else is a wire
-  change. What it costs: the other members' mouths and talking icons do not move for that listener.
+  step with their frame numbers: a client plays it like any voice. Sending anything else is a wire
+  change.
+- **Who talks inside a mix is told apart from the audio** (`CrowdTalkers`, the `VoiceCrowdTalkers`
+  RPC: changes only, ten times a second at most), and only to those the mix is sent to.
+  `VoiceClient::IsSpeakerTalking` and `GetSpeakerLevel` answer for everyone, alone or in a mix; do
+  not read talking from the streams, which would give one member's mouth the whole group's words.
 - **The network thread never decodes, and never waits for the mixer.** It copies a packet into
   `CrowdMixer`'s inbox; decoding, mixing and encoding stay on the mixer's thread and workers, which
   take none of `VoiceServer`'s locks.

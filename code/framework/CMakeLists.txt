@@ -129,6 +129,7 @@ set(FRAMEWORK_SERVER_SRC
 
     src/voice/server/crowd_mixer.cpp
     src/voice/server/crowd_planner.cpp
+    src/voice/server/crowd_talkers.cpp
     src/voice/server/voice_router.cpp
     src/voice/server/voice_server.cpp
 )

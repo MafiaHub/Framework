@@ -64,15 +64,19 @@ namespace Framework::Integrations::Server {
                     return {{"players", std::move(players)}};
                 });
             }});
-        registry.Add({"voice.crowds", "The groups of a crowd that are mixed right now: `voice`, the player each goes out as, its `members`, and how many `listeners` get it instead of the members one by one. Empty while no gathering is large enough.",
+        registry.Add({"voice.crowds", "The groups of a crowd that are mixed right now: `voice`, the player each goes out as, its `members`, those of them `talking`, and how many `listeners` get it instead of the members one by one. Empty while no gathering is large enough.",
             Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
                 nlohmann::json groups = nlohmann::json::array();
                 for (const auto &group : voice->GetCrowdGroups()) {
                     nlohmann::json members = nlohmann::json::array();
+                    nlohmann::json talking = nlohmann::json::array();
                     for (const uint64_t member : group.members) {
                         members.push_back(Framework::Devtools::GuidText(member));
+                        if (voice->IsPlayerTalking(member)) {
+                            talking.push_back(Framework::Devtools::GuidText(member));
+                        }
                     }
-                    groups.push_back({{"voice", Framework::Devtools::GuidText(group.voice)}, {"members", std::move(members)}, {"listeners", group.listeners.size()}});
+                    groups.push_back({{"voice", Framework::Devtools::GuidText(group.voice)}, {"members", std::move(members)}, {"talking", std::move(talking)}, {"listeners", group.listeners.size()}});
                 }
                 return {{"groups", std::move(groups)}};
             }});
