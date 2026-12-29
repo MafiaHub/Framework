@@ -26,11 +26,15 @@ namespace Framework::Integrations::Server {
         using Framework::Devtools::Effect;
         auto *voice = &sources.voice;
 
-        registry.Add({"voice.status", "The voice relay's settings: the default range, each tier's (0: the default), the most talkers relayed to one listener, how old a frame may get, and batching with how many frames went in batches.", Framework::Devtools::ObjectSchema(),
-            Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
+        registry.Add({"voice.status",
+            "The voice relay's settings: the default range, each tier's (0: the default), the most talkers relayed to one listener, how old a frame may get, batching with how many frames went in batches, and crowds: from when a gathering is mixed, the groups being mixed, the talkers decoded for them, the mixed frames sent, and how long 20ms of all of it takes.",
+            Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
+                const auto crowd = voice->GetCrowdSettings();
+                const auto mixer = voice->GetCrowdStats();
                 return {{"proximityRange", voice->GetProximityRange()},
                     {"tierRanges", {{"whisper", voice->GetTierRange(Framework::Voice::VoiceTier::Whisper)}, {"normal", voice->GetTierRange(Framework::Voice::VoiceTier::Normal)}, {"shout", voice->GetTierRange(Framework::Voice::VoiceTier::Shout)}}},
-                    {"maxTalkersPerListener", voice->GetMaxTalkersPerListener()}, {"frameLifetimeMs", voice->GetFrameLifetimeMs()}, {"relayBatchingMs", voice->GetRelayBatching()}, {"batchedFrames", voice->GetRelayBatchedFrames()}};
+                    {"maxTalkersPerListener", voice->GetMaxTalkersPerListener()}, {"frameLifetimeMs", voice->GetFrameLifetimeMs()}, {"relayBatchingMs", voice->GetRelayBatching()}, {"batchedFrames", voice->GetRelayBatchedFrames()},
+                    {"crowds", {{"enabled", crowd.enabled}, {"talkers", crowd.talkers}, {"streams", crowd.streams}, {"nearVoices", crowd.nearVoices}, {"groups", mixer.groups}, {"decoded", mixer.talkers}, {"framesSent", mixer.frames}, {"mixMs", mixer.tickUs / 1000.0}}}};
             }});
         registry.Add({"voice.players", "Each connection as voice routes it: talking now, tier, range, muted by the server, deaf, voice turned off by the player, and `heardBy`: who the relay sends it to, or would if it spoke.", Framework::Devtools::ObjectSchema(), Affinity::Tick,
             Effect::Reads, [voice, source = sources.replication](const nlohmann::json &) {
@@ -59,6 +63,22 @@ namespace Framework::Integrations::Server {
                     }
                     return {{"players", std::move(players)}};
                 });
+            }});
+        registry.Add({"voice.crowds", "The groups of a crowd that are mixed right now: `voice`, the player each goes out as, its `members`, those of them `talking`, and how many `listeners` get it instead of the members one by one. Empty while no gathering is large enough.",
+            Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
+                nlohmann::json groups = nlohmann::json::array();
+                for (const auto &group : voice->GetCrowdGroups()) {
+                    nlohmann::json members = nlohmann::json::array();
+                    nlohmann::json talking = nlohmann::json::array();
+                    for (const uint64_t member : group.members) {
+                        members.push_back(Framework::Devtools::GuidText(member));
+                        if (voice->IsPlayerTalking(member)) {
+                            talking.push_back(Framework::Devtools::GuidText(member));
+                        }
+                    }
+                    groups.push_back({{"voice", Framework::Devtools::GuidText(group.voice)}, {"members", std::move(members)}, {"talking", std::move(talking)}, {"listeners", group.listeners.size()}});
+                }
+                return {{"groups", std::move(groups)}};
             }});
         registry.Add({"voice.set",
             "Change how the relay treats a player (`player`, a guid as net.clients gives it): `tier`, `range` in world units (0: back to the tier's), `muted` (nobody hears them), `deaf` (they hear nobody). What is left out stays; voice.players shows the result.",

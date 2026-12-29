@@ -8,6 +8,8 @@
 
 #include "speaker_stream.h"
 
+#include "voice_uplink.h"
+
 #include <opus.h>
 #include <speex/speex_jitter.h>
 
@@ -27,6 +29,12 @@ namespace Framework::Voice {
         // The deepest-buffer measure gives up one frame of depth per this many frames played, so
         // one bad second does not keep the latency up for the rest of the conversation.
         constexpr uint32_t kDepthDecayFrames = 250;
+
+        // A frame numbered this far before the newest is not late, no connection reorders by half a
+        // second: the talker's numbers went back. They stand still while a microphone is off, and a mix
+        // that goes out as that player (CrowdMixer) goes on meanwhile. While something is playing it takes
+        // two such frames in a row, so that a stray packet stops nothing.
+        constexpr int kRestartedFrames = 25;
     } // namespace
 
     SpeakerStream::SpeakerStream() {
@@ -74,9 +82,22 @@ namespace Framework::Voice {
         if (_sequenced) {
             const int16_t ahead = static_cast<int16_t>(sequence - _newestSequence);
             frame               = _newestFrame + static_cast<uint32_t>(static_cast<int32_t>(ahead));
+            if (ahead < -kRestartedFrames && length > kPauseMarkerBytes) {
+                const auto since = static_cast<uint16_t>(sequence - _strayedSequence);
+                const bool again = _strayed && since > 0 && since <= kRestartedFrames;
+                _strayed         = true;
+                _strayedSequence = sequence;
+                if (_state != State::Idle && !again) {
+                    _counters.late++;
+                    return;
+                }
+                GoIdle();
+                _sequenced = false;
+            }
         }
         if (!_sequenced || static_cast<int32_t>(frame - _newestFrame) > 0) {
             _sequenced      = true;
+            _strayed        = false;
             _newestSequence = sequence;
             _newestFrame    = frame;
         }
@@ -147,9 +168,20 @@ namespace Framework::Voice {
         return nullptr;
     }
 
+    void SpeakerStream::FollowEncoder(const uint8_t *packet, uint32_t length) {
+        const uint32_t encoder = VoiceUplink::EncoderOf(packet, length);
+        if (encoder != _encoder) {
+            // What the other one left behind would be taken for this one's last frame, and a mix is
+            // louder than any voice in it: a burst several times too loud.
+            opus_decoder_ctl(_decoder, OPUS_RESET_STATE);
+            _encoder = encoder;
+        }
+    }
+
     bool SpeakerStream::Conceal(int16_t *out, uint32_t timestamp) {
         // The packet after the lost one carries a coarse copy of it.
         if (const Recent *next = FindRecent(timestamp + kFrameSamples)) {
+            FollowEncoder(next->data.data(), next->length);
             if (opus_decode(_decoder, next->data.data(), static_cast<opus_int32>(next->length), out, static_cast<int>(kFrameSamples), 1) == static_cast<int>(kFrameSamples)) {
                 _counters.recovered++;
                 return true;
@@ -209,6 +241,7 @@ namespace Framework::Voice {
             if (_hasPause && static_cast<int32_t>(packet.timestamp - _pauseAt) >= 0) {
                 _hasPause = false;
             }
+            FollowEncoder(_scratch.data(), static_cast<uint32_t>(packet.len));
             audio = opus_decode(_decoder, _scratch.data(), static_cast<opus_int32>(packet.len), out, static_cast<int>(kFrameSamples), 0) == static_cast<int>(kFrameSamples);
             if (audio) {
                 _counters.decoded++;

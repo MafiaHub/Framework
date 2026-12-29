@@ -174,6 +174,7 @@ namespace Framework::Networking {
         _replicationManager->Stop();
 
         _state                              = PeerState::DISCONNECTED;
+        _server                             = MafiaNet::UNASSIGNED_RAKNET_GUID;
         _initialReplicationDownloadComplete = false;
     }
 
@@ -223,7 +224,9 @@ namespace Framework::Networking {
         };
 
         case ID_CONNECTION_REQUEST_ACCEPTED: {
-            _state = PeerState::CONNECTED;
+            _state  = PeerState::CONNECTED;
+            _server = _packet->guid;
+            _connections++;
             // The server accepted the session request, so our build token matched.
             if (_onPlayerConnectedCallback) {
                 _onPlayerConnectedCallback(_packet);

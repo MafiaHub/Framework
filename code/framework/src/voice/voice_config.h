@@ -41,6 +41,44 @@ namespace Framework::Voice {
     // sets one, and takes that with it.
     constexpr uint32_t kMaxRelayedTalkers = 0;
 
+    // Crowds. Everyone in range is heard, but not always each on a stream of their own: 200 people who
+    // all talk at once are two million frames a second to copy, and the network thread that copies
+    // them carries replication too. Past a point the server mixes the farther ones in small groups,
+    // and a listener is sent the nearest voices one by one and each group as one voice (CrowdPlanner,
+    // CrowdMixer).
+    //
+    // A gathering becomes a crowd for a listener once more than `talkers` talk around them and the
+    // relay would have more than `streams` voices to carry there, counted as every talker they hear
+    // times everyone who hears that talker. The two together leave a class of forty, or a stage
+    // with a large audience and a few speakers, as they are.
+    struct CrowdSettings {
+        bool enabled     = true;
+        uint32_t talkers = 24;
+        uint32_t streams = 2000;
+        // The nearest voices a listener in a crowd is still sent one by one, at least.
+        uint32_t nearVoices = 16;
+        // People mixed together at most: close by, and far enough away that a wider group still
+        // comes from one direction.
+        uint32_t groupSize    = 8;
+        uint32_t farGroupSize = 32;
+    };
+
+    // How far past a talker's range a mix may carry them, as a factor on it, so that a group standing
+    // across the edge of someone's hearing can still be sent as one. The group plays from a member in
+    // range, so whoever is past theirs comes out as faint as that edge.
+    constexpr float kCrowdRangeSlack = 1.25f;
+
+    // How long a crowd is mixed for nobody, its voices still relayed one by one, before anyone is sent
+    // a mix: a decoder gathers a few frames before it plays, and that would be a hole in every voice.
+    constexpr uint32_t kCrowdWarmUpMs = 200;
+    // And as many frames mixed in that time at least: on a server too busy to mix, nobody is moved to
+    // voices it does not have yet.
+    constexpr uint64_t kCrowdWarmUpFrames = 5;
+
+    // How often the listeners of a crowd's mixes are told who started or stopped talking in them
+    // (CrowdTalkers), for the mouths and icons of people they are not sent one by one.
+    constexpr uint32_t kCrowdTalkersMs = 100;
+
     // How long the relay holds a listener's frames to send them together (RakVoice::
     // SetRelayBatching), instead of one datagram per talker per frame. Every frame pays up to this
     // much more on the way to each listener, plus up to one network-thread cycle (10ms at most)

@@ -14,7 +14,7 @@
 #include "voice/client/spatial_mix.h"
 #include "voice/client/voice_streams.h"
 #include "voice/client/voice_transport.h"
-#include "voice/client/voice_uplink.h"
+#include "voice/voice_uplink.h"
 #include "voice/server/voice_server.h"
 #include "voice/voice_config.h"
 #include "voice_stream_ut.h"
@@ -120,7 +120,7 @@ namespace VoiceClassroomTest {
 
             for (Player *player : everyone) {
                 player->client->GetPeer()->AttachPlugin(&player->transport);
-                player->transport.Open(player->client->GetPeer()->GetGUIDFromIndex(0), player->client->GetPeer()->GetMyGUID());
+                player->transport.Open(player->client->GetServerGuid(), player->client->GetPeer()->GetMyGUID());
             }
             return true;
         }

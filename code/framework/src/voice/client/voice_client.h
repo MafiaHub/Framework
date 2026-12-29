@@ -17,10 +17,10 @@
 #include "push_to_talk_gate.h"
 #include "spatial_mix.h"
 #include "voice/voice_config.h"
+#include "voice/voice_uplink.h"
 #include "voice_activity_gate.h"
 #include "voice_streams.h"
 #include "voice_transport.h"
-#include "voice_uplink.h"
 
 #include <mafianet/types.h>
 
@@ -34,6 +34,10 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+namespace Framework::Networking::RPC {
+    struct VoiceCrowdTalkers;
+} // namespace Framework::Networking::RPC
 
 namespace Framework::Networking {
     class NetworkClient;
@@ -291,6 +295,10 @@ namespace Framework::Voice {
             return _localTalking;
         }
 
+        // From the VoiceCrowdTalkers RPC: who talks inside the mixes the server sends for a crowd's farther
+        // voices. The two below then answer for each of them as for anyone heard alone.
+        void OnCrowdTalkers(const Networking::RPC::VoiceCrowdTalkers &changes);
+
         // Whether this client is hearing `speaker` right now, held across the gaps between
         // words for kSpeakerTalkingHoldMs. A fact about this client's playback, not the other
         // player: someone out of range or muted for us reads as silent.
@@ -505,6 +513,22 @@ namespace Framework::Voice {
         // Declared before what holds a reference to them. VoiceTransport::Send is called from the
         // capture thread.
         VoiceStreams _streams;
+
+        // Player -> the mix they are in, by the player it arrives as, and whether they talk in it.
+        // Who a mix arrives as is always in here, talking or not.
+        struct InMix {
+            uint64_t voice = 0;
+            bool talks     = false;
+        };
+        std::unordered_map<uint64_t, InMix> _inMix;
+        // Those a mix arrived as until then, silent themselves: what is left to hear under their name
+        // is not them.
+        std::unordered_map<uint64_t, int64_t> _mixEndedAtMs;
+        bool IsRestOfMix(uint64_t speaker, int64_t nowMs) const;
+        // The connection all of this was told on (NetworkClient::GetConnectionCount). One can end and the
+        // next begin between two updates: the server starts over then, and so does this.
+        uint32_t _connection = 0;
+        void FollowConnection();
         VoiceTransport _transport {_streams};
 
         // The microphone is read, denoised, encoded and sent on a thread of its own, woken as the

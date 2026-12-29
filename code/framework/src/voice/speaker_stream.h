@@ -93,17 +93,25 @@ namespace Framework::Voice {
         };
 
         void GoIdle();
+        // Before anything of this packet is decoded: the decoder starts anew when another encoder made it.
+        void FollowEncoder(const uint8_t *packet, uint32_t length);
         const Recent *FindRecent(uint32_t timestamp) const;
         bool Conceal(int16_t *out, uint32_t timestamp);
 
         JitterBuffer_ *_jitter = nullptr;
         OpusDecoder *_decoder  = nullptr;
 
+        // VoiceUplink::EncoderOf the last packet decoded.
+        uint32_t _encoder = 0;
+
         State _state = State::Idle;
         // The talker's 16-bit frame number, unwrapped: the newest seen.
         bool _sequenced          = false;
         uint16_t _newestSequence = 0;
         uint32_t _newestFrame    = 0;
+        // The last frame numbered far before that one, with nothing newer since.
+        bool _strayed             = false;
+        uint16_t _strayedSequence = 0;
         // Where the talker's last pause marker says their silence begins.
         bool _hasPause    = false;
         uint32_t _pauseAt = 0;

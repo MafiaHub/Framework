@@ -212,6 +212,12 @@ namespace Framework::Voice {
         return last != 0 && ((nowMs - last) < holdMs || it->second->bufferedFrames.load(std::memory_order_acquire) > 0);
     }
 
+    int64_t VoiceStreams::LastAudioMs(uint64_t speaker) const {
+        const std::lock_guard lock(_mutex);
+        const auto it = _speakers.find(speaker);
+        return it != _speakers.end() ? it->second->lastAudioMs.load(std::memory_order_acquire) : 0;
+    }
+
     float VoiceStreams::Level(uint64_t speaker) const {
         const std::lock_guard lock(_mutex);
         const auto it = _speakers.find(speaker);

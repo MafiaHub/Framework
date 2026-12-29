@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "crowd_planner.h"
 #include "voice/voice_config.h"
 
 #include <glm/glm.hpp>
@@ -155,7 +156,19 @@ namespace Framework::Voice {
         //   nearer than they are, so two talkers at the edge of the cap do not trade the slot
         //   back and forth mid-sentence.
         // Clears `out`; a speaker nobody receives has no entry.
-        void ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out);
+        //
+        // Given `crowds`, a listener in a crowd (CrowdSettings) is in `out` only for the speakers they
+        // are sent one by one; the rest of those they hear are each in exactly one group of `crowds`
+        // that lists them. Without it, or with a cap, everyone is served one by one.
+        void ComputeRelayTable(const std::vector<Speaker> &speakers, RelayTable &out, std::vector<CrowdGroup> *crowds = nullptr);
+
+        // When a gathering is mixed, and how. Whispers never are: they are for whoever stands close.
+        void SetCrowdSettings(const CrowdSettings &settings) {
+            _crowdSettings = settings;
+        }
+        const CrowdSettings &GetCrowdSettings() const {
+            return _crowdSettings;
+        }
 
         // Whether the last ComputeRelayTable left a speaker out of some listener's set for the
         // cap. While it did not, every speaker already reaches everyone in range of them, so one
@@ -184,6 +197,8 @@ namespace Framework::Voice {
             // for kIncumbentAdvantage. Kept here so a pass allocates nothing to remember them.
             std::vector<uint64_t> heard;
             uint64_t heardPass = 0;
+            // The last pass in which this player was in a crowd.
+            uint64_t crowdPass = 0;
         };
 
         const PlayerState *Find(uint64_t guid) const;
@@ -208,7 +223,18 @@ namespace Framework::Voice {
             uint64_t guid      = 0;
             PlayerState *state = nullptr;
             std::vector<Candidate> candidates;
+            // Talkers among the candidates, and the voices the relay carries for them: each one's own
+            // listeners, summed.
+            uint32_t talkers = 0;
+            uint64_t streams = 0;
         };
+
+        // Whether `listener` is in a crowd, once the candidates are in; harder to leave than to enter.
+        bool InCrowd(const Listener &listener, uint64_t lastPass) const;
+        // Serves the listeners in a crowd and takes them out of the plain pass.
+        void ServeCrowds(const std::vector<Speaker> &speakers, size_t listenerCount, uint64_t lastPass, RelayTable &out, std::vector<CrowdGroup> &crowds);
+        // Remembers whom `listener` was sent one by one, for the next pass.
+        void RememberHeard(PlayerState &listener) const;
 
         // The effective radius of one player's state, shared by the public lookups and the scan.
         float ResolveRange(const PlayerState &state) const;
@@ -221,6 +247,13 @@ namespace Framework::Voice {
         bool _lastPassCapped = false;
         // Reused between passes, so a rebuild does not allocate one vector per listener.
         std::vector<Listener> _listeners;
+        // The listeners one speaker reaches, by index, while that speaker is looked at.
+        std::vector<uint32_t> _audience;
+        CrowdSettings _crowdSettings;
+        CrowdPlanner _planner;
+        std::vector<CrowdPlanner::Speaker> _crowdSpeakers;
+        std::vector<CrowdPlanner::Reach> _reach;
+        std::vector<uint32_t> _alone;
         float _defaultRange         = kDefaultProximityRange;
         VoiceTierRanges _tierRanges = kDefaultTierRanges;
         uint32_t _avatarPass        = 0;

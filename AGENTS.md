@@ -284,7 +284,7 @@ Other agents do not run these hooks; the rules still apply to them as written.
 5. **GUI Manager** (`gui/manager.h`) - UI using CEF and Dear ImGui
 6. **Job System** (`jobs/job_system.h`) - Opt-in fiber-based task scheduling using FTL
    - **Server threading** (`docs/server_threading.md`) is separate: `Utils::TaskScheduler` (Asio) takes blocking work off the tick thread and brings results back to it, `Utils::ForkJoinPool` spreads per-tick loops over the replication workers, and `Utils::ThreadBudget` sizes both to the host. Scripts run on their own thread (`ScriptThread`); it and the tick thread hand the world to each other (`Utils::WorldLock`), and this is not optional. Packets are handled on a third thread (`Networking::PacketThread`): RPC handlers, inbound entity state, connect and disconnect, and the `Instance` overrides `OnPlayerConnect`, `OnPlayerReady`, `OnPlayerDisconnect`, `OnChatMessage` and `OnChatCommand` run there, never in the tick. It takes no part in `WorldLock`: on a server every thread reaches entities, and mod state registered with `World::RegisterState`, through handles from `Replication::World` (`world.h`; `Read`/`Write`, several at once in one call, `ForEach`, `Create`, `Destroy`, `WithFlecs`) that hold the one lock over the flecs world. Handles nest, but asking to write while holding only a read aborts, as do `EmitReservedSync` and `RunOnScriptThread` with a handle held (wrapping an entity for script and an asynchronous emit are fine); flecs systems and observers run with the world held and use `World::WhenNoneHeld` for what must wait. Off the script thread `engine->GetIsolate()` is the calling thread's own runtime (`"tick"` or `"packet"`), and an event emitted there is copied to the script thread; anything else that ends in script goes through `Instance::PostToScripts`. Porting a mod: `docs/migrating_to_the_packet_thread.md`. Porting a project to MafiaNet 1.0: `docs/migrating_to_mafianet_1.md`.
-7. **Voice** (`voice/`) - Proximity voice chat; the server relays opaque Opus frames (RakVoice) without decoding, routed by `VoiceRouter`. A client encodes with Opus (`VoiceUplink`) and plays each speaker through a speexdsp jitter buffer (`SpeakerStream`). See **Voice** below before changing any of it
+7. **Voice** (`voice/`) - Proximity voice chat; the server relays opaque Opus frames (RakVoice) without decoding, routed by `VoiceRouter`; only the farther groups of a crowd are decoded and mixed (`CrowdPlanner`, `CrowdMixer`). A client encodes with Opus (`VoiceUplink`) and plays each speaker through a speexdsp jitter buffer (`SpeakerStream`). See **Voice** below before changing any of it
 
 ### Integration Layer
 
@@ -312,6 +312,21 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   (`VoiceStreams`), and the router relays everyone in range unless a project sets
   `SetMaxTalkersPerListener`. Do not add slots, pools or a "nearest N": a cap makes what one player
   hears depend on who else stands near, and each listener loses somebody different.
+- **A crowd is mixed, not cut.** Past `CrowdSettings` a listener is sent the nearest voices one by
+  one and each farther group as one voice. Every talker in range reaches each listener exactly once,
+  alone or in one mix, and a group holding someone a listener must not hear (themselves, somebody
+  muted, another world) is never mixed for them. Whispers never are.
+- **A mix is an ordinary relay frame** of one member of its group, under that player's GUID and in
+  step with their frame numbers: a client plays it like any voice. Sending anything else is a wire
+  change. Its Opus packet says a mix's encoder made it (`VoiceUplink::EncoderOf`), and `SpeakerStream`
+  resets its decoder between encoders: without that, going from a mix to the voice alone is a burst.
+- **Who talks inside a mix is told apart from the audio** (`CrowdTalkers`, the `VoiceCrowdTalkers`
+  RPC: changes only, ten times a second at most), and only to those the mix is sent to.
+  `VoiceClient::IsSpeakerTalking` and `GetSpeakerLevel` answer for everyone, alone or in a mix; do
+  not read talking from the streams, which would give one member's mouth the whole group's words.
+- **The network thread never decodes, and never waits for the mixer.** It copies a packet into
+  `CrowdMixer`'s inbox; decoding, mixing and encoding stay on the mixer's thread and workers, which
+  take none of `VoiceServer`'s locks.
 - **Do not write a jitter buffer, a playout buffer or loss concealment.** speexdsp and Opus do it.
   `SpeakerStream` only adds what they leave to the caller (pauses, restart depth).
 - **A frame's number is when it was captured, not how many were sent.** It advances for every

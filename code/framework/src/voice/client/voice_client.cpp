@@ -12,6 +12,7 @@
 
 #include <logging/logger.h>
 #include <networking/network_client.h>
+#include <networking/rpc/voice_crowd_talkers.h>
 #include <networking/rpc/voice_settings.h>
 #include <utils/time.h>
 
@@ -179,6 +180,10 @@ namespace Framework::Voice {
         _published.clear();
         _streams.Clear();
         _levels.clear();
+        // The next client may be on as many connections as this one was, and FollowConnection see no change.
+        _inMix.clear();
+        _mixEndedAtMs.clear();
+        _connection = 0;
     }
 
     void VoiceClient::OpenSession() {
@@ -265,7 +270,24 @@ namespace Framework::Voice {
         ClearPendingCapture();
     }
 
+    void VoiceClient::FollowConnection() {
+        if (_client == nullptr || _client->GetConnectionCount() == _connection) {
+            return;
+        }
+        _connection = _client->GetConnectionCount();
+        _inMix.clear();
+        _mixEndedAtMs.clear();
+        _preferenceSent = false;
+        _tierSent       = false;
+        _tierSentAtMs   = 0;
+        if (_sessionOpen && _server != _client->GetServerGuid()) {
+            CloseSession();
+        }
+        _server = MafiaNet::UNASSIGNED_RAKNET_GUID;
+    }
+
     void VoiceClient::UpdateSession() {
+        FollowConnection();
         const bool connected = _client->GetConnectionState() == Networking::PeerState::CONNECTED;
 
         if (!connected) {
@@ -280,16 +302,13 @@ namespace Framework::Voice {
             _tierSentAtMs        = 0;
             _defaultSpeakerRange = kDefaultProximityRange;
             _tierRanges          = kDefaultTierRanges;
+            _inMix.clear();
+            _mixEndedAtMs.clear();
             return;
         }
 
         if (_server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
-            // A client is joined to exactly one server, so index 0 is it. Unassigned means the
-            // connection has not settled; retry next tick rather than key the session on nothing.
-            _server = _client->GetPeer()->GetGUIDFromIndex(0);
-            if (_server == MafiaNet::UNASSIGNED_RAKNET_GUID) {
-                return;
-            }
+            _server = _client->GetServerGuid();
         }
 
         // Announced whether or not a session follows: voice being off is exactly what lets
@@ -826,13 +845,66 @@ namespace Framework::Voice {
         _heard.clear();
     }
 
+    void VoiceClient::OnCrowdTalkers(const Networking::RPC::VoiceCrowdTalkers &changes) {
+        FollowConnection();
+        const int64_t nowMs = Utils::Time::GetTime();
+        std::erase_if(_mixEndedAtMs, [nowMs](const auto &entry) {
+            return nowMs - entry.second >= static_cast<int64_t>(kSpeakerTalkingHoldMs);
+        });
+
+        for (const uint64_t player : changes.gone) {
+            const auto it = _inMix.find(player);
+            if (it == _inMix.end()) {
+                continue;
+            }
+            if (it->second.voice == player && !it->second.talks) {
+                _mixEndedAtMs[player] = nowMs;
+            }
+            _inMix.erase(it);
+        }
+        for (const Networking::RPC::VoiceCrowdTalkers::Mix &mix : changes.mixes) {
+            _inMix[mix.voice] = {mix.voice, mix.voiceTalks};
+            for (const uint64_t talker : mix.talkers) {
+                _inMix[talker] = {mix.voice, true};
+            }
+        }
+    }
+
+    bool VoiceClient::IsRestOfMix(uint64_t speaker, int64_t nowMs) const {
+        const auto ended = _mixEndedAtMs.find(speaker);
+        if (ended == _mixEndedAtMs.end() || nowMs - ended->second >= static_cast<int64_t>(kSpeakerTalkingHoldMs)) {
+            return false;
+        }
+        // Its last packets may come a little after the word that it ended.
+        return _streams.LastAudioMs(speaker) <= ended->second + static_cast<int64_t>(kCrowdTalkersMs);
+    }
+
     bool VoiceClient::IsSpeakerTalking(uint64_t speaker) const {
+        if (speaker == 0 || !_sessionOpen) {
+            return false;
+        }
+        if (const auto it = _inMix.find(speaker); it != _inMix.end()) {
+            return it->second.talks;
+        }
+
+        const int64_t nowMs = Utils::Time::GetTime();
         // From when their audio last arrived: what is still waiting to be played is well inside
         // the hold.
-        return speaker != 0 && _streams.HasSpoken(speaker, Utils::Time::GetTime(), static_cast<int64_t>(kSpeakerTalkingHoldMs));
+        return !IsRestOfMix(speaker, nowMs) && _streams.HasSpoken(speaker, nowMs, static_cast<int64_t>(kSpeakerTalkingHoldMs));
     }
 
     float VoiceClient::GetSpeakerLevel(uint64_t speaker) const {
+        // Somebody in a mix is as loud as the mix: their own share of it is not known, and their mouth
+        // moves with what is heard.
+        if (const auto mixed = _inMix.find(speaker); mixed != _inMix.end()) {
+            if (!mixed->second.talks) {
+                return 0.0f;
+            }
+            speaker = mixed->second.voice;
+        }
+        else if (IsRestOfMix(speaker, Utils::Time::GetTime())) {
+            return 0.0f;
+        }
         const auto it = _levels.find(speaker);
         return it != _levels.end() ? it->second : 0.0f;
     }

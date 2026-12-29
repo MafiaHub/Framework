@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "crowd_mixer.h"
+#include "crowd_talkers.h"
 #include "voice_router.h"
 
 #include <mafianet/voice.h>
@@ -43,9 +45,9 @@ namespace Framework::Voice {
         VoiceTier tier = VoiceTier::Normal;
     };
 
-    // Server half of voice: owns the routing rule and forwards frames. Deliberately never
-    // initialises a codec — RakVoice is attached purely so its relay path can forward
-    // payloads, which is what keeps voice off the server's CPU budget.
+    // Server half of voice: owns the routing rule and forwards frames. RakVoice is attached
+    // purely so its relay path can forward payloads: a voice sent one by one is never decoded.
+    // Only a crowd's farther groups are, on CrowdMixer's own threads.
     //
     // Frames are relayed on RakPeer's network thread, so a stalled tick does not break anyone's
     // voice up. The router stays off it: Update publishes each speaker's recipients as one
@@ -81,7 +83,20 @@ namespace Framework::Voice {
         // audibility other than distance changes, and kRecipientTalkStartRefreshMs after the last
         // rebuild once someone starts talking while the cap leaves a speaker out of some
         // listener's set. Each listener gets at most GetMaxTalkersPerListener().
+        // A listener in a crowd who hears `talker` through a group is not in it: see GetCrowdGroups.
         std::vector<MafiaNet::RakNetGUID> GetRelayRecipients(uint64_t talker) const;
+
+        // The groups mixed right now, and for whom; empty without a crowd. Each listener hears a
+        // talker through GetRelayRecipients or through one of these, never both.
+        std::vector<CrowdGroup> GetCrowdGroups() const;
+
+        // When a gathering is mixed, and how (CrowdSettings). Server-side only: a mix reaches a
+        // client as one of its members' voices. Ignored while SetMaxTalkersPerListener sets a cap.
+        void SetCrowdSettings(const CrowdSettings &settings);
+        CrowdSettings GetCrowdSettings() const;
+        CrowdMixer::Stats GetCrowdStats() const {
+            return _mixer.GetStats();
+        }
 
         // How long a relayed frame may wait in the send queue before it is dropped.
         uint32_t GetFrameLifetimeMs() const {
@@ -207,6 +222,23 @@ namespace Framework::Voice {
         VoiceRouter _router;
         std::vector<VoiceRouter::Speaker> _speakerScratch;
         VoiceRouter::RelayTable _tableScratch;
+        std::vector<CrowdGroup> _crowdScratch;
+        CrowdMixer _mixer;
+        // Talkers whose frames the mixer gets, and since when, by the clock and by the mixer's own count.
+        struct Followed {
+            int64_t sinceMs = 0;
+            uint64_t tick   = 0;
+            bool ready      = false; // for good, and from the start if nobody heard them before that
+        };
+        std::unordered_map<uint64_t, Followed> _followed;
+        // Those of them left out of their group until they are ready.
+        std::vector<uint64_t> _warming;
+        // Gives the listeners of a group whoever in it the mixer does not follow yet one by one instead,
+        // in _tableScratch, until it does (kCrowdWarmUpMs).
+        void WarmUpCrowds(int64_t nowMs);
+        CrowdTalkers _crowdTalkers;
+        int64_t _crowdTalkersAtMs = 0;
+        void TellCrowdTalkers(int64_t nowMs);
         // Someone started talking since the table was built; see PublishRelayTable.
         bool _talkerStarted = false;
         // Every player heard this session: the relay can only forward for a talker in the table,
@@ -220,15 +252,22 @@ namespace Framework::Voice {
         // arrival, never across a call into RakVoice. Taken inside _mutex, never around it.
         mutable std::mutex _relayMutex;
         // Speaker -> recipients, as the relay sees them. Replaced whole, never edited in place.
-        std::shared_ptr<const std::unordered_map<uint64_t, std::vector<MafiaNet::RakNetGUID>>> _relayTable;
-        // Talker -> arrival time of their latest relayed frame since the last Update.
-        std::unordered_map<uint64_t, int64_t> _arrivals;
-        std::unordered_map<uint64_t, int64_t> _arrivalsTaken;
+        struct Route {
+            std::vector<MafiaNet::RakNetGUID> recipients;
+            // In a group as well: the mixer gets their frames too.
+            bool mixed = false;
+        };
+        using RouteTable = std::unordered_map<uint64_t, Route>;
+        std::shared_ptr<const RouteTable> _relayTable;
+        std::shared_ptr<const CrowdPlan> _crowdPlan;
+        // Talker -> their latest relayed frame since the last Update.
+        std::unordered_map<uint64_t, CrowdPlan::Clock> _arrivals;
+        std::unordered_map<uint64_t, CrowdPlan::Clock> _arrivalsTaken;
         // Talker -> arrival time of their most recent frame. Presence is the talking flag.
         std::unordered_map<uint64_t, int64_t> _talking;
-        // Talker -> arrival time of their last frame, kept past the talking flag: for
-        // kRelaySlotHoldMs it holds their place in the relay table.
-        std::unordered_map<uint64_t, int64_t> _lastFrameAtMs;
+        // Talker -> their last frame, kept past the talking flag: for kRelaySlotHoldMs it holds
+        // their place in the relay table, and its number is where a mix sent as them takes over.
+        std::unordered_map<uint64_t, CrowdPlan::Clock> _lastFrame;
         std::vector<TalkingChange> _talkingChanges;
         // Player -> time of their last applied tier switch, and the switches still waiting on
         // it. The second is empty but for a client pressing faster than the floor.

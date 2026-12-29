@@ -19,6 +19,7 @@
 #include "modules/voice_capture_ut.h"
 #include "modules/voice_classroom_ut.h"
 #include "modules/voice_client_ut.h"
+#include "modules/voice_crowd_ut.h"
 #include "modules/voice_stream_ut.h"
 
 UNIT_GROUP(servers) {
@@ -32,5 +33,6 @@ UNIT_GROUP(servers) {
     UNIT_MODULE(server_inspection);
     UNIT_MODULE(voice_stream);
     UNIT_MODULE(voice_classroom);
+    UNIT_MODULE(voice_crowd);
     UNIT_MODULE(voice_capture);
 }

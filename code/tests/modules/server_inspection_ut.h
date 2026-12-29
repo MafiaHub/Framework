@@ -411,6 +411,10 @@ MODULE(server_inspection, {
         const auto voices = call("voice.players")["result"]["players"];
         EQUALS(voices.size() == 1 && voices[0]["guid"] == guid && voices[0]["tier"] == "normal", true);
         EQUALS(call("voice.status")["ok"].get<bool>(), true);
+        EQUALS(call("voice.status")["result"]["crowds"]["groups"].get<int>(), 0);
+        const auto crowds = call("voice.crowds");
+        EQUALS(crowds["ok"].get<bool>() && crowds["result"]["groups"].is_array(), true);
+        EQUALS(crowds["result"]["groups"].empty(), true);
         EQUALS(call("voice.set", {{"player", guid}, {"tier", "shout"}, {"range", 12.5}, {"muted", true}})["ok"].get<bool>(), true);
         const auto shouting = call("voice.players")["result"]["players"];
         EQUALS(shouting.size() == 1 && shouting[0]["tier"] == "shout" && shouting[0]["muted"] == true && shouting[0]["deaf"] == false, true);

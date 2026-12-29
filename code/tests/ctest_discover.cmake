@@ -44,7 +44,7 @@ foreach(_module IN LISTS _modules)
         set_tests_properties("${_test}" PROPERTIES COST 100)
     endif()
     # Judged on a real clock, by what was heard when or by how much was done in a window: a busy neighbour shows.
-    if(_module MATCHES "^(voice_client|voice_capture|voice_classroom|run_until)$")
+    if(_module MATCHES "^(voice_client|voice_capture|voice_classroom|voice_crowd|run_until)$")
         set_tests_properties("${_test}" PROPERTIES RUN_SERIAL TRUE)
     endif()
     # They share the desktop's one keyboard, cursor and foreground window.

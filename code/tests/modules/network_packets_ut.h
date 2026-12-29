@@ -433,8 +433,15 @@ MODULE(network_packets, {
             net.client.BroadcastRPC(message);
         }
         // All of them wait in the peer before any is handled, so what follows the flood is in the queue already.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (net.server.GetPeer()->GetReceiveBufferSize() < 500u && std::chrono::steady_clock::now() < deadline) {
+        // Connecting may have left something there too, so 500 can be one short of them all: until no more come.
+        const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto lastCame        = std::chrono::steady_clock::now();
+        unsigned int waiting = 0;
+        while ((waiting < 500u || std::chrono::steady_clock::now() - lastCame < std::chrono::milliseconds(300)) && std::chrono::steady_clock::now() < deadline) {
+            if (const unsigned int now = net.server.GetPeer()->GetReceiveBufferSize(); now != waiting) {
+                waiting  = now;
+                lastCame = std::chrono::steady_clock::now();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         GREATEREQ(net.server.GetPeer()->GetReceiveBufferSize(), 500u);
@@ -560,6 +567,15 @@ MODULE(network_packets, {
         EQUALS(net.server.ShortPayloadsDropped(), std::uint64_t {0});
     });
 
+    IT("names the server a client is connected to, for as long as it is", {
+        NetworkPacketsTest::Loopback net;
+        EQUALS(net.client.GetServerGuid() == MafiaNet::UNASSIGNED_RAKNET_GUID, true);
+        EQUALS(net.Connect(), true);
+        EQUALS(net.client.GetServerGuid() == net.server.GetPeer()->GetMyGUID(), true);
+        EQUALS(static_cast<bool>(net.client.Disconnect()), true);
+        EQUALS(net.client.GetServerGuid() == MafiaNet::UNASSIGNED_RAKNET_GUID, true);
+    });
+
     IT("drops an RPC whose payload was cut short before its handler, counts it and says so", {
         NetworkPacketsTest::Loopback net;
         EQUALS(net.Connect(), true);
@@ -591,7 +607,7 @@ MODULE(network_packets, {
         message.text = "Lumos";
         MafiaNet::BitStream whole;
         message.Serialize(&whole, true);
-        const MafiaNet::RakNetGUID server = net.client.GetPeer()->GetGUIDFromIndex(0);
+        const MafiaNet::RakNetGUID server = net.client.GetServerGuid();
         // Three that stop part of the way, then a raw one with nothing in it, then one in order.
         for (const unsigned int length : {0u, 2u, whole.GetNumberOfBytesUsed() - 1}) {
             MafiaNet::BitStream cut(whole.GetData(), length, true);

@@ -20,6 +20,8 @@
 #include <networking/rpc/voice_settings.h>
 #include <utils/time.h>
 
+#include <algorithm>
+#include <cstring>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -53,6 +55,18 @@ namespace Framework::Voice {
         server->GetPeer()->AttachPlugin(&_voice);
         _attached = true;
 
+        // The mixes go out as the relay's own frames do. RakPeer takes a datagram from any thread, and
+        // Shutdown stops the mixer before the peer can go.
+        _mixer.Start([peer = server->GetPeer()](uint64_t listener, const uint8_t *data, uint32_t length) {
+            MafiaNet::DatagramSendOptions options;
+            options.priority        = MafiaNet::Priority::Immediate;
+            options.reliability     = MafiaNet::Reliability::Unreliable;
+            options.orderingChannel = Framework::Networking::ToOrderingChannel(Framework::Networking::Channel::VoiceFrames);
+            options.lifetimeMs      = kFrameLifetimeMs;
+            options.splitIfTooLarge = true;
+            peer->SendDatagram(reinterpret_cast<const char *>(data), static_cast<int>(length), options, MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(listener)));
+        });
+
         // Debug, not info: no client on any platform can produce or consume a frame until the
         // client half lands, so announcing this on every server would only mislead operators.
         Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->debug("Voice relay attached");
@@ -76,10 +90,13 @@ namespace Framework::Voice {
             _server->GetPeer()->DetachPlugin(&_voice);
         }
         _attached = false;
-        _server   = nullptr;
+        // Its thread takes none of this class's locks.
+        _mixer.Stop();
+        _server = nullptr;
         {
             std::lock_guard<std::mutex> lock(_relayMutex);
             _relayTable.reset();
+            _crowdPlan.reset();
             _arrivals.clear();
         }
         _arrivalsTaken.clear();
@@ -87,8 +104,11 @@ namespace Framework::Voice {
         _relayTableDirty     = false;
         _talkerStarted       = false;
         _relayTableBuiltAtMs = 0;
+        _followed.clear();
+        _crowdTalkers.Clear();
+        _crowdTalkersAtMs = 0;
         _talking.clear();
-        _lastFrameAtMs.clear();
+        _lastFrame.clear();
         _talkingChanges.clear();
         _tierAppliedAtMs.clear();
         _pendingTiers.clear();
@@ -118,6 +138,29 @@ namespace Framework::Voice {
         }
 
         PublishRelayTable();
+        TellCrowdTalkers(nowMs);
+    }
+
+    void VoiceServer::TellCrowdTalkers(int64_t nowMs) {
+        if (_server == nullptr || nowMs - _crowdTalkersAtMs < static_cast<int64_t>(kCrowdTalkersMs)) {
+            return;
+        }
+        _crowdTalkersAtMs = nowMs;
+
+        // Only _mutex's holder replaces _crowdPlan.
+        static const CrowdPlan kNoCrowd;
+        const CrowdPlan &plan = _crowdPlan != nullptr ? *_crowdPlan : kNoCrowd;
+        _crowdTalkers.Update(
+            plan.groups,
+            [&](uint64_t player) {
+                // Held across the gaps between words as a client holds those it hears alone.
+                const auto last = _lastFrame.find(player);
+                return last != _lastFrame.end() && last->second.atMs != 0 && nowMs - last->second.atMs < static_cast<int64_t>(kSpeakerTalkingHoldMs);
+            },
+            [&](uint64_t listener, CrowdTalkers::Changes &changes) {
+                // On voice's own channel: nothing of the game's waits for it, nor it for the game.
+                _server->SendRPC(changes, MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(listener)), MafiaNet::Priority::Medium, MafiaNet::Reliability::ReliableOrdered, Networking::Channel::VoiceControl);
+            });
     }
 
     void VoiceServer::TakeArrivals() {
@@ -126,16 +169,16 @@ namespace Framework::Voice {
             _arrivals.swap(_arrivalsTaken);
         }
 
-        for (const auto &[talker, arrivedAtMs] : _arrivalsTaken) {
-            MarkTalking(talker, arrivedAtMs);
-            _lastFrameAtMs[talker] = arrivedAtMs;
+        for (const auto &[talker, frame] : _arrivalsTaken) {
+            MarkTalking(talker, frame.atMs);
+            _lastFrame[talker] = frame;
             _relayTableDirty |= _speakers.insert(talker).second;
         }
         _arrivalsTaken.clear();
     }
 
     std::vector<MafiaNet::RakNetGUID> VoiceServer::GetRelayRecipients(uint64_t talker) const {
-        std::shared_ptr<const std::unordered_map<uint64_t, std::vector<MafiaNet::RakNetGUID>>> table;
+        std::shared_ptr<const RouteTable> table;
         {
             std::lock_guard<std::mutex> lock(_relayMutex);
             table = _relayTable;
@@ -146,7 +189,78 @@ namespace Framework::Voice {
         }
 
         const auto it = table->find(talker);
-        return it != table->end() ? it->second : std::vector<MafiaNet::RakNetGUID> {};
+        return it != table->end() ? it->second.recipients : std::vector<MafiaNet::RakNetGUID> {};
+    }
+
+    std::vector<CrowdGroup> VoiceServer::GetCrowdGroups() const {
+        std::lock_guard<std::mutex> lock(_relayMutex);
+        return _crowdPlan != nullptr ? _crowdPlan->groups : std::vector<CrowdGroup> {};
+    }
+
+    void VoiceServer::SetCrowdSettings(const CrowdSettings &settings) {
+        const std::lock_guard lock(_mutex);
+        _router.SetCrowdSettings(settings);
+        InvalidateRecipients();
+    }
+
+    CrowdSettings VoiceServer::GetCrowdSettings() const {
+        const std::lock_guard lock(_mutex);
+        return _router.GetCrowdSettings();
+    }
+
+    void VoiceServer::WarmUpCrowds(int64_t nowMs) {
+        const uint64_t tick = _mixer.GetStats().ticks;
+        std::unordered_map<uint64_t, Followed> followed;
+        std::vector<uint64_t> audience;
+        std::vector<uint64_t> waiting;
+        _warming.clear();
+        for (CrowdGroup &group : _crowdScratch) {
+            std::ranges::sort(group.listeners);
+            waiting.clear();
+            for (const uint64_t member : group.members) {
+                const auto [at, added] = followed.try_emplace(member, Followed {nowMs, tick, false});
+                Followed &state        = at->second;
+                if (added) {
+                    if (const auto known = _followed.find(member); known != _followed.end()) {
+                        state = known->second;
+                    }
+                    else {
+                        // Only _mutex's holder replaces _relayTable.
+                        const auto route = _relayTable != nullptr ? _relayTable->find(member) : RouteTable::const_iterator {};
+                        const auto last  = _lastFrame.find(member);
+                        state.ready      = _relayTable == nullptr || route == _relayTable->end() || route->second.recipients.empty() || last == _lastFrame.end() || nowMs - last->second.atMs > static_cast<int64_t>(kRelaySlotHoldMs);
+                    }
+                    // One more than that: a tick under way when the plan was made still ran on the one before.
+                    state.ready = state.ready || (nowMs - state.sinceMs >= static_cast<int64_t>(kCrowdWarmUpMs) && tick - state.tick > kCrowdWarmUpFrames);
+                }
+                if (!state.ready) {
+                    waiting.push_back(member);
+                }
+            }
+            if (waiting.empty()) {
+                continue;
+            }
+
+            // The others stay mixed: taking a whole group apart for one who walks into it moves every
+            // voice in it twice. Not without the voice it goes out as, nor for a single one left.
+            const bool whole = group.members.size() - waiting.size() < 2 || std::ranges::find(waiting, group.voice) != waiting.end();
+            for (const uint64_t member : whole ? group.members : waiting) {
+                _router.ComputeRecipients(member, audience);
+                std::vector<uint64_t> &alone = _tableScratch[member];
+                std::ranges::copy_if(audience, std::back_inserter(alone), [&group](uint64_t listener) {
+                    return std::ranges::binary_search(group.listeners, listener);
+                });
+            }
+            if (whole) {
+                group.listeners.clear();
+                continue;
+            }
+            std::erase_if(group.members, [&waiting](uint64_t member) {
+                return std::ranges::find(waiting, member) != waiting.end();
+            });
+            _warming.insert(_warming.end(), waiting.begin(), waiting.end());
+        }
+        _followed = std::move(followed);
     }
 
     void VoiceServer::PublishRelayTable() {
@@ -170,24 +284,80 @@ namespace Framework::Voice {
         _speakerScratch.clear();
         _speakerScratch.reserve(_speakers.size());
         for (const uint64_t speaker : _speakers) {
-            const auto last   = _lastFrameAtMs.find(speaker);
-            const bool recent = last != _lastFrameAtMs.end() && (nowMs - last->second) <= static_cast<int64_t>(kRelaySlotHoldMs);
+            const auto last   = _lastFrame.find(speaker);
+            const bool recent = last != _lastFrame.end() && (nowMs - last->second.atMs) <= static_cast<int64_t>(kRelaySlotHoldMs);
             _speakerScratch.push_back({speaker, _talking.contains(speaker), recent});
         }
-        _router.ComputeRelayTable(_speakerScratch, _tableScratch);
+        _router.ComputeRelayTable(_speakerScratch, _tableScratch, &_crowdScratch);
+        WarmUpCrowds(nowMs);
 
-        auto table = std::make_shared<std::unordered_map<uint64_t, std::vector<MafiaNet::RakNetGUID>>>();
+        auto table = std::make_shared<RouteTable>();
         table->reserve(_tableScratch.size());
         for (const auto &[speaker, listeners] : _tableScratch) {
-            std::vector<MafiaNet::RakNetGUID> &guids = (*table)[speaker];
+            std::vector<MafiaNet::RakNetGUID> &guids = (*table)[speaker].recipients;
             guids.reserve(listeners.size());
             for (const uint64_t guid : listeners) {
                 guids.push_back(MafiaNet::ToGuid(static_cast<MafiaNet::PeerGuid>(guid)));
             }
         }
 
+        // Only this thread, under _mutex, replaces _crowdPlan.
+        const std::shared_ptr<const CrowdPlan> last = _crowdPlan;
+        std::shared_ptr<CrowdPlan> plan;
+        if (!_crowdScratch.empty() || last != nullptr) {
+            plan       = std::make_shared<CrowdPlan>();
+            plan->atMs = Utils::Time::GetTime();
+            plan->groups.swap(_crowdScratch);
+            for (const CrowdGroup &group : plan->groups) {
+                plan->voices.push_back(_lastFrame[group.voice]);
+                for (const uint64_t member : group.members) {
+                    (*table)[member].mixed = true;
+                }
+            }
+            plan->warming = _warming;
+            for (const uint64_t talker : plan->warming) {
+                (*table)[talker].mixed = true;
+            }
+            for (size_t i = 0; last != nullptr && i < last->groups.size(); i++) {
+                const CrowdGroup &group = last->groups[i];
+                const auto alone        = _tableScratch.find(group.voice);
+                if (alone == _tableScratch.end()) {
+                    continue;
+                }
+                std::vector<uint64_t> &listeners = alone->second;
+                std::ranges::sort(listeners);
+                for (const uint64_t listener : group.listeners) {
+                    if (std::ranges::binary_search(listeners, listener)) {
+                        plan->relayed.emplace_back(listener, group.voice);
+                    }
+                }
+            }
+            std::ranges::sort(plan->relayed);
+            // Those who got a member alone until now, and get them in the group from here on.
+            for (const CrowdGroup &group : plan->groups) {
+                for (const uint64_t member : group.members) {
+                    const auto route = _relayTable != nullptr ? _relayTable->find(member) : RouteTable::const_iterator {};
+                    if (member == group.voice || _relayTable == nullptr || route == _relayTable->end()) {
+                        continue;
+                    }
+                    for (const MafiaNet::RakNetGUID &guid : route->second.recipients) {
+                        const auto listener = static_cast<uint64_t>(MafiaNet::ToPeerGuid(guid));
+                        if (std::ranges::binary_search(group.listeners, listener)) {
+                            plan->absorbed.emplace_back(listener, member);
+                        }
+                    }
+                }
+            }
+            if (plan->groups.empty() && last->groups.empty()) {
+                plan.reset();
+            }
+        }
+
+        // The plan first, so that no frame reaches the mixer before it knows whose it is.
+        _mixer.SetPlan(plan);
         std::lock_guard<std::mutex> lock(_relayMutex);
         _relayTable = std::move(table);
+        _crowdPlan  = std::move(plan);
     }
 
     void VoiceServer::SyncAvatars(Networking::Replication::ReplicationManager &replication) {
@@ -254,10 +424,11 @@ namespace Framework::Voice {
             _arrivals.erase(guid);
         }
         _talking.erase(guid);
-        _lastFrameAtMs.erase(guid);
+        _lastFrame.erase(guid);
         _speakers.erase(guid);
         _tierAppliedAtMs.erase(guid);
         _pendingTiers.erase(guid);
+        _crowdTalkers.Forget(guid);
         InvalidateRecipients();
     }
 
@@ -473,12 +644,15 @@ namespace Framework::Voice {
         }
 
         const uint64_t talker = static_cast<uint64_t>(MafiaNet::ToPeerGuid(origin));
+        const int64_t nowMs   = Utils::Time::GetTime();
+        uint16_t sequence     = 0;
+        std::memcpy(&sequence, packet->data + MafiaNet::RAKVOICE_RELAY_OFFSET_SEQUENCE, sizeof(sequence));
 
         // Noted whether or not anyone hears it: a talker with nobody in earshot is still talking.
-        std::shared_ptr<const std::unordered_map<uint64_t, std::vector<MafiaNet::RakNetGUID>>> table;
+        std::shared_ptr<const RouteTable> table;
         {
             std::lock_guard<std::mutex> lock(_relayMutex);
-            _arrivals[talker] = Utils::Time::GetTime();
+            _arrivals[talker] = {sequence, nowMs};
             table             = _relayTable;
         }
 
@@ -491,6 +665,9 @@ namespace Framework::Voice {
             return;
         }
 
-        _voice.RelayFrame(packet, it->second.data(), static_cast<int>(it->second.size()));
+        if (it->second.mixed) {
+            _mixer.Push(talker, sequence, packet->data + MafiaNet::RAKVOICE_RELAY_HEADER_SIZE, packet->length - MafiaNet::RAKVOICE_RELAY_HEADER_SIZE, nowMs);
+        }
+        _voice.RelayFrame(packet, it->second.recipients.data(), static_cast<int>(it->second.recipients.size()));
     }
 } // namespace Framework::Voice

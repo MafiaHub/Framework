@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "speaker_stream.h"
+#include "voice/speaker_stream.h"
 #include "voice/voice_config.h"
 
 #include <algorithm>
@@ -93,6 +93,8 @@ namespace Framework::Voice {
 
         // Whether audio from `speaker` arrived within `holdMs`, or is still waiting to be played.
         bool HasSpoken(uint64_t speaker, int64_t nowMs, int64_t holdMs) const;
+        // When audio of theirs last arrived, 0 if none did.
+        int64_t LastAudioMs(uint64_t speaker) const;
 
         // Full-scale RMS of the frame `speaker` is playing, 0 in silence.
         float Level(uint64_t speaker) const;

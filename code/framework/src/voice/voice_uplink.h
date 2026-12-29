@@ -43,6 +43,22 @@ namespace Framework::Voice {
 
         void SetBitrate(uint32_t bitsPerSecond);
 
+        // For a mix of voices whose own encoders already left out their silence: Opus works as hard as
+        // `complexity` says, 0 to 10, and codes every frame it is given. Below 7 it can not tell a held
+        // note from noise, and would take people singing for silence.
+        //
+        // Its packets say that they are a mix's, and which (EncoderOf): `kind` tells apart the mixes that go
+        // out as one player, 31 at most: a group's depth, and each step down halves it.
+        void SetForMix(int complexity, uint32_t kind = 0);
+
+        // Which encoder made a packet: 0 a player's own, 1 + `kind` a mix's. A mix goes out as one of its
+        // members, so one stream carries the packets of several encoders in turn, and a decoder must be
+        // reset between two of them. It is told by how the one frame inside is framed, every way being
+        // plain Opus (RFC 6716, 3.2): code 0, all that opus_encode makes of 20ms at a variable bitrate, or
+        // code 3 with a count of one, and for each two kinds from the second pair on a byte of padding
+        // less one. A client that does not look plays them alike.
+        static uint32_t EncoderOf(const uint8_t *packet, uint32_t length);
+
         // A captured frame the gate let through. Returns the packet to send for it, empty
         // when there is none: silence past its first frame. The span is valid until the next call.
         std::span<const uint8_t> Encode(const int16_t *frame);
@@ -58,6 +74,8 @@ namespace Framework::Voice {
         OpusEncoder *_encoder = nullptr;
         // Whether the last packet handed out carried audio, so that a pause is marked once.
         bool _audioSent = false;
+        // EncoderOf its packets.
+        uint32_t _kind = 0;
         std::array<uint8_t, kMaxFramePayloadBytes> _packet {};
     };
 } // namespace Framework::Voice

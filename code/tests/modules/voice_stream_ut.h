@@ -8,10 +8,12 @@
 
 #pragma once
 
-#include "voice/client/speaker_stream.h"
+#include "voice/speaker_stream.h"
 #include "voice/client/voice_streams.h"
-#include "voice/client/voice_uplink.h"
+#include "voice/voice_uplink.h"
 #include "voice/voice_config.h"
+
+#include <opus.h>
 
 #include <algorithm>
 #include <array>
@@ -21,6 +23,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -388,6 +391,47 @@ MODULE(voice_stream, {
         EQUALS(outcome.counters.late, 0ull);
     });
 
+    IT("plays a talker whose numbers went back from their first frame, not once it gave up on them", {
+        // A mix went on under their name while their own microphone was off.
+        Framework::Voice::SpeakerStream stream;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        std::array<int16_t, Framework::Voice::kFrameSamples> out {};
+        int64_t nowMs      = 1000;
+        uint32_t phase     = 0;
+        const auto speak = [&](uint16_t from, int frames) {
+            int played = 0;
+            for (int i = 0; i < frames; i++, nowMs += Framework::Voice::kFrameMs) {
+                for (int16_t &sample : pcm) {
+                    sample = static_cast<int16_t>(8000.0 * std::sin(0.05 * phase++));
+                }
+                const auto packet = uplink.Encode(pcm.data());
+                stream.Push(static_cast<uint16_t>(from + i), packet.data(), static_cast<uint32_t>(packet.size()), nowMs);
+                played += stream.Pull(out.data(), nowMs) ? 1 : 0;
+            }
+            return played;
+        };
+        GREATER(speak(1000, 50), 45);
+        const auto before = stream.GetCounters();
+        GREATER(speak(500, 20), 16);
+        LESSEREQ(stream.GetCounters().late, before.late + 1);
+        GREATER(stream.GetCounters().decoded - before.decoded, 15u);
+
+        // A stray packet is not that, not even several, each with newer ones around it: what waits to be
+        // played when one comes is played.
+        const auto playing = stream.GetCounters();
+        int played         = 0;
+        for (uint16_t i = 0; i < 10; i++, nowMs += Framework::Voice::kFrameMs) {
+            const auto packet = uplink.Encode(pcm.data());
+            stream.Push(static_cast<uint16_t>(520 + i), packet.data(), static_cast<uint32_t>(packet.size()), nowMs);
+            stream.Push(static_cast<uint16_t>(450 + i), packet.data(), static_cast<uint32_t>(packet.size()), nowMs);
+            played += stream.Pull(out.data(), nowMs) ? 1 : 0;
+        }
+        EQUALS(played, 10);
+        EQUALS(stream.GetCounters().decoded - playing.decoded, 10u);
+        EQUALS(stream.GetCounters().late - playing.late, 10u);
+    });
+
     IT("comes back from a 400ms stall, and does not stay 400ms behind", {
         Scenario scenario;
         scenario.durationMs = 20000;
@@ -731,5 +775,113 @@ MODULE(voice_stream, {
         streams.Stop();
         EQUALS(streams.Count(), static_cast<size_t>(0));
         EQUALS(streams.Totals().decoded, 0ull);
+    });
+
+    // A crowd's mix goes out as one of its members (CrowdMixer), so one stream carries the frames of two
+    // encoders in turn. Decoded on top of what the mix had left behind, the member's own first frame came
+    // out several times too loud.
+    IT("does not burst when a stream goes from a mix to the voice alone", {
+        const auto speech = [](int64_t frame, int64_t shift, int divide, std::array<int16_t, Framework::Voice::kFrameSamples> &pcm) {
+            VoiceStreamTest::Voice(frame + shift, pcm.data());
+            for (int16_t &sample : pcm) {
+                sample = static_cast<int16_t>(sample / divide);
+            }
+        };
+        const auto level = [](const int16_t *pcm) {
+            double sum = 0.0;
+            for (uint32_t i = 0; i < Framework::Voice::kFrameSamples; i++) {
+                sum += static_cast<double>(pcm[i]) * pcm[i];
+            }
+            return std::sqrt(sum / Framework::Voice::kFrameSamples);
+        };
+        double worst    = 0.0;
+        double quietest = 1e9;
+        int measured    = 0;
+        for (int start = 60; start < 100; start++) {
+            Framework::Voice::VoiceUplink own, crowd;
+            crowd.SetForMix(5);
+            // One hears the switch, the other the voice alone all along.
+            Framework::Voice::SpeakerStream switched, alone;
+            for (int frame = 0; frame < start + 15; frame++) {
+                const auto number = static_cast<uint16_t>(frame);
+                const int64_t now = 1000 + frame * 20;
+                std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                speech(frame, 0, 6, pcm);
+                const auto voice = own.Encode(pcm.data());
+                speech(frame, 31, 1, pcm);
+                const auto mix = crowd.Encode(pcm.data());
+                const auto sent = frame < start ? mix : voice;
+                switched.Push(number, sent.data(), static_cast<uint32_t>(sent.size()), now);
+                alone.Push(number, voice.data(), static_cast<uint32_t>(voice.size()), now);
+
+                std::array<int16_t, Framework::Voice::kFrameSamples> heard {}, wanted {};
+                switched.Pull(heard.data(), now + 10);
+                alone.Pull(wanted.data(), now + 10);
+                // Past the frames of the mix still in the buffer.
+                if (frame >= start + 3 && level(wanted.data()) > 100.0) {
+                    const double ratio = level(heard.data()) / level(wanted.data());
+                    worst              = std::max(worst, ratio);
+                    // The decoder starts from nothing, and takes 80ms to be itself (Opus's own pre-roll).
+                    quietest = frame >= start + 7 ? std::min(quietest, ratio) : quietest;
+                    measured++;
+                }
+            }
+        }
+        printf("   loudest after a mix: %.2f\n", worst);
+        LESSER(worst, 1.5);
+        GREATER(measured, 300);
+        GREATER(quietest, 0.6);
+    });
+
+    IT("tells every mix that goes out as one player apart, in packets any decoder plays alike", {
+        const auto decoder = [] {
+            int error = 0;
+            return std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)>(opus_decoder_create(static_cast<opus_int32>(Framework::Voice::kSampleRate), 1, &error), &opus_decoder_destroy);
+        };
+        int mistaken  = 0;
+        int different = 0;
+        for (uint32_t encoder = 0; encoder <= 32; encoder++) {
+            Framework::Voice::VoiceUplink uplink;
+            if (encoder > 0) {
+                uplink.SetForMix(5, encoder - 1);
+            }
+            // One is given the packets as they are, the other the same frames as opus_encode makes them.
+            const auto asSent = decoder();
+            const auto plain  = decoder();
+            const auto play   = [](OpusDecoder &with, const std::vector<uint8_t> &packet, int lost) {
+                std::vector<int16_t> pcm(Framework::Voice::kFrameSamples);
+                const int samples = opus_decode(&with, packet.data(), static_cast<opus_int32>(packet.size()), pcm.data(), static_cast<int>(pcm.size()), lost);
+                pcm.resize(static_cast<size_t>(std::max(samples, 0)));
+                return pcm;
+            };
+            for (int frame = 0; frame < 30; frame++) {
+                std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                VoiceStreamTest::Voice(frame, pcm.data());
+                const auto encoded = uplink.Encode(pcm.data());
+                const std::vector<uint8_t> packet(encoded.begin(), encoded.end());
+                mistaken += Framework::Voice::VoiceUplink::EncoderOf(packet.data(), static_cast<uint32_t>(packet.size())) == encoder ? 0 : 1;
+
+                std::vector<uint8_t> bare = packet;
+                if (encoder > 0) {
+                    const bool padded = encoder > 2;
+                    bare.resize(packet.size() - (padded ? packet[2] : 0));
+                    bare.erase(bare.begin() + 1, bare.begin() + (padded ? 3 : 2));
+                    bare[0] &= 0xFC;
+                }
+                // Every fifth is lost, and rebuilt from the copy in the next.
+                if (frame % 5 == 4) {
+                    continue;
+                }
+                for (const int lost : {1, 0}) {
+                    if (lost == 1 && (frame == 0 || frame % 5 != 0)) {
+                        continue;
+                    }
+                    const auto heard = play(*asSent, packet, lost);
+                    different += heard.size() == Framework::Voice::kFrameSamples && heard == play(*plain, bare, lost) ? 0 : 1;
+                }
+            }
+        }
+        EQUALS(mistaken, 0);
+        EQUALS(different, 0);
     });
 });

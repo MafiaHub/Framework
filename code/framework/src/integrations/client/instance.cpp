@@ -22,6 +22,7 @@
 #include "networking/rpc/rpc.h"
 #include "networking/rpc/server_resources.h"
 #include "networking/rpc/server_spawn_ready.h"
+#include "networking/rpc/voice_crowd_talkers.h"
 #include "networking/rpc/voice_settings.h"
 
 #include "integrations/client/scripting/builtins/fonts.h"
@@ -968,6 +969,10 @@ namespace Framework::Integrations::Client {
             _voiceClient.SetSpeakerRange(payload.player, payload.range, static_cast<Framework::Voice::VoiceTier>(payload.tier));
         });
 
+        net->RegisterRPC<Framework::Networking::RPC::VoiceCrowdTalkers>([this](const Framework::Networking::RPC::VoiceCrowdTalkers &payload, MafiaNet::Packet *) {
+            _voiceClient.OnCrowdTalkers(payload);
+        });
+
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Networking messages registered");
     }
 
@@ -1755,7 +1760,7 @@ namespace Framework::Integrations::Client {
         if (!_initialDownloadDone) {
             _initialDownloadDone = true;
 
-            const auto serverGuid = net->GetPeer()->GetGUIDFromIndex(0);
+            const auto serverGuid = net->GetServerGuid();
             Framework::Networking::RPC::ClientJoin join;
             net->SendRPC(join, serverGuid);
 
@@ -1810,7 +1815,7 @@ namespace Framework::Integrations::Client {
         _spawnBarrierArmed = false;
         _spawnReadySent    = true;
         Framework::Networking::RPC::ClientSpawnReady ready;
-        net->SendRPC(ready, net->GetPeer()->GetGUIDFromIndex(0));
+        net->SendRPC(ready, net->GetServerGuid());
         Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("Initial replication download and project spawn are ready");
     }
 

@@ -93,6 +93,10 @@ set(FRAMEWORK_SRC
     src/devtools/timing_commands.cpp
     src/devtools/world_probe.cpp
 
+    # One speaker's packets to audio and back, for the client that plays them and the server that mixes crowds
+    src/voice/speaker_stream.cpp
+    src/voice/voice_uplink.cpp
+
     src/jobs/job_system.cpp
     src/jobs/io_tasks.cpp
 )
@@ -123,6 +127,9 @@ set(FRAMEWORK_SERVER_SRC
     src/integrations/server/scripting/builtins/voice.cpp
     src/integrations/server/scripting/builtins/pending_connection.cpp
 
+    src/voice/server/crowd_mixer.cpp
+    src/voice/server/crowd_planner.cpp
+    src/voice/server/crowd_talkers.cpp
     src/voice/server/voice_router.cpp
     src/voice/server/voice_server.cpp
 )
@@ -171,10 +178,8 @@ set(FRAMEWORK_CLIENT_SRC
     src/voice/client/frame_signal.cpp
     src/voice/client/noise_suppressor.cpp
     src/voice/client/spatial_mix.cpp
-    src/voice/client/speaker_stream.cpp
     src/voice/client/voice_streams.cpp
     src/voice/client/voice_transport.cpp
-    src/voice/client/voice_uplink.cpp
     src/voice/client/voice_client.cpp
 )
 
@@ -426,6 +431,9 @@ target_compile_features(FrameworkV8Engine PRIVATE cxx_std_23)
 # Link the solutions based on the platform
 link_shared_deps(Framework)
 target_link_libraries(Framework v8 v8pp)
+# What voice is coded and played through: Opus as MafiaNet builds it, and speexdsp's jitter buffer
+# (voice/speaker_stream.h). The client plays speakers with them, the server mixes crowds.
+target_link_libraries(Framework MafiaNet::opus SpeexDSP::SpeexDSP)
 if(LIBNODE_AVAILABLE)
     target_link_libraries(Framework libnode)
 endif()
@@ -493,9 +501,6 @@ if(WIN32)
     target_link_libraries(FrameworkClient miniaudio)
     # The voice capture thread's MMCSS registration (voice/client/audio_thread_priority.cpp).
     target_link_libraries(FrameworkClient avrt)
-    # What voice is coded and played through: Opus as MafiaNet builds it, and speexdsp's jitter
-    # buffer (voice/client/speaker_stream.h).
-    target_link_libraries(FrameworkClient MafiaNet::opus SpeexDSP::SpeexDSP)
 
     # FrameworkClient-specific includes (Windows graphics, hooking, external services)
     target_include_directories(FrameworkClient PRIVATE
