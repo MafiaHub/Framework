@@ -27,6 +27,11 @@ namespace Framework::Voice {
         // The deepest-buffer measure gives up one frame of depth per this many frames played, so
         // one bad second does not keep the latency up for the rest of the conversation.
         constexpr uint32_t kDepthDecayFrames = 250;
+
+        // A frame numbered this far before the newest is not late, no connection reorders by half a
+        // second: the talker's numbers went back. They stand still while a microphone is off, and a mix
+        // that goes out as that player (CrowdMixer) goes on meanwhile.
+        constexpr int kRestartedFrames = 25;
     } // namespace
 
     SpeakerStream::SpeakerStream() {
@@ -74,6 +79,10 @@ namespace Framework::Voice {
         if (_sequenced) {
             const int16_t ahead = static_cast<int16_t>(sequence - _newestSequence);
             frame               = _newestFrame + static_cast<uint32_t>(static_cast<int32_t>(ahead));
+            if (ahead < -kRestartedFrames && length > kPauseMarkerBytes) {
+                GoIdle();
+                _sequenced = false;
+            }
         }
         if (!_sequenced || static_cast<int32_t>(frame - _newestFrame) > 0) {
             _sequenced      = true;

@@ -388,6 +388,33 @@ MODULE(voice_stream, {
         EQUALS(outcome.counters.late, 0ull);
     });
 
+    IT("plays a talker whose numbers went back from their first frame, not once it gave up on them", {
+        // A mix went on under their name while their own microphone was off.
+        Framework::Voice::SpeakerStream stream;
+        Framework::Voice::VoiceUplink uplink;
+        std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+        std::array<int16_t, Framework::Voice::kFrameSamples> out {};
+        int64_t nowMs      = 1000;
+        uint32_t phase     = 0;
+        const auto speak = [&](uint16_t from, int frames) {
+            int played = 0;
+            for (int i = 0; i < frames; i++, nowMs += Framework::Voice::kFrameMs) {
+                for (int16_t &sample : pcm) {
+                    sample = static_cast<int16_t>(8000.0 * std::sin(0.05 * phase++));
+                }
+                const auto packet = uplink.Encode(pcm.data());
+                stream.Push(static_cast<uint16_t>(from + i), packet.data(), static_cast<uint32_t>(packet.size()), nowMs);
+                played += stream.Pull(out.data(), nowMs) ? 1 : 0;
+            }
+            return played;
+        };
+        GREATER(speak(1000, 50), 45);
+        const auto before = stream.GetCounters();
+        GREATER(speak(500, 20), 16);
+        EQUALS(stream.GetCounters().late, before.late);
+        GREATER(stream.GetCounters().decoded - before.decoded, 16u);
+    });
+
     IT("comes back from a 400ms stall, and does not stay 400ms behind", {
         Scenario scenario;
         scenario.durationMs = 20000;
