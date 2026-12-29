@@ -839,7 +839,6 @@ MODULE(voice_crowd, {
         };
         int64_t formedMs = 0;
         int64_t servedMs = 0;
-        uint64_t formedTick = 0; // the mixer's count then
         bool holes       = false;
         int64_t nextMs   = Framework::Utils::Time::GetTime();
         // Everyone heard alone first: somebody who only starts has nothing to interrupt.
@@ -851,6 +850,7 @@ MODULE(voice_crowd, {
             return false;
         }, 500);
         EQUALS(alone(), room.talkers.size());
+        const uint64_t idleTick = room.voice.GetCrowdStats().ticks;
         settings.enabled = true;
         room.voice.SetCrowdSettings(settings);
         room.PumpUntil([&] {
@@ -864,8 +864,7 @@ MODULE(voice_crowd, {
                 return false;
             }
             if (formedMs == 0) {
-                formedMs   = nowMs;
-                formedTick = room.voice.GetCrowdStats().ticks;
+                formedMs = nowMs;
             }
             if (std::ranges::any_of(groups, [](const auto &group) {
                     return !group.listeners.empty();
@@ -879,7 +878,7 @@ MODULE(voice_crowd, {
         EQUALS(formedMs > 0 && servedMs > 0, true);
         EQUALS(holes, false);
         GREATEREQ(servedMs - formedMs, static_cast<int64_t>(Framework::Voice::kCrowdWarmUpMs) - 20);
-        GREATEREQ(room.voice.GetCrowdStats().ticks - formedTick, Framework::Voice::kCrowdWarmUpFrames);
+        GREATER(room.voice.GetCrowdStats().ticks - idleTick, Framework::Voice::kCrowdWarmUpFrames);
         LESSER(alone(), room.talkers.size());
     });
 

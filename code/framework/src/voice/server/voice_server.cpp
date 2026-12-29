@@ -203,7 +203,8 @@ namespace Framework::Voice {
                         const auto last  = _lastFrame.find(member);
                         state.ready      = _relayTable == nullptr || route == _relayTable->end() || route->second.recipients.empty() || last == _lastFrame.end() || nowMs - last->second.atMs > static_cast<int64_t>(kRelaySlotHoldMs);
                     }
-                    state.ready = state.ready || (nowMs - state.sinceMs >= static_cast<int64_t>(kCrowdWarmUpMs) && tick - state.tick >= kCrowdWarmUpFrames);
+                    // One more than that: a tick under way when the plan was made still ran on the one before.
+                    state.ready = state.ready || (nowMs - state.sinceMs >= static_cast<int64_t>(kCrowdWarmUpMs) && tick - state.tick > kCrowdWarmUpFrames);
                 }
                 ready = ready && state.ready;
             }
