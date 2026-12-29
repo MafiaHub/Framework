@@ -257,6 +257,16 @@ namespace Framework::Voice {
             std::ranges::sort(mix->listeners);
         }
 
+        if (plan != nullptr) {
+            for (const uint64_t guid : plan->warming) {
+                auto &talker = _talkers[guid];
+                if (talker == nullptr) {
+                    talker = std::make_unique<Talker>();
+                }
+                talker->neededMs = nowMs;
+            }
+        }
+
         for (const auto &[listener, voice] : before) {
             const auto at      = outboxOf.find(listener);
             const bool kept    = at != outboxOf.end() && std::ranges::any_of(_outboxes[at->second].mixes, [voice](const auto &entry) {

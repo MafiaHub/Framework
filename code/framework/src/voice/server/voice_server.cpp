@@ -212,9 +212,11 @@ namespace Framework::Voice {
         const uint64_t tick = _mixer.GetStats().ticks;
         std::unordered_map<uint64_t, Followed> followed;
         std::vector<uint64_t> audience;
+        std::vector<uint64_t> waiting;
+        _warming.clear();
         for (CrowdGroup &group : _crowdScratch) {
             std::ranges::sort(group.listeners);
-            bool ready = true;
+            waiting.clear();
             for (const uint64_t member : group.members) {
                 const auto [at, added] = followed.try_emplace(member, Followed {nowMs, tick, false});
                 Followed &state        = at->second;
@@ -231,20 +233,32 @@ namespace Framework::Voice {
                     // One more than that: a tick under way when the plan was made still ran on the one before.
                     state.ready = state.ready || (nowMs - state.sinceMs >= static_cast<int64_t>(kCrowdWarmUpMs) && tick - state.tick > kCrowdWarmUpFrames);
                 }
-                ready = ready && state.ready;
+                if (!state.ready) {
+                    waiting.push_back(member);
+                }
             }
-            if (ready) {
+            if (waiting.empty()) {
                 continue;
             }
 
-            for (const uint64_t member : group.members) {
+            // The others stay mixed: taking a whole group apart for one who walks into it moves every
+            // voice in it twice. Not without the voice it goes out as, nor for a single one left.
+            const bool whole = group.members.size() - waiting.size() < 2 || std::ranges::find(waiting, group.voice) != waiting.end();
+            for (const uint64_t member : whole ? group.members : waiting) {
                 _router.ComputeRecipients(member, audience);
                 std::vector<uint64_t> &alone = _tableScratch[member];
                 std::ranges::copy_if(audience, std::back_inserter(alone), [&group](uint64_t listener) {
                     return std::ranges::binary_search(group.listeners, listener);
                 });
             }
-            group.listeners.clear();
+            if (whole) {
+                group.listeners.clear();
+                continue;
+            }
+            std::erase_if(group.members, [&waiting](uint64_t member) {
+                return std::ranges::find(waiting, member) != waiting.end();
+            });
+            _warming.insert(_warming.end(), waiting.begin(), waiting.end());
         }
         _followed = std::move(followed);
     }
@@ -299,6 +313,10 @@ namespace Framework::Voice {
                 for (const uint64_t member : group.members) {
                     (*table)[member].mixed = true;
                 }
+            }
+            plan->warming = _warming;
+            for (const uint64_t talker : plan->warming) {
+                (*table)[talker].mixed = true;
             }
             for (size_t i = 0; last != nullptr && i < last->groups.size(); i++) {
                 const CrowdGroup &group = last->groups[i];

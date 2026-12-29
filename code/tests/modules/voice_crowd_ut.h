@@ -943,28 +943,24 @@ MODULE(voice_crowd, {
         room.voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
             router.SetPlayerTier(late, Framework::Voice::VoiceTier::Normal);
         });
-        int64_t followedMs = 0;
-        int64_t servedMs   = 0;
-        bool hole          = false;
+        const int64_t backMs = Framework::Utils::Time::GetTime();
+        int64_t servedMs     = 0;
+        bool hole            = false;
+        bool apart           = false;
         pump([&] {
-            const auto groups = room.voice.GetCrowdGroups();
-            const bool member = std::ranges::any_of(groups, [&](const auto &group) {
-                return std::ranges::binary_search(group.members, late);
-            });
-            if (!member) {
-                return false;
-            }
-            followedMs = followedMs == 0 ? Framework::Utils::Time::GetTime() : followedMs;
             if (grouped(true)) {
                 servedMs = Framework::Utils::Time::GetTime();
                 return true;
             }
             hole = hole || room.voice.GetRelayRecipients(late).empty();
+            // Only they wait: the others are not taken out of their mixes for them.
+            apart = apart || !grouped(false);
             return false;
         }, 3000);
-        EQUALS(followedMs > 0 && servedMs > 0, true);
+        GREATER(servedMs, int64_t {0});
         EQUALS(hole, false);
-        GREATEREQ(servedMs - followedMs, static_cast<int64_t>(Framework::Voice::kCrowdWarmUpMs) - 20);
+        EQUALS(apart, false);
+        GREATEREQ(servedMs - backMs, static_cast<int64_t>(Framework::Voice::kCrowdWarmUpMs) - 20);
     });
 
     IT("tells every listener who talks in their mixes, and only what changed", {
@@ -1250,6 +1246,128 @@ MODULE(voice_crowd, {
             }
             return true;
         }, 5000), true);
+    });
+
+    // People walk: whoever is heard alone now is in a group a moment later, and back. Each voice is looked
+    // for in every 20ms the listener's device plays, and the same walk without mixing says what this
+    // machine does to it anyway. A voice that changes streams comes a frame or three later or sooner than
+    // before, which is all that may be missing.
+    IT("keeps every voice while a crowd walks about, in and out of its mixes", {
+        struct Walk {
+            size_t windows = 0; // of 20ms, for all voices
+            size_t missing = 0;
+            int longestMs  = 0;
+            int switches   = 0; // from alone to mixed, or back
+        };
+        const auto walk = [](bool mixing) {
+            constexpr int kTalkers = 40;
+            constexpr int kFrames  = 450;
+            Walk result;
+            VoiceClassroomTest::Room room;
+            if (!room.Start(kTalkers)) {
+                return result;
+            }
+            Framework::Voice::CrowdSettings settings;
+            settings.enabled    = mixing;
+            settings.talkers    = 8;
+            settings.streams    = 8; // the talkers are deaf: the only streams are the listener's
+            settings.nearVoices = 8;
+            room.voice.SetCrowdSettings(settings);
+            const auto place = [&](double seconds) {
+                room.voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+                    for (size_t i = 0; i < room.talkers.size(); i++) {
+                        // Round the listener at a walk or a run, nearer and farther as they go.
+                        const double phase  = static_cast<double>(i) * 0.7;
+                        const double radius = 7.0 + 5.0 * std::sin(0.8 * seconds + phase * 2.3);
+                        const double angle  = phase + (i % 2 == 0 ? 0.4 : -0.3) * seconds;
+                        router.SetPlayerPosition(room.talkers[i]->Guid(), glm::vec3(static_cast<float>(radius * std::cos(angle)), 0.0f, static_cast<float>(radius * std::sin(angle))));
+                    }
+                });
+            };
+            place(0.0);
+
+            // Whole periods in 20ms, so that no voice shows in another's window.
+            const auto hz = [](size_t talker) {
+                return 300.0 + static_cast<double>(talker) * 100.0;
+            };
+            std::atomic<bool> stop {false};
+            const auto start     = std::chrono::steady_clock::now();
+            const auto elapsedMs = [start] {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            };
+            std::vector<std::thread> machines;
+            for (size_t machine = 0; machine < 4; machine++) {
+                machines.emplace_back([&, machine] {
+                    std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                    for (int next = 0; next < kFrames;) {
+                        for (; next < kFrames && next * 20 <= elapsedMs(); next++) {
+                            for (size_t i = machine; i < room.talkers.size(); i += 4) {
+                                VoiceCrowdTest::Note(hz(i), next, 1500.0, pcm.data());
+                                auto &talker          = *room.talkers[i];
+                                const auto packet     = talker.uplink.Encode(pcm.data());
+                                const uint16_t number = talker.sequence++;
+                                if (!packet.empty()) {
+                                    talker.transport.Send(number, packet);
+                                }
+                            }
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                });
+            }
+            std::vector<float> heard;
+            std::thread device([&] {
+                for (int64_t played = 0; !stop;) {
+                    for (const int64_t due = elapsedMs() * 48; due - played >= 480; played += 480) {
+                        std::vector<float> block(480, 0.0f);
+                        room.listener.streams.Render(480, Framework::Utils::Time::GetTime(), [&](uint64_t, const int16_t *pcm, uint32_t count, uint32_t offset) {
+                            for (uint32_t at = 0; at < count; at++) {
+                                block[offset + at] += pcm[at];
+                            }
+                        });
+                        heard.insert(heard.end(), block.begin(), block.end());
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            });
+
+            std::vector<int> alone(room.talkers.size(), -1);
+            room.PumpUntil([&] {
+                place(static_cast<double>(elapsedMs()) / 1000.0);
+                for (size_t i = 0; i < room.talkers.size(); i++) {
+                    const int now = room.voice.GetRelayRecipients(room.talkers[i]->Guid()).empty() ? 0 : 1;
+                    result.switches += alone[i] >= 0 && alone[i] != now ? 1 : 0;
+                    alone[i] = now;
+                }
+                return false;
+            }, kFrames * 20 - 200);
+            stop = true;
+            for (std::thread &machine : machines) {
+                machine.join();
+            }
+            device.join();
+
+            constexpr size_t kWindow = 960;
+            for (size_t i = 0; i < room.talkers.size(); i++) {
+                int gapMs = 0;
+                for (size_t at = kWindow * 100; at + kWindow <= heard.size(); at += kWindow) {
+                    const double amount = VoiceCrowdTest::Amount(std::vector<float>(heard.begin() + static_cast<std::ptrdiff_t>(at), heard.begin() + static_cast<std::ptrdiff_t>(at + kWindow)), hz(i));
+                    result.windows++;
+                    gapMs = amount < 500.0 ? gapMs + 20 : 0;
+                    result.missing += gapMs > 0 ? 1 : 0;
+                    result.longestMs = std::max(result.longestMs, gapMs);
+                }
+            }
+            printf("   %s: %d switches, %zu windows, %zu missing, longest %d ms\n", mixing ? "mixed" : "alone", result.switches, result.windows, result.missing, result.longestMs);
+            return result;
+        };
+        const Walk control = walk(false);
+        const Walk mixed   = walk(true);
+        GREATER(control.windows, size_t {8000});
+        GREATER(mixed.windows, size_t {8000});
+        GREATER(mixed.switches, 60);
+        LESSER(mixed.missing, mixed.windows / 12 + control.missing * 2);
+        LESSER(mixed.longestMs, 300 + control.longestMs * 2);
     });
 
     // More talkers than any limit there ever was, through the shipped server and client, most of them

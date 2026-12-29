@@ -231,8 +231,10 @@ namespace Framework::Voice {
             bool ready      = false; // for good, and from the start if nobody heard them before that
         };
         std::unordered_map<uint64_t, Followed> _followed;
-        // Gives the listeners of a group with somebody the mixer does not follow yet their voices one by
-        // one instead, in _tableScratch, until it does (kCrowdWarmUpMs).
+        // Those of them left out of their group until they are ready.
+        std::vector<uint64_t> _warming;
+        // Gives the listeners of a group whoever in it the mixer does not follow yet one by one instead,
+        // in _tableScratch, until it does (kCrowdWarmUpMs).
         void WarmUpCrowds(int64_t nowMs);
         CrowdTalkers _crowdTalkers;
         int64_t _crowdTalkersAtMs = 0;

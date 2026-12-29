@@ -45,6 +45,8 @@ namespace Framework::Voice {
         // (listener, talker) of each who was sent that talker alone until now and hears them in a group
         // from here on: the stream of theirs is over, and is told so.
         std::vector<std::pair<uint64_t, uint64_t>> absorbed;
+        // Talkers in no group yet, to be decoded all the same: they are about to be in one.
+        std::vector<uint64_t> warming;
         // When the plan was made: what arrived before it went out by the one before.
         int64_t atMs = 0;
     };
