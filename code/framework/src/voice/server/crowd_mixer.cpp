@@ -63,8 +63,9 @@ namespace Framework::Voice {
         }
     } // namespace
 
-    CrowdMixer::Mix::Mix() {
-        uplink.SetForMix(kMixComplexity);
+    CrowdMixer::Mix::Mix(uint32_t depth) {
+        // One voice's mixes, the small group's and the wider one's around it, are told apart.
+        uplink.SetForMix(kMixComplexity, depth % 2 != 0);
     }
 
     CrowdMixer::~CrowdMixer() {
@@ -212,7 +213,7 @@ namespace Framework::Voice {
             const CrowdGroup &group = plan->groups[i];
             auto &mix               = _mixes[{group.voice, group.depth}];
             if (mix == nullptr) {
-                mix = std::make_unique<Mix>();
+                mix = std::make_unique<Mix>(group.depth);
             }
             mix->voice   = group.voice;
             mix->planned = true;

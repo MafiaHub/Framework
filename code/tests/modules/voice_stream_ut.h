@@ -773,4 +773,52 @@ MODULE(voice_stream, {
         EQUALS(streams.Count(), static_cast<size_t>(0));
         EQUALS(streams.Totals().decoded, 0ull);
     });
+
+    // A crowd's mix goes out as one of its members (CrowdMixer), so one stream carries the frames of two
+    // encoders in turn. Decoded on top of what the mix had left behind, the member's own first frame came
+    // out several times too loud.
+    IT("does not burst when a stream goes from a mix to the voice alone", {
+        const auto speech = [](int64_t frame, int64_t shift, int divide, std::array<int16_t, Framework::Voice::kFrameSamples> &pcm) {
+            VoiceStreamTest::Voice(frame + shift, pcm.data());
+            for (int16_t &sample : pcm) {
+                sample = static_cast<int16_t>(sample / divide);
+            }
+        };
+        const auto level = [](const int16_t *pcm) {
+            double sum = 0.0;
+            for (uint32_t i = 0; i < Framework::Voice::kFrameSamples; i++) {
+                sum += static_cast<double>(pcm[i]) * pcm[i];
+            }
+            return std::sqrt(sum / Framework::Voice::kFrameSamples);
+        };
+        double worst = 0.0;
+        for (int start = 60; start < 100; start++) {
+            Framework::Voice::VoiceUplink own, crowd;
+            crowd.SetForMix(5);
+            // One hears the switch, the other the voice alone all along.
+            Framework::Voice::SpeakerStream switched, alone;
+            for (int frame = 0; frame < start + 15; frame++) {
+                const auto number = static_cast<uint16_t>(frame);
+                const int64_t now = 1000 + frame * 20;
+                std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                speech(frame, 0, 6, pcm);
+                const auto voice = own.Encode(pcm.data());
+                speech(frame, 31, 1, pcm);
+                const auto mix = crowd.Encode(pcm.data());
+                const auto sent = frame < start ? mix : voice;
+                switched.Push(number, sent.data(), static_cast<uint32_t>(sent.size()), now);
+                alone.Push(number, voice.data(), static_cast<uint32_t>(voice.size()), now);
+
+                std::array<int16_t, Framework::Voice::kFrameSamples> heard {}, wanted {};
+                switched.Pull(heard.data(), now + 10);
+                alone.Pull(wanted.data(), now + 10);
+                // Past the frames of the mix still in the buffer.
+                if (frame >= start + 3 && level(wanted.data()) > 100.0) {
+                    worst = std::max(worst, level(heard.data()) / level(wanted.data()));
+                }
+            }
+        }
+        printf("   loudest after a mix: %.2f\n", worst);
+        LESSER(worst, 1.5);
+    });
 });

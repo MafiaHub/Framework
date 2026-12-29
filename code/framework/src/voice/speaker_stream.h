@@ -93,11 +93,16 @@ namespace Framework::Voice {
         };
 
         void GoIdle();
+        // Before anything of this packet is decoded: the decoder starts anew when another encoder made it.
+        void FollowEncoder(const uint8_t *packet, uint32_t length);
         const Recent *FindRecent(uint32_t timestamp) const;
         bool Conceal(int16_t *out, uint32_t timestamp);
 
         JitterBuffer_ *_jitter = nullptr;
         OpusDecoder *_decoder  = nullptr;
+
+        // VoiceUplink::EncoderOf the last packet decoded.
+        uint8_t _encoder = 0;
 
         State _state = State::Idle;
         // The talker's 16-bit frame number, unwrapped: the newest seen.

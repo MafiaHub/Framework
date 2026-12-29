@@ -17,6 +17,13 @@ namespace Framework::Voice {
 
         // An Opus packet that is only its table-of-contents byte: a frame with nothing in it.
         constexpr uint8_t kPauseMarker[] = {0xF8};
+
+        // The low bits of the first byte say how the frames in a packet are framed; for code 3 the next
+        // byte is how many there are, with a bit for lengths of their own, which a single one has none of.
+        constexpr uint8_t kFramingMask = 0x03;
+        constexpr uint8_t kCounted     = 0x03;
+        constexpr uint8_t kOneFrame    = 0x01;
+        constexpr uint8_t kVariable    = 0x80;
     } // namespace
 
     VoiceUplink::VoiceUplink() {
@@ -50,11 +57,19 @@ namespace Framework::Voice {
         }
     }
 
-    void VoiceUplink::SetForMix(int complexity) {
+    void VoiceUplink::SetForMix(int complexity, bool second) {
+        _mixCount = second ? kOneFrame | kVariable : kOneFrame;
         if (_encoder != nullptr) {
             opus_encoder_ctl(_encoder, OPUS_SET_DTX(0));
             opus_encoder_ctl(_encoder, OPUS_SET_COMPLEXITY(complexity));
         }
+    }
+
+    uint8_t VoiceUplink::EncoderOf(const uint8_t *packet, uint32_t length) {
+        if (length <= kPauseMarkerBytes || (packet[0] & kFramingMask) != kCounted) {
+            return 0;
+        }
+        return (packet[1] & kVariable) != 0 ? 2 : 1;
     }
 
     std::span<const uint8_t> VoiceUplink::Encode(const int16_t *frame) {
@@ -62,7 +77,9 @@ namespace Framework::Voice {
             return {};
         }
 
-        const opus_int32 bytes = opus_encode(_encoder, frame, static_cast<int>(kFrameSamples), _packet.data(), static_cast<opus_int32>(_packet.size()));
+        // A mix's packet is coded one byte in, which leaves room for the count.
+        const size_t room      = _mixCount != 0 ? 1 : 0;
+        const opus_int32 bytes = opus_encode(_encoder, frame, static_cast<int>(kFrameSamples), _packet.data() + room, static_cast<opus_int32>(_packet.size() - room));
         if (bytes < 0) {
             return {};
         }
@@ -76,7 +93,11 @@ namespace Framework::Voice {
         }
 
         _audioSent = true;
-        return {_packet.data(), static_cast<size_t>(bytes)};
+        if (room != 0) {
+            _packet[0] = _packet[1] | kCounted;
+            _packet[1] = _mixCount;
+        }
+        return {_packet.data(), static_cast<size_t>(bytes) + room};
     }
 
     std::span<const uint8_t> VoiceUplink::Close() {

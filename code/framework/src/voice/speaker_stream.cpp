@@ -8,6 +8,8 @@
 
 #include "speaker_stream.h"
 
+#include "voice_uplink.h"
+
 #include <opus.h>
 #include <speex/speex_jitter.h>
 
@@ -166,9 +168,20 @@ namespace Framework::Voice {
         return nullptr;
     }
 
+    void SpeakerStream::FollowEncoder(const uint8_t *packet, uint32_t length) {
+        const uint8_t encoder = VoiceUplink::EncoderOf(packet, length);
+        if (encoder != _encoder) {
+            // What the other one left behind would be taken for this one's last frame, and a mix is
+            // louder than any voice in it: a burst several times too loud.
+            opus_decoder_ctl(_decoder, OPUS_RESET_STATE);
+            _encoder = encoder;
+        }
+    }
+
     bool SpeakerStream::Conceal(int16_t *out, uint32_t timestamp) {
         // The packet after the lost one carries a coarse copy of it.
         if (const Recent *next = FindRecent(timestamp + kFrameSamples)) {
+            FollowEncoder(next->data.data(), next->length);
             if (opus_decode(_decoder, next->data.data(), static_cast<opus_int32>(next->length), out, static_cast<int>(kFrameSamples), 1) == static_cast<int>(kFrameSamples)) {
                 _counters.recovered++;
                 return true;
@@ -228,6 +241,7 @@ namespace Framework::Voice {
             if (_hasPause && static_cast<int32_t>(packet.timestamp - _pauseAt) >= 0) {
                 _hasPause = false;
             }
+            FollowEncoder(_scratch.data(), static_cast<uint32_t>(packet.len));
             audio = opus_decode(_decoder, _scratch.data(), static_cast<opus_int32>(packet.len), out, static_cast<int>(kFrameSamples), 0) == static_cast<int>(kFrameSamples);
             if (audio) {
                 _counters.decoded++;

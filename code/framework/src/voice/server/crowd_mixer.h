@@ -112,7 +112,7 @@ namespace Framework::Voice {
         // One group's mix. Kept from plan to plan while the same voice speaks for a group as wide, so
         // the listeners' decoders follow one encoder.
         struct Mix {
-            Mix();
+            explicit Mix(uint32_t depth);
             VoiceUplink uplink;
             std::vector<std::pair<uint64_t, Talker *>> members; // sorted by guid
             // Members to bring in, or out, over the next frame rather than on a step.

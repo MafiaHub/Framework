@@ -318,7 +318,8 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   muted, another world) is never mixed for them. Whispers never are.
 - **A mix is an ordinary relay frame** of one member of its group, under that player's GUID and in
   step with their frame numbers: a client plays it like any voice. Sending anything else is a wire
-  change.
+  change. Its Opus packet says a mix's encoder made it (`VoiceUplink::EncoderOf`), and `SpeakerStream`
+  resets its decoder between encoders: without that, going from a mix to the voice alone is a burst.
 - **Who talks inside a mix is told apart from the audio** (`CrowdTalkers`, the `VoiceCrowdTalkers`
   RPC: changes only, ten times a second at most), and only to those the mix is sent to.
   `VoiceClient::IsSpeakerTalking` and `GetSpeakerLevel` answer for everyone, alone or in a mix; do
