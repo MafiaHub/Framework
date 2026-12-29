@@ -65,10 +65,12 @@ namespace Framework::Voice {
         struct SpeakerFilter {
             uint64_t speaker = 0;
             OcclusionFilter filter;
-            bool mixed = false; // whether this block had any of their audio
+            // Where on _played's clock the audio last put through it ended.
+            uint64_t end = UINT64_MAX;
         };
         std::vector<SpeakerFilter> _filters;
         std::vector<SpeakerFilter> _nextFilters;
+        uint64_t _played = 0; // samples rendered before this block
         std::mutex _publishedMutex;
         World _published;
 

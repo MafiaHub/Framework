@@ -49,11 +49,8 @@ namespace Framework::Voice {
             while (held != _filters.cend() && held->speaker < placement.speaker) {
                 ++held;
             }
-            // A change is faded in only for somebody heard in the last block. Anyone else starts
-            // as occluded as they are now: the first word from behind a wall, or after a pause in
-            // which the door was shut, must not come through clear.
-            const bool fading = held != _filters.cend() && held->speaker == placement.speaker && held->mixed;
-            _nextFilters.push_back({placement.speaker, fading ? held->filter : OcclusionFilter {.occlusion = placement.occlusion}});
+            const bool known = held != _filters.cend() && held->speaker == placement.speaker;
+            _nextFilters.push_back(known ? *held : SpeakerFilter {.speaker = placement.speaker});
         }
         _filters.swap(_nextFilters);
     }
@@ -84,11 +81,19 @@ namespace Framework::Voice {
             const SpeakerGain gain = ComputeGain(world.listener, it->position, it->range, fullVolumeFraction);
             if (gain.left > 0.0f || gain.right > 0.0f) {
                 SpeakerFilter &own = _filters[static_cast<size_t>(it - world.speakers.begin())];
+                // A change is faded in only while they are heard without a gap. After one, however
+                // short, they start as occluded as they are now: the first word from behind a
+                // wall, or after a pause in which the door was shut, must not come through clear.
+                if (own.end != _played + offset) {
+                    own.filter = {.occlusion = it->occlusion};
+                }
                 MixOccludedFrameInto(stereoOut + static_cast<size_t>(offset) * 2, pcm, count, gain, it->occlusion, own.filter);
-                own.mixed     = true;
+                own.end       = _played + offset + count;
                 mixedAnything = true;
             }
         });
+
+        _played += frameCount;
 
         if (mixedAnything) {
             LimitStereoBuffer(stereoOut, frameCount, _masterVolume.load(std::memory_order_relaxed));
