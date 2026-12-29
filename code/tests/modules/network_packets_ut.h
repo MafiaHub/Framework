@@ -433,8 +433,15 @@ MODULE(network_packets, {
             net.client.BroadcastRPC(message);
         }
         // All of them wait in the peer before any is handled, so what follows the flood is in the queue already.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (net.server.GetPeer()->GetReceiveBufferSize() < 500u && std::chrono::steady_clock::now() < deadline) {
+        // Connecting may have left something there too, so 500 can be one short of them all: until no more come.
+        const auto deadline  = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto lastCame        = std::chrono::steady_clock::now();
+        unsigned int waiting = 0;
+        while ((waiting < 500u || std::chrono::steady_clock::now() - lastCame < std::chrono::milliseconds(300)) && std::chrono::steady_clock::now() < deadline) {
+            if (const unsigned int now = net.server.GetPeer()->GetReceiveBufferSize(); now != waiting) {
+                waiting  = now;
+                lastCame = std::chrono::steady_clock::now();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         GREATEREQ(net.server.GetPeer()->GetReceiveBufferSize(), 500u);
