@@ -32,6 +32,10 @@ namespace Framework::Voice {
         // must not pile up and burst out the moment they come back into earshot.
         void Render(VoiceStreams &streams, float *stereoOut, uint32_t frameCount, int64_t nowMs);
 
+        // Forgets where everyone stood and what they were last heard through. Only while nothing
+        // renders: what is played after a stop is then never placed or faded in from before it.
+        void Reset();
+
         // Applied after mixing, before limiting. Clamped to [0, 4].
         void SetMasterVolume(float volume);
         float GetMasterVolume() const {

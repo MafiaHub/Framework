@@ -487,6 +487,12 @@ MODULE(voice_classroom, {
         const float silence = run(1, false);
         place(1.0f);
         const float afterPause = run(25, true);
+        // The device stops between two words, and the wall goes up before it starts again.
+        place(0.0f);
+        run(25, true);
+        mix.Reset();
+        place(1.0f);
+        const float afterStop = run(25, true);
 
         GREATER(clear, 0.05f);
         EQUALS(silence, 0.0f);
@@ -494,6 +500,8 @@ MODULE(voice_classroom, {
         LESSER(firstWord, clear / 5.0f);
         GREATER(afterPause, 0.0f);
         LESSER(afterPause, clear / 5.0f);
+        GREATER(afterStop, 0.0f);
+        LESSER(afterStop, clear / 5.0f);
     });
 
     IT("muffles the first word after a pause too short to leave a whole block silent", {

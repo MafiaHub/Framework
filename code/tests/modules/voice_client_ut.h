@@ -528,6 +528,36 @@ MODULE(voice_client, {
         LESSER(behind, clear / 2.0f);
     });
 
+    IT("takes over from an engine sink with the wall that went up meanwhile", {
+        VoiceTestDevices::playbackAvailable = true;
+        VoiceClientTest::World world;
+        EQUALS(world.Start(1, false), true);
+        Framework::Voice::VoiceClient &listener = world.Listener().voice;
+        const auto loudest                      = [] {
+            return std::max(VoiceTestDevices::peakLeft.load(), VoiceTestDevices::peakRight.load());
+        };
+
+        world.players[1]->position = glm::vec3(0.0f, 0.0f, -1.0f);
+        world.Talk(1, true);
+        world.PumpFor(300);
+        VoiceTestDevices::Reset();
+        world.PumpFor(1000);
+        const float clear = loudest();
+
+        listener.SetSink(&world.Listener().engine);
+        listener.SetSpeakerOcclusion(world.players[1]->Guid(), 1.0f);
+        world.PumpFor(200);
+        VoiceTestDevices::Reset();
+        listener.SetSink(nullptr);
+        // A game tick long enough for the sound card to ask for audio before the next one.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        world.PumpFor(1000);
+
+        GREATER(clear, 0.05f);
+        GREATEREQ(VoiceTestDevices::audibleBlocks.load(), 50ull);
+        LESSER(loudest(), clear / 2.0f);
+    });
+
     IT("tells an engine sink how occluded a speaker is, and forgets it once they are not placed", {
         VoiceClientTest::World world;
         EQUALS(world.Start(2, true), true);

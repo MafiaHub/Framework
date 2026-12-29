@@ -23,6 +23,11 @@ namespace Framework::Voice {
         std::swap(_published, _next);
     }
 
+    void SpatialMix::Reset() {
+        Publish({}, nullptr, 0);
+        _filters.clear();
+    }
+
     void SpatialMix::SetMasterVolume(float volume) {
         // std::clamp passes NaN through; keep the last good volume rather than silence the mix.
         if (!std::isfinite(volume)) {

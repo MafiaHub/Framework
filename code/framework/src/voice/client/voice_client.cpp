@@ -80,6 +80,7 @@ namespace Framework::Voice {
 
     void LocalVoiceSink::Stop() {
         _device.Stop();
+        _mix.Reset();
     }
 
     void LocalVoiceSink::Render(float *stereoOut, uint32_t frameCount, void *user) {
