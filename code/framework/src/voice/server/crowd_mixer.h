@@ -90,6 +90,7 @@ namespace Framework::Voice {
             uint32_t talkers = 0; // with a decoder
             uint64_t frames  = 0; // of mixed voice sent since the start, one per listener
             uint32_t tickUs  = 0; // what a frame of everything takes, lately
+            uint64_t ticks   = 0; // times 20ms of everything were mixed since the start
         };
         Stats GetStats() const;
 
@@ -199,5 +200,6 @@ namespace Framework::Voice {
         std::atomic<uint32_t> _talkerCount {0};
         std::atomic<uint64_t> _framesSent {0};
         std::atomic<uint32_t> _tickUs {0};
+        std::atomic<uint64_t> _ticks {0};
     };
 } // namespace Framework::Voice

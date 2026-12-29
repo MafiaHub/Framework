@@ -104,7 +104,7 @@ namespace Framework::Voice {
         _relayTableDirty     = false;
         _talkerStarted       = false;
         _relayTableBuiltAtMs = 0;
-        _mixedSinceMs.clear();
+        _followed.clear();
         _talking.clear();
         _lastFrame.clear();
         _talkingChanges.clear();
@@ -184,27 +184,28 @@ namespace Framework::Voice {
     }
 
     void VoiceServer::WarmUpCrowds(int64_t nowMs) {
-        std::unordered_map<uint64_t, int64_t> since;
+        const uint64_t tick = _mixer.GetStats().ticks;
+        std::unordered_map<uint64_t, Followed> followed;
         std::vector<uint64_t> audience;
         for (CrowdGroup &group : _crowdScratch) {
             std::ranges::sort(group.listeners);
             bool ready = true;
             for (const uint64_t member : group.members) {
-                const auto [at, added] = since.try_emplace(member, 0);
+                const auto [at, added] = followed.try_emplace(member, Followed {nowMs, tick, false});
+                Followed &state        = at->second;
                 if (added) {
-                    const auto known = _mixedSinceMs.find(member);
-                    if (known != _mixedSinceMs.end()) {
-                        at->second = known->second;
+                    if (const auto known = _followed.find(member); known != _followed.end()) {
+                        state = known->second;
                     }
                     else {
                         // Only _mutex's holder replaces _relayTable.
                         const auto route = _relayTable != nullptr ? _relayTable->find(member) : RouteTable::const_iterator {};
                         const auto last  = _lastFrame.find(member);
-                        const bool heard = _relayTable != nullptr && route != _relayTable->end() && !route->second.recipients.empty() && last != _lastFrame.end() && nowMs - last->second.atMs <= static_cast<int64_t>(kRelaySlotHoldMs);
-                        at->second       = heard ? nowMs : 0;
+                        state.ready      = _relayTable == nullptr || route == _relayTable->end() || route->second.recipients.empty() || last == _lastFrame.end() || nowMs - last->second.atMs > static_cast<int64_t>(kRelaySlotHoldMs);
                     }
+                    state.ready = state.ready || (nowMs - state.sinceMs >= static_cast<int64_t>(kCrowdWarmUpMs) && tick - state.tick >= kCrowdWarmUpFrames);
                 }
-                ready = ready && nowMs - at->second >= static_cast<int64_t>(kCrowdWarmUpMs);
+                ready = ready && state.ready;
             }
             if (ready) {
                 continue;
@@ -219,7 +220,7 @@ namespace Framework::Voice {
             }
             group.listeners.clear();
         }
-        _mixedSinceMs = std::move(since);
+        _followed = std::move(followed);
     }
 
     void VoiceServer::PublishRelayTable() {

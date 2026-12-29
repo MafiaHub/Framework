@@ -223,9 +223,13 @@ namespace Framework::Voice {
         VoiceRouter::RelayTable _tableScratch;
         std::vector<CrowdGroup> _crowdScratch;
         CrowdMixer _mixer;
-        // Talkers whose frames the mixer gets, and since when; 0 for one who had no listeners to miss
-        // them before that.
-        std::unordered_map<uint64_t, int64_t> _mixedSinceMs;
+        // Talkers whose frames the mixer gets, and since when, by the clock and by the mixer's own count.
+        struct Followed {
+            int64_t sinceMs = 0;
+            uint64_t tick   = 0;
+            bool ready      = false; // for good, and from the start if nobody heard them before that
+        };
+        std::unordered_map<uint64_t, Followed> _followed;
         // Gives the listeners of a group with somebody the mixer does not follow yet their voices one by
         // one instead, in _tableScratch, until it does (kCrowdWarmUpMs).
         void WarmUpCrowds(int64_t nowMs);

@@ -130,7 +130,7 @@ namespace Framework::Voice {
     }
 
     CrowdMixer::Stats CrowdMixer::GetStats() const {
-        return {_groupCount.load(std::memory_order_relaxed), _talkerCount.load(std::memory_order_relaxed), _framesSent.load(std::memory_order_relaxed), _tickUs.load(std::memory_order_relaxed)};
+        return {_groupCount.load(std::memory_order_relaxed), _talkerCount.load(std::memory_order_relaxed), _framesSent.load(std::memory_order_relaxed), _tickUs.load(std::memory_order_relaxed), _ticks.load(std::memory_order_relaxed)};
     }
 
     Framework::Utils::ForkJoinPool &CrowdMixer::Pool() {
@@ -506,6 +506,7 @@ namespace Framework::Voice {
         }
 
         SendAll(send);
+        _ticks.fetch_add(1, std::memory_order_relaxed);
         std::erase_if(_clocks, [](const auto &entry) {
             return !entry.second.inPlan;
         });

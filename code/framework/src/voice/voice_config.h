@@ -71,6 +71,9 @@ namespace Framework::Voice {
     // How long a crowd is mixed for nobody, its voices still relayed one by one, before anyone is sent
     // a mix: a decoder gathers a few frames before it plays, and that would be a hole in every voice.
     constexpr uint32_t kCrowdWarmUpMs = 200;
+    // And as many frames mixed in that time at least: on a server too busy to mix, nobody is moved to
+    // voices it does not have yet.
+    constexpr uint64_t kCrowdWarmUpFrames = 5;
 
     // How long the relay holds a listener's frames to send them together (RakVoice::
     // SetRelayBatching), instead of one datagram per talker per frame. Every frame pays up to this
