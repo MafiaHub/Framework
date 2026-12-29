@@ -266,7 +266,24 @@ namespace Framework::Voice {
         ClearPendingCapture();
     }
 
+    void VoiceClient::FollowConnection() {
+        if (_client == nullptr || _client->GetConnectionCount() == _connection) {
+            return;
+        }
+        _connection = _client->GetConnectionCount();
+        _inMix.clear();
+        _mixEndedAtMs.clear();
+        _preferenceSent = false;
+        _tierSent       = false;
+        _tierSentAtMs   = 0;
+        if (_sessionOpen && _server != _client->GetServerGuid()) {
+            CloseSession();
+        }
+        _server = MafiaNet::UNASSIGNED_RAKNET_GUID;
+    }
+
     void VoiceClient::UpdateSession() {
+        FollowConnection();
         const bool connected = _client->GetConnectionState() == Networking::PeerState::CONNECTED;
 
         if (!connected) {
@@ -825,6 +842,7 @@ namespace Framework::Voice {
     }
 
     void VoiceClient::OnCrowdTalkers(const Networking::RPC::VoiceCrowdTalkers &changes) {
+        FollowConnection();
         const int64_t nowMs = Utils::Time::GetTime();
         std::erase_if(_mixEndedAtMs, [nowMs](const auto &entry) {
             return nowMs - entry.second >= static_cast<int64_t>(kSpeakerTalkingHoldMs);

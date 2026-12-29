@@ -803,7 +803,13 @@ MODULE(voice_crowd, {
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 }
             });
+            // Through a dozen plans, and for as long as a slow machine takes to send something.
+            const uint64_t enough = sent + 40;
+            const auto limit      = std::chrono::steady_clock::now() + std::chrono::seconds(20);
             std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            while (sent < enough && std::chrono::steady_clock::now() < limit) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
             mixer.Stop();
             stopped = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(60));
@@ -1056,6 +1062,81 @@ MODULE(voice_crowd, {
         EQUALS(idle, 0);
     });
 
+    IT("tells of more people than one message holds in several, and leaves nobody out", {
+        Framework::Voice::CrowdTalkers talkers;
+        VoiceCrowdTest::Groups groups(1);
+        for (uint64_t player = 1; player <= 9000; player++) {
+            groups[0].members.push_back(player);
+        }
+        groups[0].voice     = 1;
+        groups[0].listeners = {20000};
+        std::set<uint64_t> known;
+        int messages      = 0;
+        const auto update = [&] {
+            talkers.Update(
+                groups,
+                [](uint64_t) {
+                    return true;
+                },
+                [&](uint64_t, Framework::Networking::RPC::VoiceCrowdTalkers &changes) {
+                    messages++;
+                    MafiaNet::BitStream bs;
+                    changes.Serialize(&bs, true);
+                    Framework::Networking::RPC::VoiceCrowdTalkers read;
+                    read.Serialize(&bs, false);
+                    for (const uint64_t player : read.gone) {
+                        known.erase(player);
+                    }
+                    for (const auto &mix : read.mixes) {
+                        known.insert(mix.voice);
+                        known.insert(mix.talkers.begin(), mix.talkers.end());
+                    }
+                });
+        };
+        update();
+        EQUALS(known.size(), size_t {9000});
+        groups.clear();
+        messages = 0;
+        update();
+        EQUALS(known.size(), size_t {0});
+        EQUALS(messages, 3);
+    });
+
+    IT("forgets who talked in a mix when the client is on a new connection, however quickly it came", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(1, true), true);
+        auto &listener = world.Listener();
+        Framework::Networking::RPC::VoiceCrowdTalkers changes;
+        changes.mixes = {{77, true, {78}}};
+        EQUALS(world.PumpUntil([&] {
+            listener.voice.OnCrowdTalkers(changes);
+            return listener.voice.IsSpeakerTalking(78);
+        }), true);
+
+        // Out and back in to the same server without one update of the voice client in between.
+        const auto port = world.server->GetPeer()->GetMyBoundAddress().GetPort();
+        EQUALS(static_cast<bool>(listener.client->Disconnect()), true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        bool connected      = false;
+        while (!connected && std::chrono::steady_clock::now() < deadline) {
+            if (listener.client->GetConnectionState() == Framework::Networking::PeerState::DISCONNECTED) {
+                static_cast<void>(listener.client->Connect("127.0.0.1", port, "", ""));
+            }
+            world.server->Update();
+            world.server->DrainPackets();
+            listener.client->Update();
+            connected = listener.client->GetConnectionState() == Framework::Networking::PeerState::CONNECTED;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        EQUALS(connected, true);
+        // What the new connection says first is kept, whether or not an update came before it.
+        changes.mixes = {{87, true, {88}}};
+        listener.voice.OnCrowdTalkers(changes);
+        listener.voice.Update();
+        EQUALS(listener.voice.IsSpeakerTalking(78), false);
+        EQUALS(listener.voice.IsSpeakerTalking(88), true);
+    });
+
     IT("reads a talkers message that is cut short, or claims more than it holds, without inventing anyone", {
         Framework::Networking::RPC::VoiceCrowdTalkers sent;
         sent.gone  = {1, 2, 3};
@@ -1066,8 +1147,17 @@ MODULE(voice_crowd, {
             MafiaNet::BitStream cut(whole.GetData(), bytes, true);
             Framework::Networking::RPC::VoiceCrowdTalkers read;
             read.Serialize(&cut, false);
-            LESSEREQ(read.gone.size(), 3u);
-            LESSEREQ(read.mixes.size(), 2u);
+            // Whatever was read is the start of what was sent.
+            const auto starts = [](const std::vector<uint64_t> &part, const std::vector<uint64_t> &all) {
+                return part.size() <= all.size() && std::equal(part.begin(), part.end(), all.begin());
+            };
+            EQUALS(starts(read.gone, sent.gone), true);
+            LESSEREQ(read.mixes.size(), sent.mixes.size());
+            for (size_t i = 0; i < std::min(read.mixes.size(), sent.mixes.size()); i++) {
+                EQUALS(read.mixes[i].voice, sent.mixes[i].voice);
+                EQUALS(read.mixes[i].voiceTalks, sent.mixes[i].voiceTalks);
+                EQUALS(starts(read.mixes[i].talkers, sent.mixes[i].talkers), true);
+            }
         }
         const std::array<unsigned char, 2> claims {0xFF, 0xFF};
         MafiaNet::BitStream lying(const_cast<unsigned char *>(claims.data()), 2, true);

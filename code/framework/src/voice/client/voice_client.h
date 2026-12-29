@@ -525,6 +525,10 @@ namespace Framework::Voice {
         // is not them.
         std::unordered_map<uint64_t, int64_t> _mixEndedAtMs;
         bool IsRestOfMix(uint64_t speaker, int64_t nowMs) const;
+        // The connection all of this was told on (NetworkClient::GetConnectionCount). One can end and the
+        // next begin between two updates: the server starts over then, and so does this.
+        uint32_t _connection = 0;
+        void FollowConnection();
         VoiceTransport _transport {_streams};
 
         // The microphone is read, denoised, encoded and sent on a thread of its own, woken as the

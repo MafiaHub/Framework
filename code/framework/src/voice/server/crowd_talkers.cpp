@@ -97,10 +97,19 @@ namespace Framework::Voice {
             std::ranges::sort(before);
             std::ranges::sort(now);
 
+            // In as many messages as it takes: what a message cannot hold would be lost for good.
+            constexpr size_t kMost = Changes::kMaxListed;
             Changes changes;
+            const auto flush = [&] {
+                send(listener.guid, changes);
+                changes = {};
+            };
             for (const Known &known : before) {
                 const auto still = std::ranges::lower_bound(now, known.player, {}, &Known::player);
                 if (still == now.end() || still->player != known.player) {
+                    if (changes.gone.size() == kMost) {
+                        flush();
+                    }
                     changes.gone.push_back(known.player);
                 }
             }
@@ -110,7 +119,10 @@ namespace Framework::Voice {
                 return std::pair(known.voice, known.player);
             });
             for (const Known &known : news) {
-                if (changes.mixes.empty() || changes.mixes.back().voice != known.voice) {
+                if (changes.mixes.empty() || changes.mixes.back().voice != known.voice || changes.mixes.back().talkers.size() == kMost) {
+                    if (changes.mixes.size() == kMost) {
+                        flush();
+                    }
                     const auto voice = std::ranges::lower_bound(now, known.voice, {}, &Known::player);
                     changes.mixes.push_back({known.voice, voice->talks, {}});
                 }
@@ -119,7 +131,7 @@ namespace Framework::Voice {
                 }
             }
             if (!changes.gone.empty() || !changes.mixes.empty()) {
-                send(listener.guid, changes);
+                flush();
             }
         }
         _mixes = std::move(mixes);
