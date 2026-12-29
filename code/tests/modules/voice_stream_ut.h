@@ -411,8 +411,22 @@ MODULE(voice_stream, {
         GREATER(speak(1000, 50), 45);
         const auto before = stream.GetCounters();
         GREATER(speak(500, 20), 16);
-        EQUALS(stream.GetCounters().late, before.late);
-        GREATER(stream.GetCounters().decoded - before.decoded, 16u);
+        LESSEREQ(stream.GetCounters().late, before.late + 1);
+        GREATER(stream.GetCounters().decoded - before.decoded, 15u);
+
+        // A stray packet is not that, not even several, each with newer ones around it: what waits to be
+        // played when one comes is played.
+        const auto playing = stream.GetCounters();
+        int played         = 0;
+        for (uint16_t i = 0; i < 10; i++, nowMs += Framework::Voice::kFrameMs) {
+            const auto packet = uplink.Encode(pcm.data());
+            stream.Push(static_cast<uint16_t>(520 + i), packet.data(), static_cast<uint32_t>(packet.size()), nowMs);
+            stream.Push(static_cast<uint16_t>(450 + i), packet.data(), static_cast<uint32_t>(packet.size()), nowMs);
+            played += stream.Pull(out.data(), nowMs) ? 1 : 0;
+        }
+        EQUALS(played, 10);
+        EQUALS(stream.GetCounters().decoded - playing.decoded, 10u);
+        EQUALS(stream.GetCounters().late - playing.late, 10u);
     });
 
     IT("comes back from a 400ms stall, and does not stay 400ms behind", {

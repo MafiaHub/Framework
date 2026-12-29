@@ -30,7 +30,8 @@ namespace Framework::Voice {
 
         // A frame numbered this far before the newest is not late, no connection reorders by half a
         // second: the talker's numbers went back. They stand still while a microphone is off, and a mix
-        // that goes out as that player (CrowdMixer) goes on meanwhile.
+        // that goes out as that player (CrowdMixer) goes on meanwhile. While something is playing it takes
+        // two such frames in a row, so that a stray packet stops nothing.
         constexpr int kRestartedFrames = 25;
     } // namespace
 
@@ -80,12 +81,21 @@ namespace Framework::Voice {
             const int16_t ahead = static_cast<int16_t>(sequence - _newestSequence);
             frame               = _newestFrame + static_cast<uint32_t>(static_cast<int32_t>(ahead));
             if (ahead < -kRestartedFrames && length > kPauseMarkerBytes) {
+                const auto since = static_cast<uint16_t>(sequence - _strayedSequence);
+                const bool again = _strayed && since > 0 && since <= kRestartedFrames;
+                _strayed         = true;
+                _strayedSequence = sequence;
+                if (_state != State::Idle && !again) {
+                    _counters.late++;
+                    return;
+                }
                 GoIdle();
                 _sequenced = false;
             }
         }
         if (!_sequenced || static_cast<int32_t>(frame - _newestFrame) > 0) {
             _sequenced      = true;
+            _strayed        = false;
             _newestSequence = sequence;
             _newestFrame    = frame;
         }

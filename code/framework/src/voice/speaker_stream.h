@@ -104,6 +104,9 @@ namespace Framework::Voice {
         bool _sequenced          = false;
         uint16_t _newestSequence = 0;
         uint32_t _newestFrame    = 0;
+        // The last frame numbered far before that one, with nothing newer since.
+        bool _strayed             = false;
+        uint16_t _strayedSequence = 0;
         // Where the talker's last pause marker says their silence begins.
         bool _hasPause    = false;
         uint32_t _pauseAt = 0;
