@@ -42,6 +42,11 @@ namespace Framework::Voice {
         // Of those who got a mix until now, (listener, voice) of each who is sent that voice alone from
         // here on, sorted: their stream goes on, and is not told that it ended.
         std::vector<std::pair<uint64_t, uint64_t>> relayed;
+        // (listener, talker) of each who was sent that talker alone until now and hears them in a group
+        // from here on: the stream of theirs is over, and is told so.
+        std::vector<std::pair<uint64_t, uint64_t>> absorbed;
+        // When the plan was made: what arrived before it went out by the one before.
+        int64_t atMs = 0;
     };
 
     // Turns each group of a crowd into one voice: decodes its members, once each however many hear
@@ -111,6 +116,10 @@ namespace Framework::Voice {
             std::vector<Talker *> joining, leaving;
             float gain     = 1.0f;
             uint64_t voice = 0;
+            // Who got it before the last plan, sorted. Somebody new to it waits out the frame that fades a
+            // member out: they may be new because that member is not for them to hear.
+            std::vector<uint64_t> listeners;
+            bool fading = false;
             std::vector<uint8_t> packet; // the relay frame to send, empty in silence
             bool planned = false;
         };
@@ -120,12 +129,13 @@ namespace Framework::Voice {
             CrowdPlan::Clock planned;
             uint16_t next = 0;
             bool started  = false;
+            bool speaking = false; // audio went out under it last frame
             bool inPlan   = false;
         };
 
         struct Outbox {
             uint64_t listener = 0;
-            std::vector<Mix *> mixes;
+            std::vector<std::pair<Mix *, bool>> mixes; // and whether the listener is new to it
         };
 
         struct Arrival {
@@ -142,6 +152,8 @@ namespace Framework::Voice {
         }
         void Follow(const CrowdPlan *plan, int64_t nowMs);
         void TakeArrivals(int64_t nowMs);
+        // Notes where the streams of CrowdPlan::absorbed end: after the newest frame taken so far.
+        void EndAbsorbed();
         uint16_t NumberFrame(uint64_t voice, VoiceClock &clock, int64_t nowMs) const;
         static void MixGroup(Mix &mix, uint16_t sequence);
         void SendAll(const Send &send);
@@ -172,6 +184,12 @@ namespace Framework::Voice {
         std::vector<Outbox> _outboxes;
         // Voices a listener no longer gets a mix of, to be told so: (listener, voice).
         std::vector<std::pair<uint64_t, uint64_t>> _ended;
+        struct Absorbed {
+            uint64_t listener = 0;
+            uint64_t talker   = 0;
+            uint16_t sequence = 0; // the first they are not sent alone
+        };
+        std::vector<Absorbed> _absorbed;
         std::vector<Talker *> _talkerList;
         std::vector<Mix *> _mixList;
         std::vector<uint16_t> _numbers;

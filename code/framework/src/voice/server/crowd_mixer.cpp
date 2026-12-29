@@ -20,6 +20,7 @@
 #include <cstring>
 #include <iterator>
 #include <span>
+#include <utility>
 
 namespace Framework::Voice {
     namespace {
@@ -98,6 +99,7 @@ namespace Framework::Voice {
         _following.reset();
         _outboxes.clear();
         _ended.clear();
+        _absorbed.clear();
         _mixes.clear();
         _clocks.clear();
         _talkers.clear();
@@ -178,7 +180,8 @@ namespace Framework::Voice {
             if (behind > kMaxBehindFrames) {
                 std::array<int16_t, kFrameSamples> nobody {};
                 for (auto &[guid, talker] : _talkers) {
-                    for (int64_t i = 0; i < std::min<int64_t>(behind, talker->stream.BufferedFrames()); i++) {
+                    const int64_t late = std::min<int64_t>(behind, talker->stream.BufferedFrames());
+                    for (int64_t i = 0; i < late; i++) {
                         talker->stream.Pull(nobody.data(), Utils::Time::GetTime());
                     }
                 }
@@ -198,7 +201,7 @@ namespace Framework::Voice {
         // What each listener got until now, to find the voices they lose.
         std::vector<std::pair<uint64_t, uint64_t>> before;
         for (const Outbox &outbox : _outboxes) {
-            for (const Mix *mix : outbox.mixes) {
+            for (const auto &[mix, isNew] : outbox.mixes) {
                 before.emplace_back(outbox.listener, mix->voice);
             }
         }
@@ -248,14 +251,16 @@ namespace Framework::Voice {
                 if (added) {
                     _outboxes.push_back({listener, {}});
                 }
-                _outboxes[at->second].mixes.push_back(mix.get());
+                _outboxes[at->second].mixes.emplace_back(mix.get(), !std::ranges::binary_search(mix->listeners, listener));
             }
+            mix->listeners = group.listeners;
+            std::ranges::sort(mix->listeners);
         }
 
         for (const auto &[listener, voice] : before) {
             const auto at      = outboxOf.find(listener);
-            const bool kept    = at != outboxOf.end() && std::ranges::any_of(_outboxes[at->second].mixes, [voice](const Mix *mix) {
-                return mix->voice == voice;
+            const bool kept    = at != outboxOf.end() && std::ranges::any_of(_outboxes[at->second].mixes, [voice](const auto &entry) {
+                return entry.first->voice == voice;
             });
             const bool relayed = plan != nullptr && std::ranges::binary_search(plan->relayed, std::pair(listener, voice));
             if (!kept && !relayed) {
@@ -293,7 +298,8 @@ namespace Framework::Voice {
             plan = _plan;
         }
 
-        if (plan != _following) {
+        const bool isNew = plan != _following;
+        if (isNew) {
             // Everyone in the outgoing plan was needed until this frame.
             for (auto &[key, mix] : _mixes) {
                 for (auto &[guid, talker] : mix->members) {
@@ -304,7 +310,12 @@ namespace Framework::Voice {
             Follow(_following.get(), nowMs);
         }
 
+        bool ending = isNew && _following != nullptr;
         for (const Arrival &arrival : _arrivalsTaken) {
+            if (ending && arrival.atMs >= _following->atMs) {
+                EndAbsorbed();
+                ending = false;
+            }
             const auto it = _talkers.find(arrival.talker);
             if (it == _talkers.end()) {
                 continue;
@@ -317,8 +328,20 @@ namespace Framework::Voice {
             }
             talker.stream.Push(arrival.sequence, _payloadsTaken.data() + arrival.offset, arrival.length, arrival.atMs);
         }
+        if (ending) {
+            EndAbsorbed();
+        }
         _arrivalsTaken.clear();
         _payloadsTaken.clear();
+    }
+
+    void CrowdMixer::EndAbsorbed() {
+        for (const auto &[listener, voice] : _following->absorbed) {
+            const auto talker = _talkers.find(voice);
+            if (talker != _talkers.end() && talker->second->heard) {
+                _absorbed.push_back({listener, voice, static_cast<uint16_t>(talker->second->sequence + 1)});
+            }
+        }
     }
 
     uint16_t CrowdMixer::NumberFrame(uint64_t voice, VoiceClock &clock, int64_t nowMs) const {
@@ -330,7 +353,10 @@ namespace Framework::Voice {
             last = {it->second->sequence, it->second->sequenceMs};
         }
         const auto expected = static_cast<uint16_t>(last.sequence + (nowMs - last.atMs) / kFrameMs);
-        if (!clock.started || std::abs(static_cast<int16_t>(expected - clock.next)) > kMaxNumberDrift) {
+        const int drift     = static_cast<int16_t>(expected - clock.next);
+        // Never back while the others in the mix are being heard: a player's own numbers stand still
+        // while their microphone is off, and all that followed would be taken for late.
+        if (!clock.started || drift > kMaxNumberDrift || (drift < -kMaxNumberDrift && !clock.speaking)) {
             clock.started = true;
             clock.next    = expected;
         }
@@ -357,6 +383,7 @@ namespace Framework::Voice {
         for (const Talker *talker : mix.leaving) {
             add(*talker, 1.0f, 0.0f);
         }
+        mix.fading = !mix.leaving.empty();
         mix.joining.clear();
         mix.leaving.clear();
 
@@ -419,12 +446,19 @@ namespace Framework::Voice {
             send(listener, marker.data(), static_cast<uint32_t>(marker.size()));
         }
         _ended.clear();
+        for (const auto &[listener, voice, sequence] : _absorbed) {
+            marker.clear();
+            AppendFrame(marker, voice, sequence, &kPauseMarker, sizeof(kPauseMarker));
+            send(listener, marker.data(), static_cast<uint32_t>(marker.size()));
+        }
+        _absorbed.clear();
 
         uint64_t frames = 0;
         _batch.assign({static_cast<uint8_t>(ID_RAKVOICE_RELAY_DATA), MafiaNet::RAKVOICE_RELAY_BATCH_VERSION});
-        for (const Outbox &outbox : _outboxes) {
-            for (const Mix *mix : outbox.mixes) {
-                if (mix->packet.empty()) {
+        for (Outbox &outbox : _outboxes) {
+            for (auto &[mix, isNew] : outbox.mixes) {
+                const bool withheld = std::exchange(isNew, false) && mix->fading;
+                if (mix->packet.empty() || withheld) {
                     continue;
                 }
                 const auto length = static_cast<uint16_t>(mix->packet.size());
@@ -463,6 +497,13 @@ namespace Framework::Voice {
         pool.Run(static_cast<uint32_t>(_mixList.size()), [&](uint32_t i, uint32_t) {
             MixGroup(*_mixList[i], _numbers[i]);
         });
+
+        for (auto &[voice, clock] : _clocks) {
+            clock.speaking = false;
+        }
+        for (const Mix *mix : _mixList) {
+            _clocks[mix->voice].speaking |= mix->packet.size() > MafiaNet::RAKVOICE_RELAY_HEADER_SIZE + kPauseMarkerBytes;
+        }
 
         SendAll(send);
         std::erase_if(_clocks, [](const auto &entry) {

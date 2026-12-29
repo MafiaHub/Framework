@@ -472,8 +472,11 @@ namespace {
             }
         });
 
+        bool valid = std::ranges::all_of(to, [](const Meter &meter) {
+            return meter.atUs != 0;
+        });
         for (FILE *process : processes) {
-            pclose(process);
+            valid = pclose(process) == 0 && valid;
         }
         std::array<std::array<double, 4>, kSpans> lag {}; // samples, and the worst process's p50, p99, max
         double bytes = 0, packets = 0, voices = 0, streams = 0, ageP50 = 0, ageP99 = 0;
@@ -497,10 +500,15 @@ namespace {
             streams += read[3];
             ageP50 = std::max(ageP50, read[4]);
             ageP99 = std::max(ageP99, read[5]);
+            valid = valid && !report.fail();
             report.close();
             std::filesystem::remove(path);
         }
 
+        if (!valid) {
+            std::fprintf(stderr, "A span was missed or a player process failed: nothing to report\n");
+            std::_Exit(1);
+        }
         std::printf("\n%d players %.1f apart, %d talking, crowds %s, %s\n", players, static_cast<double>(spacing), talkers, crowds ? "mixed" : "relayed", kbps > 0 ? (std::to_string(kbps) + " kbit/s per connection").c_str() : "no bandwidth limit");
         std::printf("%-8s | %8s %8s %8s %9s | %8s %8s | %9s %9s | %8s %8s\n", "", "lag p50", "p99", "max ms", "updates/s", "cpu", "busiest", "Mbit/s", "dgrams/s", "tick p50", "p99 ms");
         for (size_t span = 0; span < kSpans; span++) {
@@ -510,8 +518,8 @@ namespace {
                 const auto before = from[span].threads.find(thread);
                 busiest           = std::max(busiest, cpu - (before != from[span].threads.end() ? before->second : 0.0));
             }
-            std::printf("%-8s | %8.1f %8.1f %8.1f %9.0f | %8.2f %8.2f | %9.1f %9.0f | %8.2f %8.2f\n", span == 0 ? "silent" : "talking", lag[span][1], lag[span][2], lag[span][3], lag[span][0] / (kSpanMs / 1000.0),
-                (to[span].cpu - from[span].cpu) / seconds, busiest / seconds, static_cast<double>(to[span].bytes - from[span].bytes) * 8.0 / 1e6 / seconds, static_cast<double>(to[span].datagrams - from[span].datagrams) / seconds, Percentile(ticks[span], 0.5),
+            std::printf("%-8s | %8.1f %8.1f %8.1f %9.0f | %8.2f %8s | %9.1f %9.0f | %8.2f %8.2f\n", span == 0 ? "silent" : "talking", lag[span][1], lag[span][2], lag[span][3], lag[span][0] / (kSpanMs / 1000.0),
+                (to[span].cpu - from[span].cpu) / seconds, to[span].threads.empty() ? "n/a" : std::to_string(busiest / seconds).substr(0, 4).c_str(), static_cast<double>(to[span].bytes - from[span].bytes) * 8.0 / 1e6 / seconds, static_cast<double>(to[span].datagrams - from[span].datagrams) / seconds, Percentile(ticks[span], 0.5),
                 Percentile(ticks[span], 0.99));
         }
         const double seconds = kSpanMs / 1000.0;
@@ -593,7 +601,7 @@ int main(int argc, char **argv) {
         return RunPlayers(argv + 2);
     }
     if (argc > 1 && std::strcmp(argv[1], "--mixer") == 0) {
-        return RunMixer(argc > 2 ? static_cast<uint32_t>(std::atoi(argv[2])) : 200, argc > 3 ? static_cast<uint32_t>(std::atoi(argv[3])) : 56);
+        return RunMixer(argc > 2 ? static_cast<uint32_t>(std::max(1, std::atoi(argv[2]))) : 200, argc > 3 ? static_cast<uint32_t>(std::atoi(argv[3])) : 56);
     }
     const int players   = argc > 1 ? std::atoi(argv[1]) : 200;
     const float spacing = argc > 2 ? static_cast<float>(std::atof(argv[2])) : 1.0f;

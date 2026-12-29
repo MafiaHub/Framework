@@ -191,9 +191,11 @@ namespace VoiceCrowdTest {
         }
 
         // `relayed`: listeners whose lost voice Run sends them alone from here on.
-        void Plan(Groups groups, std::vector<std::pair<uint64_t, uint64_t>> relayed = {}) {
-            auto plan     = std::make_shared<Framework::Voice::CrowdPlan>();
-            plan->relayed = relayed;
+        void Plan(Groups groups, std::vector<std::pair<uint64_t, uint64_t>> relayed = {}, std::vector<std::pair<uint64_t, uint64_t>> absorbed = {}) {
+            auto plan      = std::make_shared<Framework::Voice::CrowdPlan>();
+            plan->relayed  = relayed;
+            plan->absorbed = std::move(absorbed);
+            plan->atMs     = NowMs();
             _relayed      = std::move(relayed);
             for (Framework::Voice::CrowdGroup &group : groups) {
                 std::ranges::sort(group.members);
@@ -675,6 +677,54 @@ MODULE(voice_crowd, {
         EQUALS(studio.mixer.GetStats().talkers, 0u);
     });
 
+    IT("ends the stream a talker had of their own when they go into a mix, with nothing made up", {
+        VoiceCrowdTest::Studio studio;
+        studio.Hearing(500);
+        studio.Plan({{1, 0, {1, 2}, {}}}, {{500, 1}, {500, 2}});
+        studio.Run(60, {1, 2});
+        const uint64_t concealed = studio.Hearing(500).streams.Totals().concealed;
+        studio.Plan({{1, 0, {1, 2}, {500}}}, {}, {{500, 2}});
+        studio.Run(50, {1, 2});
+        EQUALS(studio.Hearing(500).streams.Totals().concealed, concealed);
+        studio.Forget();
+        studio.Run(20, {1, 2});
+        EQUALS(studio.Hearing(500).heard.size(), 1u);
+    });
+
+    IT("lets nobody new to a mix hear the member it is letting go", {
+        VoiceCrowdTest::Studio studio;
+        studio.Hearing(500);
+        studio.Hearing(501);
+        studio.Plan({{1, 0, {1, 2, 3}, {500}}});
+        studio.Run(60, {3});
+        studio.Forget();
+        // 501 muted 3, which kept them out of the group until 3 left it.
+        studio.Plan({{1, 0, {1, 2}, {500, 501}}});
+        studio.Run(10, {3});
+        GREATER(studio.Hearing(500).payloads.front(), Framework::Voice::kPauseMarkerBytes);
+        for (const uint32_t bytes : studio.Hearing(501).payloads) {
+            LESSEREQ(bytes, Framework::Voice::kPauseMarkerBytes);
+        }
+    });
+
+    IT("does not go back in time when the player a mix goes out as opens their microphone again", {
+        VoiceCrowdTest::Studio studio;
+        studio.Hearing(500);
+        studio.Plan({{9, 0, {2, 3, 9}, {500}}});
+        studio.Run(30, {2, 3});
+        // Numbers that stood still while the others went on.
+        const std::array<uint8_t, 40> packet {0x78};
+        studio.mixer.Push(9, 2, packet.data(), packet.size(), studio.NowMs());
+        studio.Run(30, {2, 3});
+        const auto &frames = studio.Hearing(500).frames;
+        bool onwards       = true;
+        for (size_t i = 1; i < frames.size(); i++) {
+            onwards = onwards && static_cast<int16_t>(frames[i].second - frames[i - 1].second) > 0;
+        }
+        EQUALS(onwards, true);
+        EQUALS(studio.Hearing(500).streams.Totals().late, 0ull);
+    });
+
     IT("packs a listener's groups together, within what a datagram carries", {
         VoiceCrowdTest::Studio studio;
         studio.Hearing(500);
@@ -769,6 +819,7 @@ MODULE(voice_crowd, {
         settings.talkers    = 4;
         settings.streams    = 4;
         settings.nearVoices = 2;
+        settings.enabled    = false;
         room.voice.SetCrowdSettings(settings);
         const auto alone = [&room] {
             size_t count = 0;
@@ -790,6 +841,17 @@ MODULE(voice_crowd, {
         int64_t servedMs = 0;
         bool holes       = false;
         int64_t nextMs   = Framework::Utils::Time::GetTime();
+        // Everyone heard alone first: somebody who only starts has nothing to interrupt.
+        room.PumpUntil([&] {
+            if (Framework::Utils::Time::GetTime() >= nextMs) {
+                nextMs += 20;
+                sing();
+            }
+            return false;
+        }, 500);
+        EQUALS(alone(), room.talkers.size());
+        settings.enabled = true;
+        room.voice.SetCrowdSettings(settings);
         room.PumpUntil([&] {
             const int64_t nowMs = Framework::Utils::Time::GetTime();
             if (nowMs >= nextMs) {
@@ -814,6 +876,81 @@ MODULE(voice_crowd, {
         EQUALS(holes, false);
         GREATEREQ(servedMs - formedMs, static_cast<int64_t>(Framework::Voice::kCrowdWarmUpMs) - 20);
         LESSER(alone(), room.talkers.size());
+    });
+
+    IT("relays a talker the mixer has yet to follow one by one, though a crowd is mixed already", {
+        VoiceClassroomTest::Room room;
+        EQUALS(room.Start(12), true);
+        Framework::Voice::CrowdSettings settings;
+        settings.talkers    = 4;
+        settings.streams    = 4;
+        settings.nearVoices = 2;
+        room.voice.SetCrowdSettings(settings);
+        uint64_t late = 0;
+        const auto grouped = [&](bool served) {
+            return std::ranges::any_of(room.voice.GetCrowdGroups(), [&](const auto &group) {
+                return std::ranges::binary_search(group.members, late) == served && !group.listeners.empty();
+            });
+        };
+        int64_t nextMs  = Framework::Utils::Time::GetTime();
+        const auto pump = [&](const auto &until, int maxMs) {
+            return room.PumpUntil([&] {
+                if (Framework::Utils::Time::GetTime() >= nextMs) {
+                    nextMs += 20;
+                    std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                    for (size_t i = 0; i < room.talkers.size(); i++) {
+                        auto &talker = *room.talkers[i];
+                        VoiceCrowdTest::Note(400.0 + 60.0 * static_cast<double>(i), talker.sequence, 2000.0, pcm.data());
+                        const auto packet = talker.uplink.Encode(pcm.data());
+                        talker.transport.Send(talker.sequence++, packet);
+                    }
+                }
+                return until();
+            }, maxMs);
+        };
+        pump([&] {
+            for (const auto &group : room.voice.GetCrowdGroups()) {
+                late = group.listeners.empty() ? late : (group.members.front() == group.voice ? group.members.back() : group.members.front());
+            }
+            return late != 0;
+        }, 3000);
+        NEQUALS(late, uint64_t {0});
+        // Out of every group, but heard as far as before.
+        room.voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+            router.SetTierRange(Framework::Voice::VoiceTier::Whisper, 50.0f);
+            router.SetPlayerTier(late, Framework::Voice::VoiceTier::Whisper);
+        });
+        pump([&] {
+            return !grouped(true) && grouped(false) && !room.voice.GetRelayRecipients(late).empty();
+        }, 3000);
+        EQUALS(grouped(false), true);
+        EQUALS(room.voice.GetRelayRecipients(late).empty(), false);
+
+        room.voice.WithRouter([&](Framework::Voice::VoiceRouter &router) {
+            router.SetPlayerTier(late, Framework::Voice::VoiceTier::Normal);
+        });
+        int64_t followedMs = 0;
+        int64_t servedMs   = 0;
+        bool hole          = false;
+        pump([&] {
+            const auto groups = room.voice.GetCrowdGroups();
+            const bool member = std::ranges::any_of(groups, [&](const auto &group) {
+                return std::ranges::binary_search(group.members, late);
+            });
+            if (!member) {
+                return false;
+            }
+            followedMs = followedMs == 0 ? Framework::Utils::Time::GetTime() : followedMs;
+            if (grouped(true)) {
+                servedMs = Framework::Utils::Time::GetTime();
+                return true;
+            }
+            hole = hole || room.voice.GetRelayRecipients(late).empty();
+            return false;
+        }, 3000);
+        EQUALS(followedMs > 0 && servedMs > 0, true);
+        EQUALS(hole, false);
+        GREATEREQ(servedMs - followedMs, static_cast<int64_t>(Framework::Voice::kCrowdWarmUpMs) - 20);
     });
 
     // More talkers than any limit there ever was, through the shipped server and client, most of them

@@ -223,8 +223,12 @@ namespace Framework::Voice {
         VoiceRouter::RelayTable _tableScratch;
         std::vector<CrowdGroup> _crowdScratch;
         CrowdMixer _mixer;
-        // When the crowd there is now formed, 0 without one.
-        int64_t _crowdSinceMs = 0;
+        // Talkers whose frames the mixer gets, and since when; 0 for one who had no listeners to miss
+        // them before that.
+        std::unordered_map<uint64_t, int64_t> _mixedSinceMs;
+        // Gives the listeners of a group with somebody the mixer does not follow yet their voices one by
+        // one instead, in _tableScratch, until it does (kCrowdWarmUpMs).
+        void WarmUpCrowds(int64_t nowMs);
         // Someone started talking since the table was built; see PublishRelayTable.
         bool _talkerStarted = false;
         // Every player heard this session: the relay can only forward for a talker in the table,
