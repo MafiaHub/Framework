@@ -133,6 +133,7 @@ namespace Framework::Scripting {
          *
          * With a `slice`, it also returns once runtimes have had work for that long since it was called, for a caller
          * that has other things to look at between scripts; waiting with nothing to run still lasts until `deadline`.
+         * A runtime that is ready is run even if the slice was over before one could be.
          * Interrupt() ends either.
          */
         void RunUntil(std::chrono::steady_clock::time_point deadline, std::chrono::steady_clock::duration slice = std::chrono::steady_clock::duration::max());
@@ -359,8 +360,9 @@ namespace Framework::Scripting {
         // Hand the monitor every idle runtime's heap and collector totals.
         void SampleRuntimes();
 
-        // Run these runtimes' loops (null is the engine's own) until `stopAt`, unless script started or stopped resources.
-        void RunReady(const std::vector<ResourceRuntime *> &ready, uint64_t generation, std::chrono::steady_clock::time_point stopAt);
+        // Run these runtimes' loops (null is the engine's own) until `workEnd`, unless script started or stopped resources. The
+        // first one RunUntil() runs, while `ran` is false, may start until `stopAt`.
+        void RunReady(const std::vector<ResourceRuntime *> &ready, uint64_t generation, std::chrono::steady_clock::time_point workEnd, std::chrono::steady_clock::time_point stopAt, bool &ran);
 
         // Whether a tick has anything to run in `runtime`: a completion on its loop, a timer, immediate or callback
         // due, or a call into it whose queues wait for the tick. A runtime without is left alone, so an idle resource
