@@ -102,7 +102,7 @@ namespace Framework::Voice {
         OpusDecoder *_decoder  = nullptr;
 
         // VoiceUplink::EncoderOf the last packet decoded.
-        uint8_t _encoder = 0;
+        uint32_t _encoder = 0;
 
         State _state = State::Idle;
         // The talker's 16-bit frame number, unwrapped: the newest seen.

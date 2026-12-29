@@ -169,7 +169,7 @@ namespace Framework::Voice {
     }
 
     void SpeakerStream::FollowEncoder(const uint8_t *packet, uint32_t length) {
-        const uint8_t encoder = VoiceUplink::EncoderOf(packet, length);
+        const uint32_t encoder = VoiceUplink::EncoderOf(packet, length);
         if (encoder != _encoder) {
             // What the other one left behind would be taken for this one's last frame, and a mix is
             // louder than any voice in it: a burst several times too loud.

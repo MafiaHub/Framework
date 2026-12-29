@@ -64,8 +64,8 @@ namespace Framework::Voice {
     } // namespace
 
     CrowdMixer::Mix::Mix(uint32_t depth) {
-        // One voice's mixes, the small group's and the wider one's around it, are told apart.
-        uplink.SetForMix(kMixComplexity, depth % 2 != 0);
+        // One voice's mixes, the small group's and the wider ones around it, are told apart.
+        uplink.SetForMix(kMixComplexity, depth);
     }
 
     CrowdMixer::~CrowdMixer() {

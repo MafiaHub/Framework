@@ -13,6 +13,8 @@
 #include "voice/voice_uplink.h"
 #include "voice/voice_config.h"
 
+#include <opus.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -21,6 +23,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -791,7 +794,9 @@ MODULE(voice_stream, {
             }
             return std::sqrt(sum / Framework::Voice::kFrameSamples);
         };
-        double worst = 0.0;
+        double worst    = 0.0;
+        double quietest = 1e9;
+        int measured    = 0;
         for (int start = 60; start < 100; start++) {
             Framework::Voice::VoiceUplink own, crowd;
             crowd.SetForMix(5);
@@ -814,11 +819,69 @@ MODULE(voice_stream, {
                 alone.Pull(wanted.data(), now + 10);
                 // Past the frames of the mix still in the buffer.
                 if (frame >= start + 3 && level(wanted.data()) > 100.0) {
-                    worst = std::max(worst, level(heard.data()) / level(wanted.data()));
+                    const double ratio = level(heard.data()) / level(wanted.data());
+                    worst              = std::max(worst, ratio);
+                    // The decoder starts from nothing, and takes 80ms to be itself (Opus's own pre-roll).
+                    quietest = frame >= start + 7 ? std::min(quietest, ratio) : quietest;
+                    measured++;
                 }
             }
         }
         printf("   loudest after a mix: %.2f\n", worst);
         LESSER(worst, 1.5);
+        GREATER(measured, 300);
+        GREATER(quietest, 0.6);
+    });
+
+    IT("tells every mix that goes out as one player apart, in packets any decoder plays alike", {
+        const auto decoder = [] {
+            int error = 0;
+            return std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)>(opus_decoder_create(static_cast<opus_int32>(Framework::Voice::kSampleRate), 1, &error), &opus_decoder_destroy);
+        };
+        int mistaken  = 0;
+        int different = 0;
+        for (uint32_t encoder = 0; encoder <= 32; encoder++) {
+            Framework::Voice::VoiceUplink uplink;
+            if (encoder > 0) {
+                uplink.SetForMix(5, encoder - 1);
+            }
+            // One is given the packets as they are, the other the same frames as opus_encode makes them.
+            const auto asSent = decoder();
+            const auto plain  = decoder();
+            const auto play   = [](OpusDecoder &with, const std::vector<uint8_t> &packet, int lost) {
+                std::vector<int16_t> pcm(Framework::Voice::kFrameSamples);
+                const int samples = opus_decode(&with, packet.data(), static_cast<opus_int32>(packet.size()), pcm.data(), static_cast<int>(pcm.size()), lost);
+                pcm.resize(static_cast<size_t>(std::max(samples, 0)));
+                return pcm;
+            };
+            for (int frame = 0; frame < 30; frame++) {
+                std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                VoiceStreamTest::Voice(frame, pcm.data());
+                const auto encoded = uplink.Encode(pcm.data());
+                const std::vector<uint8_t> packet(encoded.begin(), encoded.end());
+                mistaken += Framework::Voice::VoiceUplink::EncoderOf(packet.data(), static_cast<uint32_t>(packet.size())) == encoder ? 0 : 1;
+
+                std::vector<uint8_t> bare = packet;
+                if (encoder > 0) {
+                    const bool padded = encoder > 2;
+                    bare.resize(packet.size() - (padded ? packet[2] : 0));
+                    bare.erase(bare.begin() + 1, bare.begin() + (padded ? 3 : 2));
+                    bare[0] &= 0xFC;
+                }
+                // Every fifth is lost, and rebuilt from the copy in the next.
+                if (frame % 5 == 4) {
+                    continue;
+                }
+                for (const int lost : {1, 0}) {
+                    if (lost == 1 && (frame == 0 || frame % 5 != 0)) {
+                        continue;
+                    }
+                    const auto heard = play(*asSent, packet, lost);
+                    different += heard.size() == Framework::Voice::kFrameSamples && heard == play(*plain, bare, lost) ? 0 : 1;
+                }
+            }
+        }
+        EQUALS(mistaken, 0);
+        EQUALS(different, 0);
     });
 });
