@@ -30,6 +30,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         static void GetVolumeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void SetHearingRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetHearingRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
+        static void SetSpeakerOcclusionCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
+        static void GetSpeakerOcclusionCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void SetTierCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetTierCallback(const v8::FunctionCallbackInfo<v8::Value> &args);

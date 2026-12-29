@@ -11,12 +11,17 @@
 #include "core_modules.h"
 
 #include <input/input.h>
+#include <networking/replication/client_entities.h>
+#include <networking/replication/replication_manager.h>
 #include <scripting/scripting_catalog.h>
 #include <utils/key_names.h>
 #include <voice/client/voice_client.h>
 
 #include <v8pp/convert.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -29,6 +34,33 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         // Null before the client is running, where setters no-op and getters report defaults.
         Framework::Voice::VoiceClient *Resolve() {
             return CoreModules::GetVoiceClient();
+        }
+
+        // The connection behind a player argument: a handle (anything with a numeric id) or a
+        // network id. False once it has thrown. `speaker` is 0 for an id that is nobody's avatar
+        // here, which is no error: they may have streamed out since the script looked.
+        bool ReadSpeaker(const v8::FunctionCallbackInfo<v8::Value> &args, const char *fn, uint64_t &speaker) {
+            v8::Isolate *isolate           = args.GetIsolate();
+            v8::Local<v8::Context> context = isolate->GetCurrentContext();
+            v8::Local<v8::Value> id        = args[0];
+            if (id->IsObject() && !id.As<v8::Object>()->Get(context, v8pp::to_v8(isolate, "id")).ToLocal(&id)) {
+                return false; // the getter threw
+            }
+
+            const double value = id->IsNumber() ? id->NumberValue(context).FromMaybe(-1.0) : -1.0;
+            if (!(value >= 0.0 && value <= 9007199254740991.0) || std::floor(value) != value) {
+                ThrowError(isolate, std::string(fn) + ": expected a Player or their network id");
+                return false;
+            }
+
+            speaker           = 0;
+            auto *replication = CoreModules::GetReplication();
+            if (replication != nullptr) {
+                const auto entity  = Framework::Networking::Replication::ClientEntities(*replication).Find(static_cast<Framework::Networking::Replication::EntityId>(value));
+                const auto *avatar = entity ? entity.try_get<Framework::Networking::Replication::Avatar>() : nullptr;
+                speaker            = avatar != nullptr ? static_cast<uint64_t>(avatar->player) : 0;
+            }
+            return true;
         }
 
         // The spellings scripts use for TransmitMode.
@@ -85,6 +117,35 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
     void Voice::GetHearingRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
         auto *voice = Resolve();
         args.GetReturnValue().Set(voice != nullptr ? voice->GetHearingRange() : 0.0f);
+    }
+
+    void Voice::SetSpeakerOcclusionCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
+        v8::Isolate *isolate = args.GetIsolate();
+        v8::HandleScope hs(isolate);
+
+        uint64_t speaker = 0;
+        if (!ReadSpeaker(args, "Voice.setSpeakerOcclusion", speaker)) {
+            return;
+        }
+        const double occlusion = args[1]->IsNumber() ? args[1]->NumberValue(isolate->GetCurrentContext()).FromMaybe(NAN) : NAN;
+        if (!std::isfinite(occlusion)) {
+            ThrowError(isolate, "Voice.setSpeakerOcclusion: expected (player, occlusion), occlusion from 0 to 1");
+            return;
+        }
+        if (auto *voice = Resolve()) {
+            voice->SetSpeakerOcclusion(speaker, static_cast<float>(std::clamp(occlusion, 0.0, 1.0)));
+        }
+    }
+
+    void Voice::GetSpeakerOcclusionCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
+        v8::HandleScope hs(args.GetIsolate());
+
+        uint64_t speaker = 0;
+        if (!ReadSpeaker(args, "Voice.getSpeakerOcclusion", speaker)) {
+            return;
+        }
+        auto *voice = Resolve();
+        args.GetReturnValue().Set(voice != nullptr ? voice->GetSpeakerOcclusion(speaker) : 0.0f);
     }
 
     void Voice::GetRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -291,6 +352,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         attach(voiceObj, "getVolume", &Voice::GetVolumeCallback);
         attach(voiceObj, "setHearingRange", &Voice::SetHearingRangeCallback);
         attach(voiceObj, "getHearingRange", &Voice::GetHearingRangeCallback);
+        attach(voiceObj, "setSpeakerOcclusion", &Voice::SetSpeakerOcclusionCallback);
+        attach(voiceObj, "getSpeakerOcclusion", &Voice::GetSpeakerOcclusionCallback);
         attach(voiceObj, "getRange", &Voice::GetRangeCallback);
         attach(voiceObj, "setTier", &Voice::SetTierCallback);
         attach(voiceObj, "getTier", &Voice::GetTierCallback);
@@ -322,6 +385,13 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setHearingRange", v8pp::metadata::docs("void", {v8pp::metadata::param("range", "number", false, "Audibility radius in world units; 0 removes the local limit.")},
                                                                                                  "Narrows how far this player hears others. Can only reduce the server's range, since a talker beyond it is never relayed.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getHearingRange", v8pp::metadata::docs("number", {}, "Reads the local hearing-range limit.", "Radius in world units, or 0 when the server's range applies unreduced.")));
+        metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setSpeakerOcclusion",
+            v8pp::metadata::docs("void",
+                {v8pp::metadata::param("player", "Player | number", false, "The player whose voice to muffle, or their network id."),
+                    v8pp::metadata::param("occlusion", "number", false, "How much stands between them and this player, from 0 (nothing) to 1 (muffled and quiet, as from the next room). Clamped to 0..1.")},
+                "Muffles one player's voice for this player only, as a wall between them would. The framework does not know the game's walls: work the value out from a line trace or from rooms, and set it again as either of them moves. A change is faded in. Lasts while the player is streamed in, and does nothing for one who is not.")));
+        metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getSpeakerOcclusion",
+            v8pp::metadata::docs("number", {v8pp::metadata::param("player", "Player | number", false, "Player to query, or their network id.")}, "Reads how muffled a player's voice is.", "From 0 to 1; 0 for a player who is not streamed in.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getRange", v8pp::metadata::docs("number", {}, "Reads the server's proximity range for talkers with no override of their own.", "Radius in world units.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setTier",
             v8pp::metadata::docs("void", {v8pp::metadata::param("tier", "number", false, "Voice tier: 0 whisper, 1 normal, 2 shout.")}, "Switches how far this player's voice carries. A request: the server paces it, decides the radius, and may move the player itself.")));

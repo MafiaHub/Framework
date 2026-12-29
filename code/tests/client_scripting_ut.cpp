@@ -30,6 +30,7 @@
 // The Node half of that file belongs to FrameworkTests: the two engines cannot share a process.
 #define FW_VALUE_CLASSES_NO_NODE
 #include "modules/value_classes_ut.h"
+#include "modules/voice_script_ut.h"
 #ifdef _WIN32
 #include "modules/keybinds_ut.h"
 #endif
@@ -1010,6 +1011,7 @@ int main() {
     Framework::Logging::GetInstance()->PauseLogging(true);
     UNIT_MODULE(client_scripting);
     UNIT_MODULE(fonts);
+    UNIT_MODULE(voice_script);
 #ifdef _WIN32
     UNIT_MODULE(keybinds);
 #endif
