@@ -540,6 +540,31 @@ MODULE(run_until, {
         GREATEREQ(TestManagerHelper::RecordedValue("spins") - before, 50);
     });
 
+    IT("runs a ready script on every call, though its slice was over before one could start", {
+        TestManagerHelper::Cleanup();
+        ResourceIsolationTest::WriteResource("busy", "let spins = 0; const spin = () => { __record('spins', ++spins); setImmediate(spin); }; spin();");
+        RunUntilTest::Rig rig;
+        EQUALS(rig.Start({"busy"}), true);
+        rig.engine.Tick();
+
+        // No slice at all stands for a thread that lost the processor for longer than its slice on the way in.
+        const int before   = TestManagerHelper::RecordedValue("spins");
+        const auto started = RunUntilTest::Clock::now();
+        for (int call = 0; call < 50; ++call) {
+            rig.engine.RunUntil(RunUntilTest::Clock::now() + std::chrono::seconds(2), std::chrono::milliseconds(0));
+        }
+        const int spins = TestManagerHelper::RecordedValue("spins") - before;
+        GREATEREQ(spins, 50);
+        // One each, and back: the slice still ends the call.
+        LESSEREQ(spins, 100);
+        EQUALS(RunUntilTest::Clock::now() - started < std::chrono::seconds(2), true);
+
+        // Not past the deadline, which is the tick's.
+        const int atDeadline = TestManagerHelper::RecordedValue("spins");
+        rig.engine.RunUntil(RunUntilTest::Clock::now(), std::chrono::milliseconds(0));
+        EQUALS(TestManagerHelper::RecordedValue("spins"), atDeadline);
+    });
+
     IT("comes back after its slice while runtimes have work, and waits out the deadline when they have none", {
         TestManagerHelper::Cleanup();
         ResourceIsolationTest::WriteResource("busy", R"(

@@ -599,6 +599,9 @@ namespace Framework::Scripting {
         // within the slice, and is the last. A caller that is interrupted before every call (a task posted while
         // it ran the last one) would otherwise run its runtimes only in its rounds.
         bool lastPass = false;
+        // Whether a runtime was run. The first is whatever the slice says: a thread that lost the processor on its
+        // way in may find it over already, and a call that runs nothing leaves scripts waiting for the next.
+        bool ran = false;
         // Which runtimes have work now: a completion on their loop, or a timer, immediate or callback due. Kept across
         // rounds.
         std::vector<ResourceRuntime *> due;
@@ -624,11 +627,11 @@ namespace Framework::Scripting {
                 WaitForWork(next);
                 continue;
             }
-            if (now >= workEnd) {
+            if (ran && now >= workEnd) {
                 cutShort = true;
                 break;
             }
-            RunReady(due, generation, workEnd);
+            RunReady(due, generation, workEnd, stopAt, ran);
             if (lastPass) {
                 break;
             }
@@ -681,7 +684,7 @@ namespace Framework::Scripting {
 
             // Wait only while nothing is ready; I/O is still picked up between rounds of a runtime that stays busy.
             const bool idle = due.empty() && !lastPass;
-            if (!due.empty() && now >= workEnd) {
+            if (ran && !due.empty() && now >= workEnd) {
                 cutShort = true;
                 break;
             }
@@ -733,7 +736,7 @@ namespace Framework::Scripting {
                     }
                 }
             }
-            RunReady(due, generation, workEnd);
+            RunReady(due, generation, workEnd, stopAt, ran);
             if (lastPass) {
                 break;
             }
@@ -746,7 +749,7 @@ namespace Framework::Scripting {
         }
     }
 
-    void NodeEngine::RunReady(const std::vector<ResourceRuntime *> &ready, uint64_t generation, std::chrono::steady_clock::time_point stopAt) {
+    void NodeEngine::RunReady(const std::vector<ResourceRuntime *> &ready, uint64_t generation, std::chrono::steady_clock::time_point workEnd, std::chrono::steady_clock::time_point stopAt, bool &ran) {
         if (ready.empty()) {
             return;
         }
@@ -758,11 +761,12 @@ namespace Framework::Scripting {
                 return;
             }
             // Script started or stopped resources: whatever is still ready is found on the next pass.
-            if (generation != _runtimesGeneration || std::chrono::steady_clock::now() >= stopAt) {
+            if (generation != _runtimesGeneration || std::chrono::steady_clock::now() >= (ran ? workEnd : stopAt)) {
                 break;
             }
             NodeRuntime &runtime = entry != nullptr ? *entry->runtime : *_runtime;
             if ((entry == nullptr || !entry->exited) && !runtime.GetIsolate()->IsInUse()) {
+                ran = true;
                 FW_PROFILE_SCOPE_N("Scripting::RunLoop");
                 FW_PROFILE_TEXT(runtime.GetName().c_str(), runtime.GetName().size());
                 // Charged as the tick's own loop run is. A busy loop runs many times a tick, so the charge is read back
