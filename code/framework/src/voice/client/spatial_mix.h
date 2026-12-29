@@ -45,6 +45,9 @@ namespace Framework::Voice {
         }
 
       private:
+        // Lines _filters up with the speakers of _rendering, each keeping their own.
+        void CarryFilters();
+
         struct World {
             ListenerTransform listener;
             // Sorted by speaker.
@@ -57,6 +60,15 @@ namespace Framework::Voice {
         // however long a block takes.
         World _next;
         World _rendering;
+        // The device thread's too: the filter of everyone in _rendering, in the same order, and
+        // the list the next block's is put together in.
+        struct SpeakerFilter {
+            uint64_t speaker = 0;
+            OcclusionFilter filter;
+            bool mixed = false; // whether this block had any of their audio
+        };
+        std::vector<SpeakerFilter> _filters;
+        std::vector<SpeakerFilter> _nextFilters;
         std::mutex _publishedMutex;
         World _published;
 

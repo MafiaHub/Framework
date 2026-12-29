@@ -174,6 +174,7 @@ namespace Framework::Voice {
         _sink     = nullptr;
         _source   = nullptr;
         _placements.clear();
+        _speakerOcclusion.clear();
         _speakerRanges.clear();
         _speakerTiers.clear();
         _published.clear();
@@ -227,6 +228,7 @@ namespace Framework::Voice {
 
         // The same peer GUID may be a different player on the next server.
         _placements.clear();
+        _speakerOcclusion.clear();
         _speakerRanges.clear();
         _speakerTiers.clear();
 
@@ -801,7 +803,8 @@ namespace Framework::Voice {
             }
 
             _published.push_back(it->second.placement);
-            _published.back().range = ResolveRange(heard.speaker);
+            _published.back().range     = ResolveRange(heard.speaker);
+            _published.back().occlusion = GetSpeakerOcclusion(heard.speaker);
         }
 
         // Without a listener every gain is computed against the origin, so a mod that forgot
@@ -852,6 +855,10 @@ namespace Framework::Voice {
             // unplaced and goes with their silence.
             it = _placements.erase(it);
         }
+
+        std::erase_if(_speakerOcclusion, [this](const auto &occluded) {
+            return !_placements.contains(occluded.first);
+        });
     }
 
     bool VoiceClient::IsSelf(uint64_t speaker) const {
@@ -899,6 +906,25 @@ namespace Framework::Voice {
         else {
             _speakerTiers.erase(speaker);
         }
+    }
+
+    void VoiceClient::SetSpeakerOcclusion(uint64_t speaker, float occlusion) {
+        // std::clamp passes NaN through, and one in the filter would stay there.
+        if (speaker == 0 || !std::isfinite(occlusion)) {
+            return;
+        }
+
+        if (occlusion > 0.0f) {
+            _speakerOcclusion[speaker] = std::min(occlusion, 1.0f);
+        }
+        else {
+            _speakerOcclusion.erase(speaker);
+        }
+    }
+
+    float VoiceClient::GetSpeakerOcclusion(uint64_t speaker) const {
+        const auto it = _speakerOcclusion.find(speaker);
+        return it != _speakerOcclusion.end() ? it->second : 0.0f;
     }
 
     VoiceTier VoiceClient::GetSpeakerTier(uint64_t speaker) const {
@@ -967,6 +993,7 @@ namespace Framework::Voice {
 
     void VoiceClient::RemoveSpeaker(uint64_t speaker) {
         _placements.erase(speaker);
+        _speakerOcclusion.erase(speaker);
         _speakerRanges.erase(speaker);
         _speakerTiers.erase(speaker);
 

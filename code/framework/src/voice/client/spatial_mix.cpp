@@ -42,6 +42,22 @@ namespace Framework::Voice {
         _fullVolumeFraction.store(std::clamp(fraction, 0.0001f, 1.0f), std::memory_order_relaxed);
     }
 
+    void SpatialMix::CarryFilters() {
+        _nextFilters.clear();
+        auto held = _filters.cbegin();
+        for (const SpeakerPlacement &placement : _rendering.speakers) {
+            while (held != _filters.cend() && held->speaker < placement.speaker) {
+                ++held;
+            }
+            // A change is faded in only for somebody heard in the last block. Anyone else starts
+            // as occluded as they are now: the first word from behind a wall, or after a pause in
+            // which the door was shut, must not come through clear.
+            const bool fading = held != _filters.cend() && held->speaker == placement.speaker && held->mixed;
+            _nextFilters.push_back({placement.speaker, fading ? held->filter : OcclusionFilter {.occlusion = placement.occlusion}});
+        }
+        _filters.swap(_nextFilters);
+    }
+
     void SpatialMix::Render(VoiceStreams &streams, float *stereoOut, uint32_t frameCount, int64_t nowMs) {
         {
             // A copy into storage this thread keeps, which allocates only when more speakers are
@@ -51,6 +67,7 @@ namespace Framework::Voice {
             _rendering.speakers.assign(_published.speakers.begin(), _published.speakers.end());
         }
         const World &world = _rendering;
+        CarryFilters();
 
         // Read once per block so every speaker in it is mixed against the same curve.
         const float fullVolumeFraction = _fullVolumeFraction.load(std::memory_order_relaxed);
@@ -66,7 +83,9 @@ namespace Framework::Voice {
 
             const SpeakerGain gain = ComputeGain(world.listener, it->position, it->range, fullVolumeFraction);
             if (gain.left > 0.0f || gain.right > 0.0f) {
-                MixFrameInto(stereoOut + static_cast<size_t>(offset) * 2, pcm, count, gain);
+                SpeakerFilter &own = _filters[static_cast<size_t>(it - world.speakers.begin())];
+                MixOccludedFrameInto(stereoOut + static_cast<size_t>(offset) * 2, pcm, count, gain, it->occlusion, own.filter);
+                own.mixed     = true;
                 mixedAnything = true;
             }
         });

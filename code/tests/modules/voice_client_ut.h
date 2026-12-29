@@ -19,9 +19,11 @@
 #include <glm/glm.hpp>
 #include <mafianet/types.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <thread>
@@ -74,6 +76,7 @@ namespace VoiceClientTest {
         std::unordered_map<uint64_t, int64_t> samples;
         std::unordered_map<uint64_t, int> released;
         std::unordered_map<uint64_t, glm::vec3> placed;
+        std::unordered_map<uint64_t, float> occlusion;
         bool wholeFrames = true;
         // The client this engine belongs to, which it asks about the speaker it is handed, as an
         // engine that drives a mouth from the same callback would.
@@ -111,8 +114,10 @@ namespace VoiceClientTest {
         }
         void PublishWorld(const Framework::Voice::ListenerTransform &, const Framework::Voice::SpeakerPlacement *speakers, size_t count) override {
             placed.clear();
+            occlusion.clear();
             for (size_t i = 0; i < count; i++) {
-                placed[speakers[i].speaker] = speakers[i].position;
+                placed[speakers[i].speaker]    = speakers[i].position;
+                occlusion[speakers[i].speaker] = speakers[i].occlusion;
             }
         }
 
@@ -489,6 +494,67 @@ MODULE(voice_client, {
         const uint64_t audible = VoiceTestDevices::audibleBlocks;
         GREATEREQ(blocks, 80ull);
         GREATEREQ(audible * 100, blocks * 95);
+    });
+
+    IT("muffles a speaker behind a wall, and clears them once it is gone", {
+        VoiceTestDevices::playbackAvailable = true;
+        VoiceClientTest::World world;
+        EQUALS(world.Start(1, false), true);
+        const uint64_t speaker                  = world.players[1]->Guid();
+        Framework::Voice::VoiceClient &listener = world.Listener().voice;
+        const auto loudest                      = [] {
+            return std::max(VoiceTestDevices::peakLeft.load(), VoiceTestDevices::peakRight.load());
+        };
+
+        // Within arm's reach: how loud they are is the wall's doing, not the distance's.
+        world.players[1]->position = glm::vec3(0.0f, 0.0f, -1.0f);
+        world.PumpFor(50);
+        listener.SetSpeakerOcclusion(speaker, 1.0f);
+        VoiceTestDevices::Reset();
+        world.Talk(1, true);
+        world.PumpFor(1200);
+        const float behind     = loudest();
+        const uint64_t audible = VoiceTestDevices::audibleBlocks;
+
+        listener.SetSpeakerOcclusion(speaker, 0.0f);
+        world.PumpFor(300);
+        VoiceTestDevices::Reset();
+        world.PumpFor(1000);
+        const float clear = loudest();
+
+        // Heard through the wall, but a good deal less than without it.
+        GREATEREQ(audible, 50ull);
+        GREATER(clear, 0.05f);
+        LESSER(behind, clear / 2.0f);
+    });
+
+    IT("tells an engine sink how occluded a speaker is, and forgets it once they are not placed", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(2, true), true);
+        const uint64_t speaker                  = world.players[1]->Guid();
+        Framework::Voice::VoiceClient &listener = world.Listener().voice;
+        VoiceClientTest::Engine &engine         = world.Listener().engine;
+
+        listener.SetSpeakerOcclusion(speaker, 0.5f);
+        world.EveryoneTalks(true);
+        world.PumpFor(600);
+        EQUALS(engine.occlusion.count(speaker), static_cast<size_t>(1));
+        EQUALS(engine.occlusion[speaker], 0.5f);
+        EQUALS(engine.occlusion[world.players[2]->Guid()], 0.0f);
+
+        // Out of the range a script may ask for, and not a number at all.
+        listener.SetSpeakerOcclusion(speaker, 7.0f);
+        EQUALS(listener.GetSpeakerOcclusion(speaker), 1.0f);
+        listener.SetSpeakerOcclusion(speaker, std::numeric_limits<float>::quiet_NaN());
+        EQUALS(listener.GetSpeakerOcclusion(speaker), 1.0f);
+
+        // Streamed out and back in: whatever stood between them then may not now.
+        world.placeSpeakers = false;
+        world.Pump();
+        world.placeSpeakers = true;
+        world.PumpFor(100);
+        EQUALS(listener.GetSpeakerOcclusion(speaker), 0.0f);
+        EQUALS(engine.occlusion[speaker], 0.0f);
     });
 
     IT("lets an engine sink ask about the speaker it is being handed", {

@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -435,6 +436,63 @@ MODULE(voice_classroom, {
         EQUALS(streams.Count(), static_cast<size_t>(3));
         LESSEREQ(streams.Totals().late, 0ull);
         GREATEREQ(streams.Totals().decoded, static_cast<uint64_t>(3 * 95));
+    });
+
+    IT("muffles an occluded speaker from the first word, and from the first one after a pause", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::SpatialMix mix;
+        Framework::Voice::VoiceUplink uplink;
+        int64_t _now       = 1000;
+        uint16_t _sequence = 0;
+        int64_t _sample    = 0;
+        const auto place   = [&](float occlusion) {
+            const Framework::Voice::SpeakerPlacement placed {7, glm::vec3(0, 0, -1), 15.0f, occlusion};
+            mix.Publish({}, &placed, 1);
+        };
+        // Runs 20ms at a time and returns the loudest sample there was. The note is steady, so
+        // that how loud it is depends on nothing but the occlusion.
+        const auto run = [&](int frames, bool talking) {
+            float loudest = 0.0f;
+            for (int frame = 0; frame < frames; frame++) {
+                if (talking) {
+                    std::array<int16_t, Framework::Voice::kFrameSamples> pcm {};
+                    for (int16_t &sample : pcm) {
+                        sample = static_cast<int16_t>(12000.0 * std::sin(6.283185307 * 1000.0 * static_cast<double>(_sample++) / Framework::Voice::kSampleRate));
+                    }
+                    const auto packet = uplink.Encode(pcm.data());
+                    streams.Push(7, _sequence++, packet.data(), static_cast<uint32_t>(packet.size()), _now);
+                }
+                else if (frame == 0) {
+                    const auto marker = uplink.Close();
+                    streams.Push(7, _sequence++, marker.data(), static_cast<uint32_t>(marker.size()), _now);
+                }
+                std::array<float, Framework::Voice::kFrameSamples * 2> out {};
+                mix.Render(streams, out.data(), Framework::Voice::kFrameSamples, _now + 7);
+                for (const float sample : out) {
+                    loudest = std::max(loudest, std::abs(sample));
+                }
+                _now += 20;
+            }
+            return loudest;
+        };
+
+        place(1.0f);
+        const float firstWord = run(25, true);
+        // The wall goes, and stands again before they next say anything.
+        place(0.0f);
+        run(25, true);
+        const float clear = run(25, true);
+        run(25, false);
+        const float silence = run(1, false);
+        place(1.0f);
+        const float afterPause = run(25, true);
+
+        GREATER(clear, 0.05f);
+        EQUALS(silence, 0.0f);
+        GREATER(firstWord, 0.0f);
+        LESSER(firstWord, clear / 5.0f);
+        GREATER(afterPause, 0.0f);
+        LESSER(afterPause, clear / 5.0f);
     });
 
     IT("mixes against the world as it was published, while the game publishes the next ones", {

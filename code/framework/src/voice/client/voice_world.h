@@ -37,5 +37,8 @@ namespace Framework::Voice {
         uint64_t speaker = 0;
         glm::vec3 position {0.0f};
         float range = kDefaultProximityRange;
+        // How much stands between them and the listener, 0 (nothing) to 1. Never derived here:
+        // only the game knows its walls (VoiceClient::SetSpeakerOcclusion).
+        float occlusion = 0.0f;
     };
 } // namespace Framework::Voice
