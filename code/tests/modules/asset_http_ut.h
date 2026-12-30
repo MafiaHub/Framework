@@ -62,7 +62,7 @@ namespace AssetHttpTest {
         uint64_t bytesDone  = 0;
         uint64_t bytesTotal = 0;
 
-        explicit Fixture(const std::string &serveDir = "", bool shareWithNetwork = false, size_t maxTransfers = 8) {
+        explicit Fixture(const std::string &serveDir = "", bool shareWithNetwork = false, size_t maxTransfers = 8, const std::string &originSecret = "") {
             std::mt19937 random(static_cast<unsigned int>(std::chrono::steady_clock::now().time_since_epoch().count()));
             root    = std::filesystem::temp_directory_path() / ("fw_asset_http_" + std::to_string(random()));
             staging = root / "staging";
@@ -71,6 +71,10 @@ namespace AssetHttpTest {
             std::filesystem::create_directories(cache);
             if (!serveDir.empty()) {
                 std::filesystem::create_directories(root / serveDir / "files");
+            }
+            if (!originSecret.empty()) {
+                // As the server instance does: workers for the cache beside the peers'.
+                webServer.SetWorkerCount(8 + Framework::Integrations::Server::AssetFileServer::kMaxOriginTransfers);
             }
             for (int attempt = 0; attempt < 8 && port == 0; ++attempt) {
                 const int32_t candidate = 42000 + static_cast<int32_t>(random() % 20000);
@@ -90,7 +94,7 @@ namespace AssetHttpTest {
                 }
             }
             Framework::CoreModules::SetWebserver(&webServer);
-            files.Register(maxTransfers);
+            files.Register(maxTransfers, originSecret);
             token = files.Grant(kPeer);
             downloader.SetRetryPolicy(FastRetries());
         }
@@ -713,6 +717,109 @@ MODULE(asset_http, {
         held.Release();
         // The holder's slot lingers for its next file, but as spare capacity: the one in line is served.
         EQUALS(fixture.Status("/files/small.fwpak"), 200);
+    });
+
+    IT("lets a cache with the origin secret fetch files, by range too, and keep them", {
+        const std::string secret = "an-origin-secret";
+        AssetHttpTest::Fixture fixture("", false, 8, secret);
+        std::unordered_map<std::string, std::filesystem::path> published;
+        fixture.Stage("map.0123456789abcdef.fwpak", "package bytes", published);
+        fixture.files.Publish(published);
+
+        httplib::Client client(fixture.Origin());
+        const httplib::Headers origin = {{Framework::Integrations::Server::AssetFileServer::kTokenHeader, secret}};
+        const auto whole = client.Get("/files/map.0123456789abcdef.fwpak", origin);
+        EQUALS(whole->status, 200);
+        EQUALS(whole->body == "package bytes", true);
+        EQUALS(whole->get_header_value("Cache-Control") == "public, max-age=31536000, immutable", true);
+
+        auto ranged = origin;
+        ranged.emplace("Range", "bytes=8-12");
+        const auto part = client.Get("/files/map.0123456789abcdef.fwpak", ranged);
+        EQUALS(part->status, 206);
+        EQUALS(part->body == "bytes", true);
+
+        const auto list = client.Get("/files/map.0123456789abcdef.fwpak.chunks", origin);
+        EQUALS(list->status, 200);
+        EQUALS(list->get_header_value("Cache-Control").empty(), false);
+        // The URL of a version that is gone answers nothing a cache may keep.
+        const auto gone = client.Get("/files/map.fedcba9876543210.fwpak", origin);
+        EQUALS(gone->status, 404);
+        EQUALS(gone->get_header_value("Cache-Control") == "no-store", true);
+    });
+
+    IT("keeps players' answers and refusals out of caches, and the origin secret off by default", {
+        AssetHttpTest::Fixture fixture;
+        std::unordered_map<std::string, std::filesystem::path> published;
+        fixture.Stage("map.0123456789abcdef.fwpak", "package bytes", published);
+        fixture.files.Publish(published);
+
+        httplib::Client client(fixture.Origin());
+        const auto player = client.Get("/files/map.0123456789abcdef.fwpak", fixture.Authorized());
+        EQUALS(player->status, 200);
+        EQUALS(player->has_header("Cache-Control"), false);
+        const auto refused = client.Get("/files/map.0123456789abcdef.fwpak", httplib::Headers {{Framework::Integrations::Server::AssetFileServer::kTokenHeader, ""}});
+        EQUALS(refused->status, 403);
+        EQUALS(refused->get_header_value("Cache-Control") == "no-store", true);
+    });
+
+    IT("bounds a cache's transfers beside the players' slots, not among them", {
+        const std::string secret = "an-origin-secret";
+        AssetHttpTest::Fixture fixture("", false, 1, secret);
+        std::unordered_map<std::string, std::filesystem::path> published;
+        fixture.Stage("big.pak", std::string(8000000, 'b'), published);
+        fixture.Stage("small.fwpak", "small", published);
+        fixture.files.Publish(published);
+        const std::string other = fixture.files.Grant(AssetHttpTest::kPeer + 1);
+        httplib::Client client(fixture.Origin());
+        const httplib::Headers origin = {{Framework::Integrations::Server::AssetFileServer::kTokenHeader, secret}};
+        {
+            // The only player slot is taken: the cache is served all the same.
+            AssetHttpTest::HeldSlot held(fixture, other);
+            EQUALS(client.Get("/files/small.fwpak", origin)->status, 200);
+        }
+        std::vector<std::unique_ptr<AssetHttpTest::HeldSlot>> open;
+        for (size_t i = 0; i < Framework::Integrations::Server::AssetFileServer::kMaxOriginTransfers; ++i) {
+            open.push_back(std::make_unique<AssetHttpTest::HeldSlot>(fixture, secret));
+        }
+        const auto past = client.Get("/files/small.fwpak", origin);
+        EQUALS(past->status, 503);
+        EQUALS(past->has_header("Retry-After"), true);
+        EQUALS(past->get_header_value("Cache-Control") == "no-store", true);
+        // And its open transfers take nothing from the players.
+        EQUALS(fixture.Status("/files/small.fwpak"), 200);
+    });
+
+    IT("leaves a mirror that stays busy for the next source, once for the whole transfer", {
+        AssetHttpTest::Fixture fixture;
+        std::unordered_map<std::string, std::filesystem::path> published;
+        const auto first  = fixture.Stage("one.pak", "first", published);
+        const auto second = fixture.Stage("two.pak", "second", published);
+        fixture.files.Publish(published);
+        AssetHttpTest::ScriptedServer mirror({AssetHttpTest::ScriptedServer::Status(503)});
+        auto retries         = AssetHttpTest::FastRetries();
+        retries.mirrorWaitMs = 300;
+        fixture.downloader.SetRetryPolicy(retries);
+
+        EQUALS(fixture.Run({mirror.Files(""), fixture.Files()}, {first, second}), true);
+        EQUALS(AssetHttpTest::Fixture::Read(first.path) == "first", true);
+        EQUALS(AssetHttpTest::Fixture::Read(second.path) == "second", true);
+        EQUALS(mirror.requests.load() > 0, true);
+        for (const std::string &path : mirror.paths) {
+            EQUALS(path == "/files/one.pak", true);
+        }
+    });
+
+    IT("caches a file under another name than the one it is served as", {
+        AssetHttpTest::Fixture fixture;
+        std::unordered_map<std::string, std::filesystem::path> published;
+        auto job = fixture.Stage("map.0123456789abcdef.fwpak", "package bytes", published);
+        job.path = (fixture.cache / "map.fwpak").string();
+        fixture.files.Publish(published);
+
+        EQUALS(fixture.Run({job}), true);
+        EQUALS(AssetHttpTest::Fixture::Read(fixture.cache / "map.fwpak") == "package bytes", true);
+        EQUALS(std::filesystem::exists(fixture.cache / "map.0123456789abcdef.fwpak"), false);
     });
 
     IT("retries a failed request and succeeds when the server recovers", {

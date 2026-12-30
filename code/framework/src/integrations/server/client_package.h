@@ -42,9 +42,9 @@ namespace Framework::Integrations::Server {
         std::string sha256;
         uint64_t size    = 0;
         size_t fileCount = 0;
-        // Where clients fetch the container from: <staging>/<name>.fwpak.
+        // Where clients fetch the container from: <staging>/<name>.<hash>.fwpak. Set once packaged.
         std::filesystem::path served;
-        // The new container, written beside `served` and waiting to replace it. Empty when `served`
+        // The new container, written beside `served` and waiting to be moved there. Empty when `served`
         // already holds these bytes.
         std::filesystem::path pending;
     };
@@ -60,15 +60,14 @@ namespace Framework::Integrations::Server {
         std::vector<Failure> failed;
     };
 
-    // Packages the resource and writes the container beside the served one, with its chunk list. The
+    // Packages the resource and writes the container beside the served one, with its chunk list. A
     // served file is not touched, so what the server has announced stays what it serves. Any thread;
     // builds of one resource that overlap need different `build` numbers.
     ClientPackage BuildClientPackage(const ClientPackageRequest &request);
 
-    // Puts a pending container where it is served from. Tick thread, right before the new hash is
-    // announced. False, with `error` set, when the package was not built or could not be put in place: it must not be
-    // announced then, and when the platform refused to replace the file (Windows, while a download has
-    // it open) the served file may no longer be whole, so it must not be served either.
+    // Puts a pending container where it is served from and removes the resource's earlier ones. Tick
+    // thread, right before the new hash is announced. False, with `error` set, when the package was not
+    // built or could not be put in place: it must not be announced then, and the earlier one is still there.
     bool CommitClientPackage(ClientPackage &package);
 
     // Removes a pending container that will not be committed.

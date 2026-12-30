@@ -231,7 +231,7 @@ namespace Framework::Integrations::Client {
         // Older paks a job may take chunks from: earlier versions of the same lane in this server's
         // cache, the same pak in another server's. Nothing for a package: a changed one shares no bytes.
         std::vector<std::string> ReuseCandidates(const std::string &fileName, const std::string &path) const;
-        AssetDownloader::Job MakeJob(const std::string &fileName, const std::string &sha256, uint64_t size) const;
+        AssetDownloader::Job MakeJob(const std::string &fileName, const std::string &cacheName, const std::string &sha256, uint64_t size) const;
         std::vector<AssetDownloader::Source> DownloadSources() const;
         void StartDeferredDownload();
         void PollDeferredDownload();

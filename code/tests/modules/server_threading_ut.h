@@ -132,7 +132,14 @@ namespace ServerThreadingTest {
         }
 
         std::filesystem::path Package() const {
-            return Staging() / "demo.fwpak";
+            // Named after its hash; the earlier one is gone by the time a new one is served.
+            for (const auto &entry : std::filesystem::directory_iterator(Staging())) {
+                const std::string name = entry.path().filename().string();
+                if (name.starts_with("demo.") && name.ends_with(".fwpak")) {
+                    return entry.path();
+                }
+            }
+            return {};
         }
 
         void Stop() {

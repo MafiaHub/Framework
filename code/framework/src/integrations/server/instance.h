@@ -187,6 +187,10 @@ namespace Framework::Integrations::Server {
         // game port only.
         std::string assetDownloadUrl;
 
+        // What a cache in front of this server (one of assetDownloadUrl) sends in X-Download-Token to
+        // fetch the files it lacks from /files/ on the game port. Empty: only connected players may.
+        std::string downloadOriginSecret;
+
         // Connections admitted beyond maxPlayers to download and start resources: a player takes one of
         // the maxPlayers slots only when it joins the world, so a join burst does not fill the server
         // with downloads. 0 keeps every admitted connection on a player slot.
@@ -257,6 +261,9 @@ namespace Framework::Integrations::Server {
     // the command line. Each layer only touches the keys it actually carries.
     // The resource package key: stable for the same mod slug and secret, so it needs no storage.
     Framework::Utils::Crypto::Key DerivePackageKey(const InstanceOptions &opts);
+    // Whether a cache can send it as a header and nobody guesses it. Empty, the feature off, is fine.
+    inline constexpr size_t kMinOriginSecretLength = 16;
+    bool IsUsableOriginSecret(const std::string &secret);
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);

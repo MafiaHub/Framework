@@ -168,6 +168,18 @@ MODULE(server_config, {
         STREQUALS(fromArgs.assetDownloadUrl.c_str(), "http://mirror/x");
     });
 
+    IT("reads the origin secret of a cache and refuses one that is short or not a header value", {
+        STREQUALS(resolve({{"download-origin-secret", "from-the-document"}}, {}).downloadOriginSecret.c_str(), "from-the-document");
+        STREQUALS(resolve({{"download-origin-secret", "from-the-document"}}, {"--download-origin-secret", "from-the-arguments"}).downloadOriginSecret.c_str(), "from-the-arguments");
+        EQUALS(resolve({}, {}).downloadOriginSecret.empty(), true);
+
+        EQUALS(Framework::Integrations::Server::IsUsableOriginSecret(""), true);
+        EQUALS(Framework::Integrations::Server::IsUsableOriginSecret("0123456789abcdef"), true);
+        EQUALS(Framework::Integrations::Server::IsUsableOriginSecret("0123456789abcde"), false);
+        EQUALS(Framework::Integrations::Server::IsUsableOriginSecret("0123456789 abcdef"), false);
+        EQUALS(Framework::Integrations::Server::IsUsableOriginSecret("0123456789abcdef\n"), false);
+    });
+
     IT("derives the same package key from the same slug and secret", {
         auto opts          = compiledDefaults();
         opts.packageSecret = "secret";

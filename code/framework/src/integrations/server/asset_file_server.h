@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -37,6 +38,8 @@ namespace Framework::Integrations::Server {
         static constexpr const char *kQueueHeader = "X-Queue-Position";
         // Connections one slot carries; a budget smaller than this is one slot of that many.
         static constexpr size_t kMaxTransfersPerClient = 4;
+        // Transfers a cache holding the origin secret may have open at once, beside the peers' slots.
+        static constexpr size_t kMaxOriginTransfers = 16;
         // Seconds a refused peer is told to wait; its place in the queue is kept for a few of them.
         static constexpr int kRetryAfterSeconds = 2;
 
@@ -45,8 +48,11 @@ namespace Framework::Integrations::Server {
             size_t queuePosition = 0;
         };
 
-        // maxTransfers is the worker budget: how many transfers may be open at once in all.
-        bool Register(size_t maxTransfers);
+        // maxTransfers is the worker budget: how many transfers peers may have open at once in all.
+        // originSecret, when not empty, is a token of its own for a cache in front of this server: it
+        // opens kMaxOriginTransfers more, never waits behind peers, and is answered with headers that
+        // let the cache keep the file, whose name carries its hash.
+        bool Register(size_t maxTransfers, std::string originSecret = {});
 
         // Serves these names, and beside each the chunk list the client assembles it from
         // (<name>.chunks, written next to the file when missing or older than it). A mirror copies
@@ -83,8 +89,13 @@ namespace Framework::Integrations::Server {
 
       private:
         bool IsGranted(const std::string &token);
+        bool IsOrigin(const std::string &token) const;
+        Admission AcquireOrigin();
         // Forgets the peers that stopped asking and the idle slots nobody came back for.
         void ExpireQueue(std::chrono::steady_clock::time_point now);
+
+        std::string _originSecret;
+        std::atomic<size_t> _originTransfers {0};
 
         std::mutex _filesMutex;
         std::unordered_map<std::string, std::filesystem::path> _files;

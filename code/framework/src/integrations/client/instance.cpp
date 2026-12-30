@@ -1199,9 +1199,9 @@ namespace Framework::Integrations::Client {
         return candidates;
     }
 
-    AssetDownloader::Job Instance::MakeJob(const std::string &fileName, const std::string &sha256, uint64_t size) const {
-        const std::string path = Utils::PathToUtf8(Utils::PathFromUtf8(GetAssetCachePath()) / fileName);
-        return {fileName, path, sha256, size, ReuseCandidates(fileName, path)};
+    AssetDownloader::Job Instance::MakeJob(const std::string &fileName, const std::string &cacheName, const std::string &sha256, uint64_t size) const {
+        const std::string path = Utils::PathToUtf8(Utils::PathFromUtf8(GetAssetCachePath()) / cacheName);
+        return {fileName, path, sha256, size, ReuseCandidates(cacheName, path)};
     }
 
     std::vector<AssetDownloader::Source> Instance::DownloadSources() const {
@@ -1224,7 +1224,8 @@ namespace Framework::Integrations::Client {
     void Instance::StartDeferredDownload() {
         std::vector<AssetDownloader::Job> jobs;
         for (const ResourceAssetPak &pak : _deferredPaks) {
-            jobs.push_back(MakeJob(Framework::Utils::StreamedAssets::PakFileName(pak.resource, pak.info.lane, pak.info.sha256), pak.info.sha256, pak.info.size));
+            const std::string fileName = Framework::Utils::StreamedAssets::PakFileName(pak.resource, pak.info.lane, pak.info.sha256);
+            jobs.push_back(MakeJob(fileName, fileName, pak.info.sha256, pak.info.size));
         }
         _deferredStatus             = {};
         _deferredStatus.downloading = true;
@@ -1375,7 +1376,7 @@ namespace Framework::Integrations::Client {
             // Untrusted: a name, lane or hash that could not name a cache file is not fetched;
             // mounting or VerifyAssetPaks then refuses the resource.
             if (Framework::Utils::StreamedAssets::IsValidPackageName(resource.name) && Framework::Utils::StreamedAssets::IsSha256(resource.packageHash) && resource.packageSize > 0 && resource.packageSize <= Framework::Utils::Package::kMaxFileSize) {
-                jobs.push_back(MakeJob(resource.name + Framework::Utils::Package::kExtension, resource.packageHash, resource.packageSize));
+                jobs.push_back(MakeJob(Framework::Utils::Package::ServedFileName(resource.name, resource.packageHash), resource.name + Framework::Utils::Package::kExtension, resource.packageHash, resource.packageSize));
             }
             for (const auto &pak : resource.assetPaks) {
                 if (!Framework::Utils::StreamedAssets::IsValidResourceName(resource.name) || !pak.IsSane() || !Framework::Utils::StreamedAssets::IsSha256(pak.sha256)) {
@@ -1388,7 +1389,8 @@ namespace Framework::Integrations::Client {
                 if (held) {
                     continue;
                 }
-                jobs.push_back(MakeJob(Framework::Utils::StreamedAssets::PakFileName(resource.name, pak.lane, pak.sha256), pak.sha256, pak.size));
+                const std::string fileName = Framework::Utils::StreamedAssets::PakFileName(resource.name, pak.lane, pak.sha256);
+                jobs.push_back(MakeJob(fileName, fileName, pak.sha256, pak.size));
             }
         }
 

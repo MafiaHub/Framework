@@ -29,11 +29,18 @@ namespace Framework::Integrations::Server {
     namespace {
         // Read per provider call: large enough that a transfer is bound by the socket, not the disk.
         constexpr size_t kReadChunk = 1024 * 1024;
+        // A refusal is about this moment and this token; no cache may repeat it to somebody else.
+        void Refuse(httplib::Response &res, int status) {
+            res.status = status;
+            res.set_header("Cache-Control", "no-store");
+        }
+        // Only for a cache that showed the origin secret: a player's own answer stays out of shared caches.
+        constexpr const char *kImmutable = "public, max-age=31536000, immutable";
         // A refused peer keeps its place this long after it last asked; a peer that left stops asking.
         constexpr auto kQueueEntryLifetime = std::chrono::seconds(AssetFileServer::kRetryAfterSeconds * 4);
     } // namespace
 
-    bool AssetFileServer::Register(size_t maxTransfers) {
+    bool AssetFileServer::Register(size_t maxTransfers, std::string originSecret) {
         const auto webServer = CoreModules::GetWebserver();
         if (!webServer) {
             return false;
@@ -42,10 +49,12 @@ namespace Framework::Integrations::Server {
         // slots never add up to more than the budget. What is left over stays with the other routes.
         _transfersPerSlot = std::max<size_t>(std::min(kMaxTransfersPerClient, maxTransfers), 1);
         _maxClients       = std::max<size_t>(maxTransfers / _transfersPerSlot, 1);
+        _originSecret     = std::move(originSecret);
         webServer->RegisterRequest(R"(/files/([^/]+))", [this](const httplib::Request &req, httplib::Response &res) {
             const std::string token = req.get_header_value(kTokenHeader);
-            if (!IsGranted(token)) {
-                res.status = 403;
+            const bool origin       = IsOrigin(token);
+            if (!origin && !IsGranted(token)) {
+                Refuse(res, 403);
                 return;
             }
 
@@ -54,7 +63,7 @@ namespace Framework::Integrations::Server {
                 std::lock_guard lock(_filesMutex);
                 const auto file = _files.find(req.matches[1].str());
                 if (file == _files.end()) {
-                    res.status = 404;
+                    Refuse(res, 404);
                     return;
                 }
                 path = file->second;
@@ -64,8 +73,11 @@ namespace Framework::Integrations::Server {
             if (path.extension() == ".chunks") {
                 std::ifstream list(path, std::ios::binary);
                 if (!list.is_open()) {
-                    res.status = 404;
+                    Refuse(res, 404);
                     return;
+                }
+                if (origin) {
+                    res.set_header("Cache-Control", kImmutable);
                 }
                 res.set_content(std::string(std::istreambuf_iterator<char>(list), std::istreambuf_iterator<char>()), "text/plain");
                 return;
@@ -75,21 +87,24 @@ namespace Framework::Integrations::Server {
             std::error_code code;
             const auto size = std::filesystem::file_size(path, code);
             if (!stream->is_open() || code) {
-                res.status = 404;
+                Refuse(res, 404);
                 return;
             }
 
             // A transfer holds its worker until the last byte, so the slot is taken here and given back
             // by the releaser, which httplib runs however the response ends.
-            const Admission admission = Acquire(token);
+            const Admission admission = origin ? AcquireOrigin() : Acquire(token);
             if (!admission.granted) {
-                res.status = 503;
+                Refuse(res, 503);
                 res.set_header("Retry-After", std::to_string(kRetryAfterSeconds));
                 res.set_header(kQueueHeader, std::to_string(admission.queuePosition));
                 // A refused peer sleeps out the pause on a connection it keeps alive; the worker that
                 // connection would hold meanwhile is wanted for the transfers.
                 res.set_header("Connection", "close");
                 return;
+            }
+            if (origin) {
+                res.set_header("Cache-Control", kImmutable);
             }
             auto buffer = std::make_shared<std::vector<char>>(kReadChunk);
             res.set_content_provider(
@@ -99,14 +114,19 @@ namespace Framework::Integrations::Server {
                     const auto read = stream->read(buffer->data(), static_cast<std::streamsize>(std::min(length, buffer->size()))).gcount();
                     return read > 0 && sink.write(buffer->data(), static_cast<size_t>(read));
                 },
-                [this, token](bool) {
-                    Release(token);
+                [this, token, origin](bool) {
+                    if (origin) {
+                        --_originTransfers;
+                    }
+                    else {
+                        Release(token);
+                    }
                 });
         });
         // Declared after the file route, which wins for a published name: every other path under /files/
         // ends here, so the static directory never answers for it.
         webServer->RegisterRequest(R"(/files(/.*)?)", [](const httplib::Request &, httplib::Response &res) {
-            res.status = 404;
+            Refuse(res, 404);
         });
         return true;
     }
@@ -140,6 +160,18 @@ namespace Framework::Integrations::Server {
         std::erase_if(_queue, [&token](const auto &entry) {
             return entry.first == token;
         });
+    }
+
+    bool AssetFileServer::IsOrigin(const std::string &token) const {
+        return !_originSecret.empty() && Utils::Crypto::ConstantTimeEquals(_originSecret, token);
+    }
+
+    AssetFileServer::Admission AssetFileServer::AcquireOrigin() {
+        if (++_originTransfers > kMaxOriginTransfers) {
+            --_originTransfers;
+            return {false, 0};
+        }
+        return {true, 0};
     }
 
     bool AssetFileServer::IsGranted(const std::string &token) {
