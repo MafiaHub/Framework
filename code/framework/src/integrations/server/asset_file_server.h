@@ -50,8 +50,7 @@ namespace Framework::Integrations::Server {
 
         // maxTransfers is the worker budget: how many transfers peers may have open at once in all.
         // originSecret, when not empty, is a token of its own for a cache in front of this server: it
-        // opens kMaxOriginTransfers more, never waits behind peers, and is answered with headers that
-        // let the cache keep the file, whose name carries its hash.
+        // opens kMaxOriginTransfers more and never waits behind peers.
         bool Register(size_t maxTransfers, std::string originSecret = {});
 
         // Serves these names, and beside each the chunk list the client assembles it from

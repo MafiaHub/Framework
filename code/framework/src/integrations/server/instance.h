@@ -261,9 +261,6 @@ namespace Framework::Integrations::Server {
     // the command line. Each layer only touches the keys it actually carries.
     // The resource package key: stable for the same mod slug and secret, so it needs no storage.
     Framework::Utils::Crypto::Key DerivePackageKey(const InstanceOptions &opts);
-    // Whether a cache can send it as a header and nobody guesses it. Empty, the feature off, is fine.
-    inline constexpr size_t kMinOriginSecretLength = 16;
-    bool IsUsableOriginSecret(const std::string &secret);
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts);
     void ApplyConfigDocument(const nlohmann::json &document, InstanceOptions &opts);
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts);

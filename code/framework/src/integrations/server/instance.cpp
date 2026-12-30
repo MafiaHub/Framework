@@ -243,9 +243,6 @@ namespace Framework::Integrations::Server {
             }
             _opts.assetDownloadUrl = urls;
         }
-        if (!IsUsableOriginSecret(_opts.downloadOriginSecret)) {
-            return Error("download-origin-secret must be " + std::to_string(kMinOriginSecretLength) + " or more letters, digits or symbols, without spaces");
-        }
         if (_opts.maxDownloading < 0) {
             return Error("max-downloading must be 0 or more (got " + std::to_string(_opts.maxDownloading) + ")");
         }
@@ -673,12 +670,6 @@ namespace Framework::Integrations::Server {
         Framework::Utils::Crypto::Key key {};
         Framework::Utils::Crypto::FromHex(digest, key.data(), key.size());
         return key;
-    }
-
-    bool IsUsableOriginSecret(const std::string &secret) {
-        return secret.empty() || (secret.size() >= kMinOriginSecretLength && std::ranges::all_of(secret, [](char c) {
-            return c > ' ' && c < 0x7F;
-        }));
     }
 
     void AddCommandLineOptions(cxxopts::Options &options, const InstanceOptions &opts) {
@@ -1479,12 +1470,7 @@ namespace Framework::Integrations::Server {
             for (const auto &[name, path] : _servedFiles) {
                 names += (names.empty() ? "" : ", ") + name;
             }
-            if (_opts.downloadOriginSecret.empty()) {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Clients download from {} first; mirror these files and their .chunks lists from '{}' there: {}", _opts.assetDownloadUrl, stagingDir, names.empty() ? "(none)" : names);
-            }
-            else {
-                Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Clients download from {} first; it may fetch what it lacks from /files/ on this server's port with the download-origin-secret: {}", _opts.assetDownloadUrl, names.empty() ? "(none)" : names);
-            }
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Clients download from {} first; mirror these files and their .chunks lists from '{}' there: {}", _opts.assetDownloadUrl, stagingDir, names.empty() ? "(none)" : names);
         }
         _assetFileServer.Publish(_servedFiles);
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Asset file server ready with {} encrypted resource packages ({} files) and {} resource(s) shipping asset paks", _packageHashes.size(), packagedFiles, _assetPaks.size());

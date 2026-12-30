@@ -87,9 +87,8 @@ take. Chunk lists are answered outside the slots.
 On the client a `503` is a wait, not a failed attempt: the downloader asks
 again after the pause the server names, for as long as
 `InstanceOptions::downloadQueueWaitMs` allows (0, the default, waits as long
-as the server keeps answering). A mirror that answers `503` is waited for only
-`RetryPolicy::mirrorWaitMs` (15 s), then left out of the rest of the transfer:
-another source has the file. `AssetDownloadStatus::waitingForSlot` and
+as the server keeps answering). A mirror has no queue: its `503` is a failed
+attempt, and the next source is asked once they run out. `AssetDownloadStatus::waitingForSlot` and
 `queuePosition` carry the state to the mod's loading card.
 
 ## Why a flaky link still finishes
@@ -172,16 +171,13 @@ that mirrors from another machine on its LAN sets
 
 ### A cache that fetches by itself
 
-With `download-origin-secret` set (config or command line, 16 characters or
-more, no spaces), whoever sends it in `X-Download-Token` may read `/files/`
+With `download-origin-secret` set (config or command line), whoever sends it in `X-Download-Token` may read `/files/`
 without being a player. Point `download-url` at a cache that does, and nothing
 has to be copied: the first miss fetches the file from the game port, and a
 changed file is a new URL, so nothing has to be purged.
 
 - The cache's transfers have a budget of their own, `kMaxOriginTransfers` (16),
   with workers of their own. Past it the answer is `503`.
-- Its answers carry `Cache-Control: public, max-age=31536000, immutable`.
-  Players' answers carry none; refusals (`403`, `404`, `503`) are `no-store`.
 - The secret travels in clear over HTTP on the game port, and opens what any
   connected player can already download. Players never receive it.
 

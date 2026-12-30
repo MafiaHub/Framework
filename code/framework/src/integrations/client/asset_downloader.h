@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -67,9 +66,6 @@ namespace Framework::Integrations::Client {
             int firstDelayMs = 1000;
             int maxDelayMs   = 30000;
             int queueWaitMs  = 0;
-            // The same for a source without a token, a mirror: its 503 is as likely an outage as a queue,
-            // and another source has the file. Past it the mirror is left out of the rest of the transfer.
-            int mirrorWaitMs = 15000;
             int connections  = 4;
         };
 
@@ -139,8 +135,6 @@ namespace Framework::Integrations::Client {
             std::string current;
             // Every request in flight, so a cancel can stop each one.
             std::vector<httplib::Client *> clients;
-            // URLs of the mirrors that stayed busy past RetryPolicy::mirrorWaitMs; asked no more.
-            std::set<std::string> busyMirrors;
 
             void Touch() {
                 lastActivityMs.store(NowMs(), std::memory_order_relaxed);

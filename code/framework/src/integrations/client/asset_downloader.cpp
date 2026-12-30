@@ -313,7 +313,8 @@ namespace Framework::Integrations::Client {
             return false;
         }
         const RetryPolicy &policy = transfer.retry;
-        if (result.busy) {
+        // Only the game port has a queue. A mirror's 503 is a failed request: another source has the file.
+        if (result.busy && !source.token.empty()) {
             // A full server is asked again after the pause it names; waiting is not failing. The
             // wait is bounded only by the policy, so a server that never frees a slot does not
             // park the client for good.
@@ -321,21 +322,11 @@ namespace Framework::Integrations::Client {
             if (state.queuedSinceMs == 0) {
                 state.queuedSinceMs = now;
             }
-            const bool mirror       = source.token.empty();
-            const int waitMs        = mirror ? policy.mirrorWaitMs : policy.queueWaitMs;
-            const int64_t remaining = waitMs - (now - state.queuedSinceMs);
-            if (waitMs > 0 && remaining <= 0) {
-                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("'{}' waited {} s for a download slot at {}; giving up", job.fileName, waitMs / 1000, source.url);
-                if (mirror) {
-                    std::lock_guard lock(transfer.mutex);
-                    transfer.busyMirrors.insert(source.url);
-                }
+            if (policy.queueWaitMs > 0 && now - state.queuedSinceMs >= policy.queueWaitMs) {
+                Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->error("'{}' waited {} s for a download slot at {}; giving up", job.fileName, policy.queueWaitMs / 1000, source.url);
                 return false;
             }
-            int delay = result.retryAfterMs > 0 ? std::min(result.retryAfterMs, kMaxServerDelayMs) : kBusyDelayMs;
-            if (waitMs > 0) {
-                delay = static_cast<int>(std::min<int64_t>(delay, remaining));
-            }
+            const int delay        = result.retryAfterMs > 0 ? std::min(result.retryAfterMs, kMaxServerDelayMs) : kBusyDelayMs;
             const int32_t position = transfer.queuePosition.load(std::memory_order_relaxed);
             Logging::GetLogger(FRAMEWORK_INNER_CLIENT)->debug("{} is busy; asking for '{}' again in {} ms{}", source.url, job.fileName, delay, position >= 0 ? fmt::format(" ({} ahead in its queue)", position) : "");
             transfer.Touch();
@@ -369,17 +360,7 @@ namespace Framework::Integrations::Client {
         const uint32_t cutsBefore   = transfer.cuts.load(std::memory_order_relaxed);
         const uint64_t reusedBefore = transfer.reused.load(std::memory_order_relaxed);
         RetryState retries;
-        const auto givenUp = [&transfer, &source] {
-            std::lock_guard lock(transfer.mutex);
-            return transfer.busyMirrors.contains(source.url);
-        };
-        if (givenUp()) {
-            return false;
-        }
         std::vector<Chunk> chunks = FetchChunkList(transfer, source, job);
-        if (givenUp()) {
-            return false;
-        }
         for (;;) {
             const uint64_t before = transfer.bytes.load(std::memory_order_relaxed);
             transfer.Touch();

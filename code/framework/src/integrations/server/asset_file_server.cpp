@@ -29,13 +29,6 @@ namespace Framework::Integrations::Server {
     namespace {
         // Read per provider call: large enough that a transfer is bound by the socket, not the disk.
         constexpr size_t kReadChunk = 1024 * 1024;
-        // A refusal is about this moment and this token; no cache may repeat it to somebody else.
-        void Refuse(httplib::Response &res, int status) {
-            res.status = status;
-            res.set_header("Cache-Control", "no-store");
-        }
-        // Only for a cache that showed the origin secret: a player's own answer stays out of shared caches.
-        constexpr const char *kImmutable = "public, max-age=31536000, immutable";
         // A refused peer keeps its place this long after it last asked; a peer that left stops asking.
         constexpr auto kQueueEntryLifetime = std::chrono::seconds(AssetFileServer::kRetryAfterSeconds * 4);
     } // namespace
@@ -54,7 +47,7 @@ namespace Framework::Integrations::Server {
             const std::string token = req.get_header_value(kTokenHeader);
             const bool origin       = IsOrigin(token);
             if (!origin && !IsGranted(token)) {
-                Refuse(res, 403);
+                res.status = 403;
                 return;
             }
 
@@ -63,7 +56,7 @@ namespace Framework::Integrations::Server {
                 std::lock_guard lock(_filesMutex);
                 const auto file = _files.find(req.matches[1].str());
                 if (file == _files.end()) {
-                    Refuse(res, 404);
+                    res.status = 404;
                     return;
                 }
                 path = file->second;
@@ -73,11 +66,8 @@ namespace Framework::Integrations::Server {
             if (path.extension() == ".chunks") {
                 std::ifstream list(path, std::ios::binary);
                 if (!list.is_open()) {
-                    Refuse(res, 404);
+                    res.status = 404;
                     return;
-                }
-                if (origin) {
-                    res.set_header("Cache-Control", kImmutable);
                 }
                 res.set_content(std::string(std::istreambuf_iterator<char>(list), std::istreambuf_iterator<char>()), "text/plain");
                 return;
@@ -87,7 +77,7 @@ namespace Framework::Integrations::Server {
             std::error_code code;
             const auto size = std::filesystem::file_size(path, code);
             if (!stream->is_open() || code) {
-                Refuse(res, 404);
+                res.status = 404;
                 return;
             }
 
@@ -95,16 +85,13 @@ namespace Framework::Integrations::Server {
             // by the releaser, which httplib runs however the response ends.
             const Admission admission = origin ? AcquireOrigin() : Acquire(token);
             if (!admission.granted) {
-                Refuse(res, 503);
+                res.status = 503;
                 res.set_header("Retry-After", std::to_string(kRetryAfterSeconds));
                 res.set_header(kQueueHeader, std::to_string(admission.queuePosition));
                 // A refused peer sleeps out the pause on a connection it keeps alive; the worker that
                 // connection would hold meanwhile is wanted for the transfers.
                 res.set_header("Connection", "close");
                 return;
-            }
-            if (origin) {
-                res.set_header("Cache-Control", kImmutable);
             }
             auto buffer = std::make_shared<std::vector<char>>(kReadChunk);
             res.set_content_provider(
@@ -126,7 +113,7 @@ namespace Framework::Integrations::Server {
         // Declared after the file route, which wins for a published name: every other path under /files/
         // ends here, so the static directory never answers for it.
         webServer->RegisterRequest(R"(/files(/.*)?)", [](const httplib::Request &, httplib::Response &res) {
-            Refuse(res, 404);
+            res.status = 404;
         });
         return true;
     }
