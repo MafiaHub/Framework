@@ -132,6 +132,14 @@ namespace Framework::Integrations::Server {
         return waiting;
     }
 
+    size_t ConnectionGate::WaitingCount() const {
+        size_t waiting = 0;
+        for (const auto &[guid, pending] : _pending) {
+            waiting += !pending.refusal.has_value();
+        }
+        return waiting;
+    }
+
     void ConnectionGate::Refuse(uint64_t guid, std::string reason, uint64_t request) {
         if (!IsPending(guid, request)) {
             return;

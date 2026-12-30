@@ -131,6 +131,7 @@ namespace Framework::Integrations::Server {
         _fileConfig       = std::make_unique<Utils::Config>();
         _scriptingModule  = std::make_unique<Scripting::ServerScriptingModule>();
         _masterlist       = std::make_unique<Services::MasterlistConnector>();
+        _telemetry        = std::make_unique<Services::TelemetryConnector>();
         _commandListener  = std::make_unique<Utils::CommandListener>();
         _commandProcessor = std::make_unique<Utils::CommandProcessor>();
         _crashReporter    = &External::Sentry::GetCrashReporter();
@@ -142,6 +143,7 @@ namespace Framework::Integrations::Server {
         if (_masterlist->IsInitialized()) {
             _masterlist->Shutdown();
         }
+        _telemetry->Shutdown();
     }
 
     Utils::Result<void, Error> Instance::Init(InstanceOptions &opts) {
@@ -342,6 +344,8 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Server will not be announced to masterlist");
         }
 
+        InitTelemetry();
+
         // Init the signals handlers if enabled
         if (_opts.enableSignals) {
             sig_attach(SIGINT, sig_slot(this, &Instance::OnSignal), sig_ctx_sys());
@@ -471,6 +475,72 @@ namespace Framework::Integrations::Server {
                     return RepublishEverything();
                 }};
         _devtools = _opts.devtoolsFactory(sources);
+    }
+
+    void Instance::InitTelemetry() {
+        // The token is what the endpoint knows the server by: without one there is nobody to report as.
+        if (!_opts.telemetry || _opts.bindSecretKey.empty()) {
+            return;
+        }
+        Services::TelemetryOptions options;
+        options.endpoint        = _opts.services.telemetryUrl;
+        options.intervalSeconds = _opts.services.telemetryIntervalSeconds;
+        // Per port: two servers started from one directory must not read each other's last run.
+        options.statePath = !_opts.services.telemetryStatePath.empty() ? _opts.services.telemetryStatePath : fmt::format("telemetry_state_{}.json", _opts.bindPort);
+        if (_telemetry->Init(_opts.bindSecretKey, {Utils::Version::rel, Utils::Version::git, _opts.modVersion}, options)) {
+            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Telemetry: this server reports its performance (players, tick time, script and memory use, versions) to MafiaHub. Set \"telemetry\": false in {} to turn it off", _opts.modConfigFile);
+        }
+    }
+
+    void Instance::SampleTelemetryOnScriptThread() {
+        if (!_telemetry->IsInitialized()) {
+            return;
+        }
+        _telemetryPendingConnections = static_cast<int32_t>(_connectionGate.WaitingCount());
+
+        // The monitor samples heaps once a second, and a report leaves once a minute: every few seconds is plenty.
+        constexpr auto kRuntimesEvery = std::chrono::seconds(5);
+        const auto now                = std::chrono::steady_clock::now();
+        auto *engine                  = _scriptingModule ? _scriptingModule->GetEngine() : nullptr;
+        if (engine == nullptr || !engine->IsInitialized() || now - _telemetryRuntimesAt < kRuntimesEvery) {
+            return;
+        }
+        _telemetryRuntimesAt = now;
+        std::vector<Services::TelemetryRuntime> runtimes;
+        for (const auto &stats : engine->GetRuntimeStats()) {
+            runtimes.push_back({stats.name, stats.scriptSeconds, stats.scriptMsMaxTick, stats.gcMsPerSecond, stats.gcPauses, stats.heapUsedBytes, stats.heapLimitBytes, stats.externalBytes, stats.slowReports});
+        }
+        _telemetry->RecordRuntimes(std::move(runtimes));
+    }
+
+    void Instance::RecordTelemetryTick(const TickBreakdown &tick) {
+        if (!_telemetry->IsInitialized()) {
+            return;
+        }
+        FW_PROFILE_SCOPE_N("Server::Telemetry");
+        Services::TelemetryTick report;
+        auto *peer                = _networkingEngine ? _networkingEngine->GetNetworkServer()->GetPeer() : nullptr;
+        report.players            = peer ? static_cast<int32_t>(peer->NumberOfConnections()) : 0;
+        report.maxPlayers         = _opts.maxPlayers;
+        report.pendingConnections = _telemetryPendingConnections;
+        report.admitted           = _admissionStats.admitted;
+        report.refused            = _admissionStats.refused;
+        report.handlerFailed      = _admissionStats.handlerFailed;
+        report.timedOut           = _admissionStats.timedOut;
+        report.full               = _admissionStats.full;
+        report.abandoned          = _admissionStats.abandoned;
+        report.rateLimited        = _admissionStats.rateLimited;
+        report.badIdentity        = _admissionStats.badIdentity;
+        const double interval     = GetTickInterval();
+        report.tickRate           = interval > 0.0 ? 1.0 / interval : 0.0;
+        report.totalMs            = tick.totalMs;
+        report.scriptsMs          = tick.scriptsMs;
+        report.replicationMs      = tick.replicationPassMs;
+        report.networkMs          = tick.networkMs;
+        report.gameMs             = tick.gameMs;
+        report.otherMs            = tick.otherMs;
+        report.scriptsWaitedMs    = tick.scriptsWaitedMs;
+        _telemetry->Record(report);
     }
 
     double Instance::GetTickInterval() const {
@@ -643,6 +713,7 @@ namespace Framework::Integrations::Server {
             FW_PROFILE_SCOPE_N("Server::Devtools");
             _devtools->ServiceScripts();
         }
+        SampleTelemetryOnScriptThread();
     }
 
     void Instance::InitEndpoints() {
@@ -742,6 +813,7 @@ namespace Framework::Integrations::Server {
         read("slow-packet-handler-ms", opts.slowPacketHandlerWarnMs);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
+        read("telemetry", opts.telemetry);
     }
 
     void ApplyCommandLine(const cxxopts::ParseResult &result, InstanceOptions &opts) {
@@ -867,6 +939,7 @@ namespace Framework::Integrations::Server {
         frameworkKeys["slow-packet-handler-ms"] = _opts.slowPacketHandlerWarnMs;
         frameworkKeys["replication-threads"] = _opts.replicationThreads;
         frameworkKeys["background-threads"]  = _opts.backgroundThreads;
+        frameworkKeys["telemetry"]              = _opts.telemetry;
         return Framework::Utils::BuildDefaultConfigDocument(_opts.modConfigSchema, frameworkKeys);
     }
 
@@ -2249,6 +2322,8 @@ namespace Framework::Integrations::Server {
         if (_masterlist->IsInitialized()) {
             _masterlist->Shutdown();
         }
+        // Notes that this run ended cleanly: the next one reports a crash otherwise.
+        _telemetry->Shutdown();
 
         // Drain, never close: the reporter outlives this instance.
         if (_crashReporter && _crashReporter->IsInitialized()) {
@@ -2390,6 +2465,7 @@ namespace Framework::Integrations::Server {
             tick.scriptsWaitedMs = std::chrono::duration<double, std::milli>(_scriptThread->TakeLongestWaitForWorld()).count();
             FW_PROFILE_PLOT("server.scriptsWaitedMs", tick.scriptsWaitedMs);
             _lastTick = tick;
+            RecordTelemetryTick(tick);
             if (tickMs >= kTickHitchWarnMs) {
                 ++_suppressedHitches;
                 if (std::chrono::duration<double, std::milli>(end - _lastHitchWarnAt).count() >= kTickHitchWarnIntervalMs) {

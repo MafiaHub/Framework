@@ -286,8 +286,12 @@ MODULE(connection_gate, {
         });
 
         IT("forgets a player who leaves while waiting", {
+            const size_t waiting = gate.WaitingCount();
             EQUALS(gate.Begin(Rig::Guid(10), 10, Rig::Identity("hang"), "10.0.0.10"), true);
+            EQUALS(gate.WaitingCount(), waiting + 1);
+            EQUALS(gate.List().size(), gate.WaitingCount());
             gate.Drop(10);
+            EQUALS(gate.WaitingCount(), waiting);
             EQUALS(gate.IsPending(10), false);
             EQUALS(Rig::Settle(module, gate, 400).empty(), true);
         });
