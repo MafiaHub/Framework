@@ -25,6 +25,7 @@
 #include "builtins/chat.h"
 #include "builtins/discord.h"
 #include "builtins/fonts.h"
+#include "builtins/frames.h"
 #include "builtins/keybinds.h"
 #include "builtins/nametags.h"
 #include "builtins/voice.h"
@@ -169,6 +170,7 @@ namespace Framework::Integrations::Client::Scripting {
         Builtins::Voice::Register(isolate, context, global, _resourceManager.get());
         Builtins::Nametags::Register(isolate, context, global, _resourceManager.get());
         Builtins::Fonts::Register(isolate, context, global, _resourceManager.get());
+        Builtins::Frames::Register(isolate, context, global);
 
         Logging::GetLogger(FRAMEWORK_INNER_SCRIPTING)->debug("Registered Framework bindings (client, V8 engine)");
     }
@@ -185,6 +187,7 @@ namespace Framework::Integrations::Client::Scripting {
         Builtins::Discord::Shutdown();
         Builtins::Nametags::Shutdown();
         Builtins::Fonts::Shutdown();
+        Builtins::Frames::Shutdown();
 
         if (_engine) {
             Framework::Scripting::ClearScriptingCatalog(_engine->GetIsolate());
@@ -208,6 +211,7 @@ namespace Framework::Integrations::Client::Scripting {
         Builtins::Discord::Shutdown();
         Builtins::Nametags::Shutdown();
         Builtins::Fonts::Reset();
+        Builtins::Frames::Shutdown();
 
         if (_engine && _engine->IsInitialized()) {
             if (!_engine->ResetContext()) {
@@ -225,6 +229,9 @@ namespace Framework::Integrations::Client::Scripting {
     }
 
     void ClientScriptingModule::Update() {
+        // First, so what the scripts do counts towards the frame they do it in.
+        Builtins::Frames::Update();
+
         if (_resourceManager) {
             _resourceManager->ProcessScheduledRestarts();
         }

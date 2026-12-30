@@ -164,6 +164,7 @@ endif()
 add_executable(FrameworkClientScriptingTests client_scripting_ut.cpp
     # Fonts.register's checks, without the atlas it hands families to.
     ../framework/src/integrations/client/scripting/builtins/fonts.cpp
+    ../framework/src/integrations/client/scripting/builtins/frames.cpp
     # The transport half of the client, as for FrameworkTests: a client's world to wrap entities from.
     ../framework/src/networking/network_client.cpp)
 target_include_directories(FrameworkClientScriptingTests PRIVATE . ../framework/src)
