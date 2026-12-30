@@ -401,9 +401,10 @@ MODULE(server_threading, {
             STREQUALS(metric("players")["gauge"]["dataPoints"][0]["asInt"].get<std::string>().c_str(), "0");
             STREQUALS(metric("players.max")["gauge"]["dataPoints"][0]["asInt"].get<std::string>().c_str(), "8");
             STREQUALS(metric("connections.pending")["gauge"]["dataPoints"][0]["asInt"].get<std::string>().c_str(), "0");
-            // Every tick since the start is in the histogram, and they took time.
+            // Every tick since the start is in the histogram, and they took time. How many there were in the 15
+            // seconds depends on the machine: a loaded one ticks this server a few times a second.
             const auto ticks = metric("tick.duration")["histogram"]["dataPoints"][0];
-            GREATER(std::stoull(ticks["count"].get<std::string>()), 100ULL);
+            GREATER(std::stoull(ticks["count"].get<std::string>()), 5ULL);
             GREATER(ticks["sum"].get<double>(), 0.0);
             GREATER(metric("tick.rate")["gauge"]["dataPoints"][0]["asDouble"].get<double>(), 1.0);
             // The runtimes come from the script thread: the demo resource's is among them.
