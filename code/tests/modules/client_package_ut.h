@@ -120,8 +120,8 @@ MODULE(client_package, {
         const auto request = ClientPackageTest::Resource(root, "console.log('one')");
         const auto staging = root / "staging";
         const std::string hash(16, 'a');
-        const std::vector<std::string> gone = {"demo.fwpak", "demo.fwpak.chunks", "demo." + hash + ".fwpak", "demo." + hash + ".fwpak.chunks"};
-        const std::vector<std::string> kept = {"demo.extra.fwpak", "demo.extra." + hash + ".fwpak", "demo2." + hash + ".fwpak", "demo.stream." + hash + ".pak", "demo." + hash + ".fwpak.9.next"};
+        const std::vector<std::string> gone = {"demo." + hash + ".fwpak", "demo." + hash + ".fwpak.chunks"};
+        const std::vector<std::string> kept = {"demo.fwpak", "demo.extra.fwpak", "demo.extra." + hash + ".fwpak", "demo2." + hash + ".fwpak", "demo.stream." + hash + ".pak", "demo." + hash + ".fwpak.9.next"};
         for (const auto &name : gone) {
             ClientPackageTest::WriteText(staging / name, "old");
         }
@@ -130,7 +130,7 @@ MODULE(client_package, {
         }
         Framework::Integrations::Server::ClientPackage package = Framework::Integrations::Server::BuildClientPackage(request);
         // Until it is committed the earlier ones may still be announced.
-        EQUALS(std::filesystem::exists(staging / gone[2]), true);
+        EQUALS(std::filesystem::exists(staging / gone[0]), true);
         EQUALS(Framework::Integrations::Server::CommitClientPackage(package), true);
         for (const auto &name : gone) {
             EQUALS(std::filesystem::exists(staging / name), false);

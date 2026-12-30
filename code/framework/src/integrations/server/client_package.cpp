@@ -55,13 +55,10 @@ namespace Framework::Integrations::Server {
             return true;
         }
 
-        // Whether |file| is a container of |resource|: `<resource>.<16 hex>.fwpak`, or the `<resource>.fwpak`
-        // of servers that named them without the hash.
+        // Whether |file| is a container of |resource|: `<resource>.<16 hex>.fwpak`. A plain `<resource>.fwpak`
+        // of an older server is left alone: it could be `foo.<hash>.fwpak`, served for a resource `foo`.
         bool IsContainerOf(const std::string &file, const std::string &resource) {
             const std::string extension = Utils::Package::kExtension;
-            if (file == resource + extension) {
-                return true;
-            }
             if (file.size() != resource.size() + 1 + 16 + extension.size() || !file.starts_with(resource + ".") || !file.ends_with(extension)) {
                 return false;
             }
