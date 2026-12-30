@@ -168,6 +168,12 @@ MODULE(server_config, {
         STREQUALS(fromArgs.assetDownloadUrl.c_str(), "http://mirror/x");
     });
 
+    IT("reads the origin secret of a cache from the document and the command line", {
+        STREQUALS(resolve({{"download-origin-secret", "from-the-document"}}, {}).downloadOriginSecret.c_str(), "from-the-document");
+        STREQUALS(resolve({{"download-origin-secret", "from-the-document"}}, {"--download-origin-secret", "from-the-arguments"}).downloadOriginSecret.c_str(), "from-the-arguments");
+        EQUALS(resolve({}, {}).downloadOriginSecret.empty(), true);
+    });
+
     IT("derives the same package key from the same slug and secret", {
         auto opts          = compiledDefaults();
         opts.packageSecret = "secret";

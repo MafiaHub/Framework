@@ -187,6 +187,10 @@ namespace Framework::Integrations::Server {
         // game port only.
         std::string assetDownloadUrl;
 
+        // What a cache in front of this server (one of assetDownloadUrl) sends in X-Download-Token to
+        // fetch the files it lacks from /files/ on the game port. Empty: only connected players may.
+        std::string downloadOriginSecret;
+
         // Connections admitted beyond maxPlayers to download and start resources: a player takes one of
         // the maxPlayers slots only when it joins the world, so a join burst does not fill the server
         // with downloads. 0 keeps every admitted connection on a player slot.

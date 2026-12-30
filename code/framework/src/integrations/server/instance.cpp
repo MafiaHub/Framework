@@ -297,7 +297,8 @@ namespace Framework::Integrations::Server {
         // Same port number as the game, over TCP: MafiaNet only binds it for UDP.
         // A joining player holds a worker for the whole download, so one per slot keeps a join burst out of the queue.
         const size_t webWorkers = static_cast<size_t>(std::clamp(connectionSlots, 8, 256));
-        _webServer->SetWorkerCount(webWorkers);
+        // A cache's transfers are beside the players' and take none of their workers.
+        _webServer->SetWorkerCount(webWorkers + (_opts.downloadOriginSecret.empty() ? 0 : AssetFileServer::kMaxOriginTransfers));
         // A pak takes minutes on a slow link and a receiver may stall for a while in between; the
         // transfer is given up only once a write has made no headway for this long.
         _webServer->SetWriteTimeout(kAssetWriteTimeout);
@@ -308,7 +309,7 @@ namespace Framework::Integrations::Server {
         _webServer->SetTickThreadScheduler(_scheduler.get());
         // Downloads never take the last workers: the info endpoint and the mod's routes share the pool.
         constexpr size_t kWorkersKeptFromDownloads = 4;
-        _assetFileServer.Register(webWorkers - kWorkersKeptFromDownloads);
+        _assetFileServer.Register(webWorkers - kWorkersKeptFromDownloads, _opts.downloadOriginSecret);
 
         CoreModules::SetNetworkPeer(_networkingEngine->GetNetworkServer());
 
@@ -677,6 +678,7 @@ namespace Framework::Integrations::Server {
             {{"p,port", "Networking port to bind", cxxopts::value<int32_t>()->default_value(std::to_string(opts.bindPort))}, {"h,host", "Networking host to bind", cxxopts::value<std::string>()->default_value(opts.bindHost)},
                 {"c,config", "JSON config file to read", cxxopts::value<std::string>()->default_value(opts.modConfigFile)}, {"t,server-token", "Masterlist push token; the server is announced only when this is set", cxxopts::value<std::string>()},
                 {"password", "Password players must give to join; empty lets anyone in", cxxopts::value<std::string>()}, {"download-url", "http(s) base URLs clients fetch resource files from before the game port, separated by spaces or commas", cxxopts::value<std::string>()},
+                {"download-origin-secret", "Secret a CDN or cache sends in X-Download-Token to fetch resource files from this server; empty lets only players fetch them", cxxopts::value<std::string>()},
                 {"max-downloading", "Connections admitted beyond maxplayers while they download; 0 keeps downloads on player slots", cxxopts::value<int32_t>()},
                 {"pending-connections", "Connections that may wait on playerConnecting at once, beside the player slots", cxxopts::value<int32_t>()},
                 {"pending-connections-per-address", "Of the waiting connections, how many one IP address may hold; 0 for no bound", cxxopts::value<int32_t>()},
@@ -731,6 +733,7 @@ namespace Framework::Integrations::Server {
         read("max-downloading", opts.maxDownloading);
         readPoolSize("pending-connections", opts.pendingConnections, 1);
         readPoolSize("pending-connections-per-address", opts.pendingConnectionsPerAddress, 0);
+        read("download-origin-secret", opts.downloadOriginSecret);
         read("package-secret", opts.packageSecret);
         read("slow-script-ms", opts.slowScriptWarnMs);
         readLimit("max-script-ms", opts.maxScriptMs, 1);
@@ -758,6 +761,7 @@ namespace Framework::Integrations::Server {
         read("max-downloading", opts.maxDownloading);
         read("pending-connections", opts.pendingConnections);
         read("pending-connections-per-address", opts.pendingConnectionsPerAddress);
+        read("download-origin-secret", opts.downloadOriginSecret);
         read("package-secret", opts.packageSecret);
         read("replication-threads", opts.replicationThreads);
         read("background-threads", opts.backgroundThreads);
@@ -853,6 +857,7 @@ namespace Framework::Integrations::Server {
         frameworkKeys["max-downloading"] = _opts.maxDownloading;
         frameworkKeys["pending-connections"]             = _opts.pendingConnections;
         frameworkKeys["pending-connections-per-address"] = _opts.pendingConnectionsPerAddress;
+        frameworkKeys["download-origin-secret"]          = _opts.downloadOriginSecret;
         frameworkKeys["package-secret"]  = _opts.packageSecret;
         frameworkKeys["slow-script-ms"]  = _opts.slowScriptWarnMs;
         // Options turn a limit off with 0 or less, the file only with 0.
@@ -1548,17 +1553,20 @@ namespace Framework::Integrations::Server {
             if (!package.built || !CommitClientPackage(package)) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->error("Could not package client resource '{}': {}", name, package.error);
                 failure = package.error;
-                // Only while its bytes are what they were: replacing the file may be what failed, half way.
-                const std::filesystem::path served = std::filesystem::path(GetPackageStagingDir()) / (name + Framework::Utils::Package::kExtension);
-                if (const auto before = _packagesBefore.find(name); before != _packagesBefore.end() && Framework::Utils::Crypto::Sha256FileHex(Framework::Utils::PathToUtf8(served)) == before->second.first) {
-                    _servedFiles[name + Framework::Utils::Package::kExtension] = served;
-                    std::tie(_packageHashes[name], _packageSizes[name])        = before->second;
+                // Only while its bytes are what they were.
+                if (const auto before = _packagesBefore.find(name); before != _packagesBefore.end()) {
+                    const std::string fileName         = Framework::Utils::Package::ServedFileName(name, before->second.first);
+                    const std::filesystem::path served = std::filesystem::path(GetPackageStagingDir()) / fileName;
+                    if (Framework::Utils::Crypto::Sha256FileHex(Framework::Utils::PathToUtf8(served)) == before->second.first) {
+                        _servedFiles[fileName]                              = served;
+                        std::tie(_packageHashes[name], _packageSizes[name]) = before->second;
+                    }
                 }
             }
             else {
-                _servedFiles[name + Framework::Utils::Package::kExtension] = package.served;
-                _packageHashes[name]                                       = package.sha256;
-                _packageSizes[name]                                        = package.size;
+                _servedFiles[package.served.filename().string()] = package.served;
+                _packageHashes[name]                             = package.sha256;
+                _packageSizes[name]                              = package.size;
                 packagedFiles += package.fileCount;
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Packaged client resource '{}': {} files, {} bytes, sha256 {}", name, package.fileCount, package.size, package.sha256.substr(0, 16));
             }
@@ -1701,8 +1709,10 @@ namespace Framework::Integrations::Server {
         }
 
         // Drop what the resource served before; it is recorded again below or it is gone.
-        _servedFiles.erase(name + Framework::Utils::Package::kExtension);
-        _packageHashes.erase(name);
+        if (const auto hash = _packageHashes.find(name); hash != _packageHashes.end()) {
+            _servedFiles.erase(Framework::Utils::Package::ServedFileName(name, hash->second));
+            _packageHashes.erase(hash);
+        }
         _packageSizes.erase(name);
         // The paks only when there are new ones to put in their place, or the resource now ships none.
         if (const auto paks = _assetPaks.find(name); paks != _assetPaks.end() && !built.paksFailed) {

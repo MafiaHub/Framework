@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Framework::Utils::Package {
@@ -39,6 +40,13 @@ namespace Framework::Utils::Package {
     inline constexpr uint32_t kMaxEntrySize   = 64u * 1024 * 1024;
 
     inline constexpr const char *kExtension = ".fwpak";
+
+    // The name a container is staged and served under: `<resource>.<hash prefix>.fwpak`. The hash makes
+    // a changed container a new file, so one is never rewritten under a download and a URL always
+    // answers with the same bytes, whatever cache stands in between.
+    inline std::string ServedFileName(std::string_view resource, std::string_view sha256) {
+        return std::string(resource) + "." + std::string(sha256.substr(0, 16)) + kExtension;
+    }
 
     class Writer final {
       public:

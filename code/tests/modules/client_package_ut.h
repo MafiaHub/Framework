@@ -18,6 +18,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace ClientPackageTest {
     inline void WriteText(const std::filesystem::path &path, const std::string &text) {
@@ -56,7 +57,8 @@ MODULE(client_package, {
         Framework::Integrations::Server::ClientPackage package = Framework::Integrations::Server::BuildClientPackage(request);
         EQUALS(package.built, true);
         EQUALS(package.sha256.size(), static_cast<size_t>(64));
-        EQUALS(package.served == root / "staging" / "demo.fwpak", true);
+        // Its name carries its hash, so a changed package is another file and another URL.
+        EQUALS(package.served == root / "staging" / ("demo." + package.sha256.substr(0, 16) + ".fwpak"), true);
         // Not where clients fetch it from until the tick thread says so.
         EQUALS(std::filesystem::exists(package.served), false);
 
@@ -87,7 +89,8 @@ MODULE(client_package, {
         EQUALS(Framework::Integrations::Server::CommitClientPackage(second), true);
         EQUALS(Framework::Utils::Crypto::Sha256FileHex(second.served.string()) == second.sha256, true);
         EQUALS(Framework::Integrations::Server::AssetFileServer::HasCurrentChunkList(second.served), true);
-        // Nothing of the build is left beside the served file.
+        EQUALS(second.served == first.served, false);
+        // Neither the build nor the package it replaces is left beside the served file.
         size_t files = 0;
         for ([[maybe_unused]] const auto &entry : std::filesystem::directory_iterator(root / "staging")) {
             ++files;
@@ -109,6 +112,33 @@ MODULE(client_package, {
         EQUALS(again.pending.empty(), true);
         EQUALS(Framework::Integrations::Server::CommitClientPackage(again), true);
         EQUALS(std::filesystem::last_write_time(first.served) == written, true);
+        std::filesystem::remove_all(root);
+    });
+
+    IT("removes a resource's earlier packages and nobody else's", {
+        const auto root    = scratch("fw_client_package_earlier");
+        const auto request = ClientPackageTest::Resource(root, "console.log('one')");
+        const auto staging = root / "staging";
+        const std::string hash(16, 'a');
+        const std::vector<std::string> gone = {"demo." + hash + ".fwpak", "demo." + hash + ".fwpak.chunks"};
+        const std::vector<std::string> kept = {"demo.fwpak", "demo.extra.fwpak", "demo.extra." + hash + ".fwpak", "demo2." + hash + ".fwpak", "demo.stream." + hash + ".pak", "demo." + hash + ".fwpak.9.next"};
+        for (const auto &name : gone) {
+            ClientPackageTest::WriteText(staging / name, "old");
+        }
+        for (const auto &name : kept) {
+            ClientPackageTest::WriteText(staging / name, "other");
+        }
+        Framework::Integrations::Server::ClientPackage package = Framework::Integrations::Server::BuildClientPackage(request);
+        // Until it is committed the earlier ones may still be announced.
+        EQUALS(std::filesystem::exists(staging / gone[0]), true);
+        EQUALS(Framework::Integrations::Server::CommitClientPackage(package), true);
+        for (const auto &name : gone) {
+            EQUALS(std::filesystem::exists(staging / name), false);
+        }
+        for (const auto &name : kept) {
+            EQUALS(std::filesystem::exists(staging / name), true);
+        }
+        EQUALS(std::filesystem::exists(package.served), true);
         std::filesystem::remove_all(root);
     });
 
@@ -137,7 +167,7 @@ MODULE(client_package, {
         EQUALS(package.built, false);
         EQUALS(package.error.empty(), false);
         EQUALS(Framework::Integrations::Server::CommitClientPackage(package), false);
-        EQUALS(std::filesystem::exists(root / "staging" / "demo.fwpak"), false);
+        EQUALS(std::filesystem::is_empty(root / "staging"), true);
         std::filesystem::remove_all(root);
     });
 

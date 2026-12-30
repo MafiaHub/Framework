@@ -33,7 +33,7 @@ namespace Framework::Integrations::Server {
         constexpr auto kQueueEntryLifetime = std::chrono::seconds(AssetFileServer::kRetryAfterSeconds * 4);
     } // namespace
 
-    bool AssetFileServer::Register(size_t maxTransfers) {
+    bool AssetFileServer::Register(size_t maxTransfers, std::string originSecret) {
         const auto webServer = CoreModules::GetWebserver();
         if (!webServer) {
             return false;
@@ -42,9 +42,11 @@ namespace Framework::Integrations::Server {
         // slots never add up to more than the budget. What is left over stays with the other routes.
         _transfersPerSlot = std::max<size_t>(std::min(kMaxTransfersPerClient, maxTransfers), 1);
         _maxClients       = std::max<size_t>(maxTransfers / _transfersPerSlot, 1);
+        _originSecret     = std::move(originSecret);
         webServer->RegisterRequest(R"(/files/([^/]+))", [this](const httplib::Request &req, httplib::Response &res) {
             const std::string token = req.get_header_value(kTokenHeader);
-            if (!IsGranted(token)) {
+            const bool origin       = IsOrigin(token);
+            if (!origin && !IsGranted(token)) {
                 res.status = 403;
                 return;
             }
@@ -81,7 +83,7 @@ namespace Framework::Integrations::Server {
 
             // A transfer holds its worker until the last byte, so the slot is taken here and given back
             // by the releaser, which httplib runs however the response ends.
-            const Admission admission = Acquire(token);
+            const Admission admission = origin ? AcquireOrigin() : Acquire(token);
             if (!admission.granted) {
                 res.status = 503;
                 res.set_header("Retry-After", std::to_string(kRetryAfterSeconds));
@@ -99,8 +101,13 @@ namespace Framework::Integrations::Server {
                     const auto read = stream->read(buffer->data(), static_cast<std::streamsize>(std::min(length, buffer->size()))).gcount();
                     return read > 0 && sink.write(buffer->data(), static_cast<size_t>(read));
                 },
-                [this, token](bool) {
-                    Release(token);
+                [this, token, origin](bool) {
+                    if (origin) {
+                        --_originTransfers;
+                    }
+                    else {
+                        Release(token);
+                    }
                 });
         });
         // Declared after the file route, which wins for a published name: every other path under /files/
@@ -140,6 +147,18 @@ namespace Framework::Integrations::Server {
         std::erase_if(_queue, [&token](const auto &entry) {
             return entry.first == token;
         });
+    }
+
+    bool AssetFileServer::IsOrigin(const std::string &token) const {
+        return !_originSecret.empty() && Utils::Crypto::ConstantTimeEquals(_originSecret, token);
+    }
+
+    AssetFileServer::Admission AssetFileServer::AcquireOrigin() {
+        if (++_originTransfers > kMaxOriginTransfers) {
+            --_originTransfers;
+            return {false, 0};
+        }
+        return {true, 0};
     }
 
     bool AssetFileServer::IsGranted(const std::string &token) {

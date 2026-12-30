@@ -313,7 +313,8 @@ namespace Framework::Integrations::Client {
             return false;
         }
         const RetryPolicy &policy = transfer.retry;
-        if (result.busy) {
+        // Only the game port has a queue. A mirror's 503 is a failed request: another source has the file.
+        if (result.busy && !source.token.empty()) {
             // A full server is asked again after the pause it names; waiting is not failing. The
             // wait is bounded only by the policy, so a server that never frees a slot does not
             // park the client for good.

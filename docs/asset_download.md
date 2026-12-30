@@ -20,7 +20,10 @@ pak never costs the player the join. The code is
    does not match is fetched.
 3. Each missing file is asked of the mirrors first, then of
    `http://<host>:<port>/files/<name>` on the game port over TCP with the
-   token in `X-Download-Token`. A source that serves the file's chunk list
+   token in `X-Download-Token`. Every name carries the first 16 digits of the
+   file's SHA-256 (`<resource>.<hash>.fwpak`, `<resource>.<lane>.<hash>.pak`),
+   so a URL always means the same bytes; the client's cache keeps a package as
+   `<resource>.fwpak`. A source that serves the file's chunk list
    gets the file assembled from it (below); one that does not is read whole,
    resumable from the bytes already received. The file is verified with
    SHA-256 before it is renamed into place, and its note is written.
@@ -84,7 +87,8 @@ take. Chunk lists are answered outside the slots.
 On the client a `503` is a wait, not a failed attempt: the downloader asks
 again after the pause the server names, for as long as
 `InstanceOptions::downloadQueueWaitMs` allows (0, the default, waits as long
-as the server keeps answering). `AssetDownloadStatus::waitingForSlot` and
+as the server keeps answering). A mirror has no queue: its `503` is a failed
+attempt, and the next source is asked once they run out. `AssetDownloadStatus::waitingForSlot` and
 `queuePosition` carry the state to the mod's loading card.
 
 ## Why a flaky link still finishes
@@ -153,7 +157,8 @@ player slot, as before.
 `download-url` names one or more HTTP(S) origins, separated by spaces or
 commas, tried in order before the game port, with no token. The server logs
 at start which files to copy there from its staging directory; copy the
-`.chunks` lists with them. A mirror that fails, serves wrong bytes or cannot
+`.chunks` lists with them, again whenever a resource changes. A changed file has
+a new name, so a mirror never holds a stale one. A mirror that fails, serves wrong bytes or cannot
 serve ranges falls back per file.
 
 A client uses at most 8 of the announced mirrors (`kMaxDownloadMirrors`) and
@@ -163,6 +168,46 @@ link-local or unspecified, judged on the URL text alone. The host the player
 connected to is always accepted, so a LAN server may mirror itself. A mod
 that mirrors from another machine on its LAN sets
 `InstanceOptions::allowPrivateDownloadMirrors`.
+
+### A cache that fetches by itself
+
+With `download-origin-secret` set (config or command line), whoever sends it in `X-Download-Token` may read `/files/`
+without being a player. Point `download-url` at a cache that does, and nothing
+has to be copied: the first miss fetches the file from the game port, and a
+changed file is a new URL, so nothing has to be purged.
+
+- The cache's transfers have a budget of their own, `kMaxOriginTransfers` (16),
+  with workers of their own. Past it the answer is `503`.
+- The secret travels in clear over HTTP on the game port, and opens what any
+  connected player can already download. Players never receive it.
+
+The client fetches large files by range, so the cache must fetch by range too,
+or every range of a cold file costs the whole file. In nginx that is the slice
+module, which is not in every build (`nginx -V` lists
+`--with-http_slice_module`):
+
+```nginx
+proxy_cache_path /var/cache/nginx/game keys_zone=game:10m max_size=20g inactive=30d use_temp_path=off;
+
+server {
+    listen 80;
+    server_name cache.example.com;
+
+    location /my-server/ {
+        slice                  4m;
+        proxy_cache            game;
+        proxy_cache_key        $uri$slice_range;
+        proxy_cache_valid      200 206 30d;
+        proxy_cache_lock       on;
+        proxy_set_header       Range $slice_range;
+        proxy_set_header       X-Download-Token "the-download-origin-secret";
+        proxy_pass             http://game.example.com:27015/files/;
+    }
+}
+```
+
+with `"download-url": "http://cache.example.com/my-server"`. Whoever knows a
+file's URL can fetch it from the cache, as from any mirror.
 
 ## What the log says
 

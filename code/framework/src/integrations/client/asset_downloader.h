@@ -41,8 +41,8 @@ namespace Framework::Integrations::Client {
     class AssetDownloader final {
       public:
         struct Job {
-            std::string fileName;
-            std::string path;
+            std::string fileName; // what the sources serve it as
+            std::string path;     // where the cache keeps it; its name may differ
             std::string sha256;
             uint64_t size = 0;
             // Older files whose chunks may be reused: a previous version of the same lane pak, the
