@@ -519,8 +519,9 @@ namespace Framework::Integrations::Server {
         }
         FW_PROFILE_SCOPE_N("Server::Telemetry");
         Services::TelemetryTick report;
-        auto *peer                = _networkingEngine ? _networkingEngine->GetNetworkServer()->GetPeer() : nullptr;
-        report.players            = peer ? static_cast<int32_t>(peer->NumberOfConnections()) : 0;
+        // Those who joined the world, as maxPlayers counts them: a connection still downloading is not a player yet.
+        auto *net                 = _networkingEngine ? _networkingEngine->GetNetworkServer() : nullptr;
+        report.players            = net ? static_cast<int32_t>(net->GetJoinedPlayerCount()) : 0;
         report.maxPlayers         = _opts.maxPlayers;
         report.pendingConnections = _telemetryPendingConnections;
         report.admitted           = _admissionStats.admitted;

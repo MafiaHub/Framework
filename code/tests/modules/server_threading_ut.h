@@ -343,6 +343,18 @@ MODULE(server_threading, {
             endpoint.listen_after_bind();
         });
         endpoint.wait_until_ready();
+        // A failed check leaves the case at once: the listener must be joined on that way out too, or destroying
+        // it ends the process before the failure is reported.
+        struct StopListener {
+            httplib::Server &endpoint;
+            std::thread &listener;
+            ~StopListener() {
+                endpoint.stop();
+                if (listener.joinable()) {
+                    listener.join();
+                }
+            }
+        } stopListener {endpoint, listener};
 
         nlohmann::json report;
         nlohmann::json state;
@@ -368,8 +380,6 @@ MODULE(server_threading, {
             server.started = false;
             server.Stop();
         }
-        endpoint.stop();
-        listener.join();
         {
             std::lock_guard lock(mutex);
             report = reports.empty() ? nlohmann::json() : reports.front();

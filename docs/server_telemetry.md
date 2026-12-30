@@ -21,7 +21,7 @@ Numbers about the server process, and the versions it runs. Nothing about player
 
 | Reported | From |
 |---|---|
-| Players, player slots, connections waiting on `playerConnecting` | the peer, the options, the connection gate |
+| Players who joined the world, player slots, connections waiting on `playerConnecting` | the peer's roster, the options, the connection gate |
 | Connection requests by outcome (admitted, refused, timed out, ...) | `AdmissionStats` |
 | Duration of every tick, as a histogram | `TickBreakdown::totalMs` |
 | Time per tick phase (scripts, replication, network, game, other) | `TickBreakdown` |
