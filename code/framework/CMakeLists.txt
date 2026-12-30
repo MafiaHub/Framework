@@ -169,6 +169,7 @@ set(FRAMEWORK_CLIENT_SRC
     src/integrations/client/scripting/builtins/voice.cpp
     src/integrations/client/scripting/builtins/nametags.cpp
     src/integrations/client/scripting/builtins/fonts.cpp
+    src/integrations/client/scripting/builtins/frames.cpp
 
     src/utils/key_names.cpp
 

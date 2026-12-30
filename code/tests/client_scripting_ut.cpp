@@ -24,6 +24,7 @@
 #include <thread>
 
 #include "modules/fonts_ut.h"
+#include "modules/frames_ut.h"
 // For its loopback of a server and a client; its tests are FrameworkTests'.
 #define FW_REPLICATION_RIGS_ONLY
 #include "modules/replication_ut.h"
@@ -1010,6 +1011,7 @@ int main() {
     Framework::Logging::GetInstance()->PauseLogging(true);
     UNIT_MODULE(client_scripting);
     UNIT_MODULE(fonts);
+    UNIT_MODULE(frames);
 #ifdef _WIN32
     UNIT_MODULE(keybinds);
 #endif
