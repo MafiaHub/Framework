@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 // The MafiaNet archive links RNNoise into RakVoice but ships no header for it, so the entry
 // points used here are declared from RNNoise's own rnnoise.h. They are plain C and have not
@@ -80,7 +81,7 @@ namespace Framework::Voice {
 
         float speech = 0.0f;
         // RNNoise works on floats at int16 scale, not on [-1, 1].
-        for (uint32_t half = 0; half < 2; half++) {
+        for (size_t half = 0; half < 2; half++) {
             const int16_t *samples = frame + half * kHalfSamples;
             for (uint32_t i = 0; i < kHalfSamples; i++) {
                 _in[i] = static_cast<float>(samples[i]);

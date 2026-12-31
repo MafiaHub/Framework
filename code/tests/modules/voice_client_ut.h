@@ -233,6 +233,8 @@ namespace VoiceClientTest {
                     return false;
                 }
                 player.voice.SetSource(&player.microphone);
+                // On a machine of their own each: forty RNNoise more on this one would starve the listener.
+                player.voice.SetAutomaticGain(talkers <= 8);
                 if (i != 0 || engineSink) {
                     player.voice.SetSink(&player.engine);
                 }
