@@ -113,6 +113,7 @@ namespace Framework::GUI {
         CefWindowInfo MakeWindowInfo() const;
         CefBrowserSettings MakeBrowserSettings() const;
         void OnDocumentStarted();
+        void LoadPendingURL();
 
         // Drops side-button presses in flight, here and in the page: their releases no longer reach this view
         void ResetSideButtons();

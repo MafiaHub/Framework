@@ -174,7 +174,9 @@ namespace Framework::GUI {
         }
         Framework::Logging::GetLogger("Web")->warn("View {}: its group did not open '{}' within {} ms, giving it a renderer of its own", _id, _url, kNavigationStartTimeoutMs);
         // AdoptBrowser takes it from the life span handler, like one the group opened
-        CefBrowserHost::CreateBrowserSync(MakeWindowInfo(), _cefClient, _url, MakeBrowserSettings(), nullptr, nullptr);
+        if (!CefBrowserHost::CreateBrowserSync(MakeWindowInfo(), _cefClient, _url, MakeBrowserSettings(), nullptr, nullptr)) {
+            Framework::Logging::GetLogger("Web")->error("View {}: failed to create a CEF browser for '{}', it stays blank", _id, _url);
+        }
     }
 
     void View::AdoptBrowser() {
@@ -188,16 +190,22 @@ namespace Framework::GUI {
         if (_hasFocus) {
             _browser->GetHost()->SetFocus(true);
         }
-        if (!_pendingUrl.empty()) {
-            _navigationStarted = false;
-            _browser->GetMainFrame()->LoadURL(std::exchange(_pendingUrl, {}));
-        }
-        else if (_navigationStarted) {
+        if (_navigationStarted) {
             OnDocumentStarted();
         }
     }
 
+    void View::LoadPendingURL() {
+        _navigationStarted  = false;
+        _navigationIssuedAt = 0;
+        _browser->GetMainFrame()->LoadURL(std::exchange(_pendingUrl, {}));
+    }
+
     void View::OnDocumentStarted() {
+        // About to be replaced: what was asked for is for the next document
+        if (!_pendingUrl.empty()) {
+            return;
+        }
         // window object exists from main-frame load start; bind before anything talks to the page
         if (_sdk) {
             (void)_sdk->Init(_browser);
@@ -210,7 +218,7 @@ namespace Framework::GUI {
     void View::EvaluateScript(const std::string &script) {
         // CEF holds a script for the first document of a browser it creates, but a browser opened by
         // a group already has one, blank, that the script would be lost in.
-        if (_group && (!_browser || !_navigationStarted)) {
+        if (_group && (!_browser || !_navigationStarted || !_pendingUrl.empty())) {
             _pendingScripts.push_back(script);
             return;
         }
@@ -242,6 +250,10 @@ namespace Framework::GUI {
     void View::CheckNavigationStarted() {
         // A navigation the renderer never commits raises nothing at all: no load
         // error, no termination. Retry it rather than leave the view blank.
+        if (_browser && _navigationStarted && !_pendingUrl.empty()) {
+            LoadPendingURL();
+            return;
+        }
         if (!_browser || _navigationStarted || _navigationGaveUp) {
             return;
         }
@@ -251,6 +263,11 @@ namespace Framework::GUI {
             return;
         }
         if (now - _navigationIssuedAt < kNavigationStartTimeoutMs) {
+            return;
+        }
+
+        if (!_pendingUrl.empty()) {
+            LoadPendingURL();
             return;
         }
 
@@ -341,7 +358,10 @@ namespace Framework::GUI {
     }
 
     void View::LoadURL(const std::string &url) {
-        if (!_browser && _group) {
+        // A first document already being committed would still start after this one was asked for, and
+        // take the scripts meant for it: so it starts first, and CheckNavigationStarted replaces it.
+        const bool deferred = _group && !_navigationGaveUp && (!_browser || !_navigationStarted || !_pendingUrl.empty());
+        if (deferred) {
             _pendingUrl = url;
         }
         else if (!_browser || !_browser->GetMainFrame()) {
@@ -350,7 +370,7 @@ namespace Framework::GUI {
         if (_lifeSpanHandler && !_lifeSpanHandler->GetAllowedOrigin().empty()) {
             LockToOrigin(url);
         }
-        if (_browser) {
+        if (!deferred) {
             _browser->GetMainFrame()->LoadURL(url);
         }
     }
