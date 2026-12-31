@@ -94,6 +94,28 @@ namespace Framework::Integrations::Client {
                 }
                 return {{"views", std::move(views)}};
             }});
+        registry.Add({"overlay.cef.media", "Pages and the player's microphone and camera: the question waiting for the player (`asking`, null when none), the views using a device now, and the saved answers.", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads,
+            [&instance](const nlohmann::json &) -> nlohmann::json {
+                nlohmann::json asking     = nullptr;
+                nlohmann::json captures   = nlohmann::json::array();
+                nlohmann::json saved      = nlohmann::json::array();
+                constexpr auto permission = [](Framework::GUI::MediaPermission value) {
+                    return value == Framework::GUI::MediaPermission::Allow ? "allow" : value == Framework::GUI::MediaPermission::Block ? "block" : "ask";
+                };
+                if (auto *manager = instance.GetWebManager()) {
+                    const auto &access = manager->GetMediaAccess();
+                    if (const auto *request = access.GetPrompt()) {
+                        asking = {{"resource", request->resource}, {"origin", request->origin}, {"microphone", request->devices.microphone}, {"camera", request->devices.camera}};
+                    }
+                    for (const auto &capture : access.GetCaptures()) {
+                        captures.push_back({{"view", capture.viewId}, {"resource", capture.resource}, {"microphone", capture.devices.microphone}, {"camera", capture.devices.camera}});
+                    }
+                    for (const auto &grant : access.GetGrants()) {
+                        saved.push_back({{"server", grant.server}, {"resource", grant.resource}, {"microphone", permission(grant.microphone)}, {"camera", permission(grant.camera)}});
+                    }
+                }
+                return {{"asking", std::move(asking)}, {"captures", std::move(captures)}, {"saved", std::move(saved)}};
+            }});
         registry.Add({"overlay.cef.view.set", "Show or hide a web view (`visible`), or give or take its keyboard focus (`focused`).",
             Framework::Devtools::ObjectSchema({{"id", {{"type", "integer"}}}, {"visible", {{"type", "boolean"}}}, {"focused", {{"type", "boolean"}}}}, {"id"}), Affinity::Tick, Effect::Changes, [&instance](const nlohmann::json &params) {
                 Framework::GUI::View &view = ViewOf(instance, params.at("id").get<int>());

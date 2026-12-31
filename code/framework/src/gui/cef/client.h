@@ -17,6 +17,7 @@
 #include "display_handler.h"
 #include "life_span_handler.h"
 #include "load_handler.h"
+#include "permission_handler.h"
 #include "render_handler.h"
 
 namespace Framework::GUI {
@@ -30,11 +31,12 @@ namespace Framework::GUI::CEF {
         CefRefPtr<LifeSpanHandler> _lifeSpanHandler;
         CefRefPtr<LoadHandler> _loadHandler;
         CefRefPtr<DisplayHandler> _displayHandler;
+        CefRefPtr<PermissionHandler> _permissionHandler;
         SDK *_sdk = nullptr;
         OnViewEventCallback _onViewEvent;
 
       public:
-        Client(CefRefPtr<RenderHandler> renderHandler, CefRefPtr<LifeSpanHandler> lifeSpanHandler, CefRefPtr<LoadHandler> loadHandler, CefRefPtr<DisplayHandler> displayHandler, SDK *sdk);
+        Client(CefRefPtr<RenderHandler> renderHandler, CefRefPtr<LifeSpanHandler> lifeSpanHandler, CefRefPtr<LoadHandler> loadHandler, CefRefPtr<DisplayHandler> displayHandler, CefRefPtr<PermissionHandler> permissionHandler, SDK *sdk);
 
         CefRefPtr<CefRenderHandler> GetRenderHandler() override {
             return _renderHandler;
@@ -50,6 +52,10 @@ namespace Framework::GUI::CEF {
 
         CefRefPtr<CefDisplayHandler> GetDisplayHandler() override {
             return _displayHandler;
+        }
+
+        CefRefPtr<CefPermissionHandler> GetPermissionHandler() override {
+            return _permissionHandler;
         }
 
         CefRefPtr<CefRequestHandler> GetRequestHandler() override {

@@ -65,4 +65,10 @@ namespace Framework::GUI::CEF {
         // windowless: no window to host a native tooltip, the script draws it
         return true;
     }
+
+    void DisplayHandler::OnMediaAccessChange(CefRefPtr<CefBrowser> browser, bool hasVideoAccess, bool hasAudioAccess) {
+        if (_onMediaCapture) {
+            _onMediaCapture(hasAudioAccess, hasVideoAccess);
+        }
+    }
 } // namespace Framework::GUI::CEF

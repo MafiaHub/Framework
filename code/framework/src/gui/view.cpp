@@ -80,10 +80,17 @@ namespace Framework::GUI {
         }
         if (_displayHandler) {
             _displayHandler->SetViewEventCallback(nullptr);
+            _displayHandler->SetOnMediaCapture(nullptr);
         }
         if (_lifeSpanHandler) {
             _lifeSpanHandler->SetViewEventCallback(nullptr);
             _lifeSpanHandler->SetOnBeforeBrowseCallback(nullptr);
+        }
+        if (_permissionHandler) {
+            _permissionHandler->SetOnMediaRequest(nullptr);
+        }
+        if (_manager) {
+            _manager->GetMediaAccess().CloseView(_id);
         }
 
         if (!_browser && _lifeSpanHandler) {
@@ -110,10 +117,11 @@ namespace Framework::GUI {
         _y              = offsetY;
 
         // Create CEF handlers
-        _renderHandler   = new CEF::RenderHandler();
-        _lifeSpanHandler = new CEF::LifeSpanHandler();
-        _loadHandler     = new CEF::LoadHandler();
-        _displayHandler  = new CEF::DisplayHandler();
+        _renderHandler     = new CEF::RenderHandler();
+        _lifeSpanHandler   = new CEF::LifeSpanHandler();
+        _loadHandler       = new CEF::LoadHandler();
+        _displayHandler    = new CEF::DisplayHandler();
+        _permissionHandler = new CEF::PermissionHandler();
 
         _renderHandler->SetDimensions(width, height);
 
@@ -131,9 +139,15 @@ namespace Framework::GUI {
         _loadHandler->SetViewEventCallback(forward);
         _displayHandler->SetViewEventCallback(forward);
         _lifeSpanHandler->SetViewEventCallback(forward);
+        _permissionHandler->SetOnMediaRequest([this](const std::string &origin, uint32_t permissions, CefRefPtr<CefMediaAccessCallback> callback) {
+            RequestMedia(origin, permissions, callback);
+        });
+        _displayHandler->SetOnMediaCapture([this](bool microphone, bool camera) {
+            _manager->GetMediaAccess().SetCapture(_id, _owner, {microphone, camera});
+        });
 
         // Create CEF client
-        _cefClient = new CEF::Client(_renderHandler, _lifeSpanHandler, _loadHandler, _displayHandler, _sdk.get());
+        _cefClient = new CEF::Client(_renderHandler, _lifeSpanHandler, _loadHandler, _displayHandler, _permissionHandler, _sdk.get());
         _cefClient->SetViewEventCallback(forward);
 
         if (_group) {
@@ -332,6 +346,26 @@ namespace Framework::GUI {
         if (_onViewEventCallback) {
             _onViewEventCallback(data);
         }
+    }
+
+    void View::RequestMedia(const std::string &origin, uint32_t permissions, CefRefPtr<CefMediaAccessCallback> callback) {
+        // The screen shows more than the game and its sound more than the server's: neither is ever a page's to capture.
+        constexpr uint32_t kDevices = CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE | CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE;
+        // A frame off the view's locked origin is somebody else's page; its events are dropped too (cef/client.cpp).
+        const auto &locked = _lifeSpanHandler->GetAllowedOrigin();
+        if ((permissions & ~kDevices) != 0 || (!locked.empty() && CEF::LifeSpanHandler::OriginFromURL(origin) != locked)) {
+            callback->Cancel();
+            return;
+        }
+        const MediaDevices devices {(permissions & CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE) != 0, (permissions & CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE) != 0};
+        _manager->GetMediaAccess().Request(_id, _owner, origin, devices, [callback, permissions](bool allowed) {
+            if (allowed) {
+                callback->Continue(permissions);
+            }
+            else {
+                callback->Cancel();
+            }
+        });
     }
 
     void View::LockToOrigin(const std::string &url) {

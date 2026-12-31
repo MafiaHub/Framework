@@ -16,6 +16,7 @@
 #include "modules/input_state_ut.h"
 #include "modules/key_names_ut.h"
 #include "modules/logger_ut.h"
+#include "modules/media_access_ut.h"
 #include "modules/nametag_ut.h"
 #include "modules/path_ut.h"
 #include "modules/persistent_config_ut.h"
@@ -52,6 +53,7 @@ UNIT_GROUP(core) {
     UNIT_MODULE(url_protocol);
     UNIT_MODULE(spsc_ring);
     UNIT_MODULE(gui_resources);
+    UNIT_MODULE(media_access);
     UNIT_MODULE(cef_runtime_files);
     UNIT_MODULE(streamed_assets);
     UNIT_MODULE(nametag);

@@ -71,6 +71,10 @@ namespace Framework::Integrations::Client {
         // player clears to fix a download. Empty puts it at <cacheRoot>/account.key.
         std::filesystem::path accountKeyPath;
 
+        // Where the player's answers to pages asking for their microphone and camera are saved (gui/media_access.h).
+        // Empty puts it at <cacheRoot>/media_permissions.json.
+        std::filesystem::path mediaPermissionsPath;
+
         // A first download whose missing asset paks exceed this waits for GrantAssetConsent().
         uint64_t assetConsentThreshold = ~0ull;
 

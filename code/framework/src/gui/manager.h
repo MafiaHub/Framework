@@ -26,6 +26,7 @@
 #include "cef/app.h"
 #include "clipboard.h"
 #include "graphics/renderer.h"
+#include "media_access.h"
 #include "resources/directory_provider.h"
 #include "resources/memory_provider.h"
 #include "resources/resource_registry.h"
@@ -49,6 +50,9 @@ namespace Framework::GUI {
 
         // mutable so const readers can lock
         mutable std::recursive_mutex _renderMutex;
+
+        // Before the views, which tell it when they close
+        MediaAccess _mediaAccess;
 
         std::vector<std::unique_ptr<View>> _views;
 
@@ -113,6 +117,7 @@ namespace Framework::GUI {
         // cost less memory, and a page that hangs or crashes takes the group's others with it. The view of
         // a group gets its browser some ticks later; what is asked of it before that is kept. With no
         // group, or a page that is not on fw://, a view has a process of its own.
+        // |group| is also the resource the view belongs to: View::SetOwner.
         int CreateView(const std::string &url, int width, int height, int offsetX = 0, int offsetY = 0, const std::string &group = {});
         bool DestroyView(int id);
 
@@ -158,6 +163,14 @@ namespace Framework::GUI {
         }
 
         View *GetView(int id) const;
+
+        // Which resources' pages may use the player's microphone and camera, and the host's prompt for it.
+        MediaAccess &GetMediaAccess() {
+            return _mediaAccess;
+        }
+        const MediaAccess &GetMediaAccess() const {
+            return _mediaAccess;
+        }
 
         void RegisterSchemeHandlerFactory(const std::string &schema, const std::string &domain, Framework::GUI::CEF::SchemaHandlerFactoryCallback callback);
 

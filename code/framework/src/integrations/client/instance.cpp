@@ -310,6 +310,7 @@ namespace Framework::Integrations::Client {
         }
 
         CoreModules::SetWebManager(_webManager.get());
+        _webManager->GetMediaAccess().SetStorePath(_opts.mediaPermissionsPath.empty() ? Utils::PathFromUtf8(GetCacheRoot()) / "media_permissions.json" : _opts.mediaPermissionsPath);
 
         InitNetworkingMessages();
         InitAssetDownloader();
@@ -949,6 +950,7 @@ namespace Framework::Integrations::Client {
 
             // Destroy scriptable web views
             if (_webManager) {
+                _webManager->GetMediaAccess().ClearServer();
                 _webManager->CleanupViews();
             }
         });
@@ -1036,6 +1038,10 @@ namespace Framework::Integrations::Client {
 
         _admitted = false;
         _admissionStatus.clear();
+        if (_webManager) {
+            // By address, not by anything the server says of itself: another server could say the same.
+            _webManager->GetMediaAccess().SetServer(host, port);
+        }
         auto result = _networkingEngine->Connect(host, port, password, identity.Encode());
         SetConnectionPhase(result ? ConnectionPhase::Connecting : ConnectionPhase::Disconnected);
         return result;

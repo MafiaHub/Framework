@@ -153,6 +153,12 @@ namespace Framework::GUI {
     Manager::Manager() {
         _clipboard        = std::make_unique<SystemClipboard>();
         _resourceRegistry = new Resources::ResourceRegistry();
+        // Nothing takes a running capture from a page but ending the page.
+        _mediaAccess.SetOnRevoked([this](int viewId) {
+            if (auto *view = GetView(viewId); view && view->GetBrowser()) {
+                view->GetBrowser()->Reload();
+            }
+        });
     }
 
     Manager::~Manager() {
@@ -163,6 +169,8 @@ namespace Framework::GUI {
 
     void Manager::Shutdown() {
         bool cefStopped = false;
+        // CEF's callbacks go back to it before it stops
+        _mediaAccess.Shutdown();
         {
             std::scoped_lock lock(_renderMutex);
             for (auto &view : _views) {
@@ -582,6 +590,7 @@ namespace Framework::GUI {
         }
 
         view->SetGroup(GetViewGroup(group, url));
+        view->SetOwner(group);
         if (auto result = view->Init(url, width, height, offsetX, offsetY, _gpuAccelerated); !result) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: {}", result.GetError().message);
             return -1;
@@ -639,6 +648,7 @@ namespace Framework::GUI {
     void Manager::RetireView(std::unique_ptr<View> view) {
         // Caller holds _renderMutex. Hide it, then let it age out in Update.
         _focusSuspended.erase(view->GetId());
+        _mediaAccess.CloseView(view->GetId());
         view->Display(false);
         view->Focus(false);
         _dyingViews.emplace_back(std::move(view), 0);

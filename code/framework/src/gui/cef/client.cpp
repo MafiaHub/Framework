@@ -10,11 +10,12 @@
 #include "gui/sdk.h"
 
 namespace Framework::GUI::CEF {
-    Client::Client(CefRefPtr<RenderHandler> renderHandler, CefRefPtr<LifeSpanHandler> lifeSpanHandler, CefRefPtr<LoadHandler> loadHandler, CefRefPtr<DisplayHandler> displayHandler, SDK *sdk)
+    Client::Client(CefRefPtr<RenderHandler> renderHandler, CefRefPtr<LifeSpanHandler> lifeSpanHandler, CefRefPtr<LoadHandler> loadHandler, CefRefPtr<DisplayHandler> displayHandler, CefRefPtr<PermissionHandler> permissionHandler, SDK *sdk)
         : _renderHandler(renderHandler)
         , _lifeSpanHandler(lifeSpanHandler)
         , _loadHandler(loadHandler)
         , _displayHandler(displayHandler)
+        , _permissionHandler(permissionHandler)
         , _sdk(sdk) {}
 
     bool Client::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefProcessId sourceProcess, CefRefPtr<CefProcessMessage> message) {
