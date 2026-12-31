@@ -50,7 +50,7 @@ namespace Framework::GUI {
 
     // A question for the player: only the devices they have not decided on yet.
     struct MediaAccessRequest {
-        uint32_t id = 0;
+        uint32_t id = 0; // another one once the devices change: an answer is only for what was shown
         std::string server;
         std::string resource;
         std::string origin; // of the page that asks; a resource's own pages are all on fw://resources
@@ -105,6 +105,7 @@ namespace Framework::GUI {
         // The Manager's side.
         void SetOnRevoked(OnRevoked callback);
         void Request(int viewId, const std::string &resource, const std::string &origin, MediaDevices devices, Reply reply);
+        // A capture the player took back before it started is revoked here.
         void SetCapture(int viewId, const std::string &resource, MediaDevices devices);
         void CloseView(int viewId);
         // Refuses whoever waits.
@@ -125,12 +126,12 @@ namespace Framework::GUI {
 
         Decision Decide(const std::string &resource, MediaDevices devices, MediaDevices &missing) const;
         const MediaGrant *Find(const std::string &server, const std::string &resource) const;
+        // Into the file as it is now, so that what another client saved there meanwhile stays.
         void Store(const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission);
         // Answers every question that is no longer one, and tells the host when the first changed.
         void Settle();
         void RefuseAll();
-        void Load();
-        void Save() const;
+        bool Save(const std::vector<MediaGrant> &grants) const;
 
         std::filesystem::path _path;
         std::string _server;

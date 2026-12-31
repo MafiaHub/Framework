@@ -98,10 +98,10 @@ namespace Framework::GUI {
         std::string _pendingUrl;
         std::vector<std::string> _pendingScripts;
 
-        unsigned long long _navigationIssuedAt                        = 0;
-        int _navigationReloads                                        = 0;
-        bool _navigationStarted                                       = false;
-        bool _navigationGaveUp                                        = false;
+        unsigned long long _navigationIssuedAt = 0;
+        int _navigationReloads                 = 0;
+        bool _navigationStarted                = false;
+        bool _navigationGaveUp                 = false;
 
         std::recursive_mutex _renderMutex;
         glm::vec2 _cursorPos {};
@@ -111,7 +111,7 @@ namespace Framework::GUI {
         int _id;
 
         void EmitViewEvent(const ViewEventData &data);
-        void RequestMedia(const std::string &origin, uint32_t permissions, CefRefPtr<CefMediaAccessCallback> callback);
+        void RequestMedia(const std::string &origin, uint32_t permissions, const CefRefPtr<CefMediaAccessCallback> &callback);
 
         CefWindowInfo MakeWindowInfo() const;
         CefBrowserSettings MakeBrowserSettings() const;

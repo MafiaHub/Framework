@@ -139,7 +139,7 @@ namespace Framework::GUI {
         _loadHandler->SetViewEventCallback(forward);
         _displayHandler->SetViewEventCallback(forward);
         _lifeSpanHandler->SetViewEventCallback(forward);
-        _permissionHandler->SetOnMediaRequest([this](const std::string &origin, uint32_t permissions, CefRefPtr<CefMediaAccessCallback> callback) {
+        _permissionHandler->SetOnMediaRequest([this](const std::string &origin, uint32_t permissions, const CefRefPtr<CefMediaAccessCallback> &callback) {
             RequestMedia(origin, permissions, callback);
         });
         _displayHandler->SetOnMediaCapture([this](bool microphone, bool camera) {
@@ -348,12 +348,13 @@ namespace Framework::GUI {
         }
     }
 
-    void View::RequestMedia(const std::string &origin, uint32_t permissions, CefRefPtr<CefMediaAccessCallback> callback) {
+    void View::RequestMedia(const std::string &origin, uint32_t permissions, const CefRefPtr<CefMediaAccessCallback> &callback) {
         // The screen shows more than the game and its sound more than the server's: neither is ever a page's to capture.
         constexpr uint32_t kDevices = CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE | CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE;
         // A frame off the view's locked origin is somebody else's page; its events are dropped too (cef/client.cpp).
+        // Without a lock nothing tells whose page asks.
         const auto &locked = _lifeSpanHandler->GetAllowedOrigin();
-        if ((permissions & ~kDevices) != 0 || (!locked.empty() && CEF::LifeSpanHandler::OriginFromURL(origin) != locked)) {
+        if ((permissions & ~kDevices) != 0 || locked.empty() || CEF::LifeSpanHandler::OriginFromURL(origin) != locked) {
             callback->Cancel();
             return;
         }

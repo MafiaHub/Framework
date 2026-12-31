@@ -37,7 +37,6 @@
 #include "networking/replication/replication_manager.h"
 #include "networking/state.h"
 
-
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -1038,11 +1037,11 @@ namespace Framework::Integrations::Client {
 
         _admitted = false;
         _admissionStatus.clear();
-        if (_webManager) {
+        auto result = _networkingEngine->Connect(host, port, password, identity.Encode());
+        if (result && _webManager) {
             // By address, not by anything the server says of itself: another server could say the same.
             _webManager->GetMediaAccess().SetServer(host, port);
         }
-        auto result = _networkingEngine->Connect(host, port, password, identity.Encode());
         SetConnectionPhase(result ? ConnectionPhase::Connecting : ConnectionPhase::Disconnected);
         return result;
     }

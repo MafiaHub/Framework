@@ -30,7 +30,8 @@ The first time, the promise waits while the player is asked. After that it answe
   could give the same. A server that moves is asked for again.
 - A request for both devices is granted whole or not at all, as `getUserMedia` wants it.
 - `getDisplayMedia` (the screen and the computer's sound) is always refused.
-- A frame off the view's own origin is refused. So are the host's own views, and everything outside a server.
+- A frame off the view's own origin is refused, and so is a view without `LockToOrigin`. So are the host's own
+  views, and everything outside a server.
 
 The answers are saved in `media_permissions.json`, in the client's cache root or at
 `InstanceOptions::mediaPermissionsPath`:
@@ -50,7 +51,8 @@ The answers are saved in `media_permissions.json`, in the client's cache root or
 prompt, every page that is not allowed already is refused.** Main thread only.
 
 - `SetOnPrompt(callback)`: called with the question to show, or null when none is left (it was answered, its page
-  closed, or the player left). Answer with `Answer(request->id, ...)`. One question shows at a time.
+  closed, or the player left). Answer with `Answer(request->id, ...)`. One question shows at a time. When its
+  devices change it comes again under another id, and the old id answers nothing.
 - `GetGrants()` and `SetPermission()`: for a settings page. A page using a device it loses is reloaded, which is
   what stops the capture.
 - `GetCaptures()`: the pages using a device now. Show the player: once allowed, a page starts without asking.

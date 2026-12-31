@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string_view>
 #include <system_error>
 
@@ -45,11 +47,60 @@ namespace Framework::GUI {
             const auto it = entry.find(key);
             return it != entry.end() && it->is_string() ? it->get<std::string>() : std::string();
         }
+
+        auto FindGrant(auto &grants, const std::string &server, const std::string &resource) {
+            return std::ranges::find_if(grants, [&](const MediaGrant &grant) {
+                return grant.server == server && grant.resource == resource;
+            });
+        }
+
+        // Nothing when there is no file, or none that can be read.
+        std::optional<std::vector<MediaGrant>> ReadGrants(const std::filesystem::path &path) {
+            std::ifstream file(path, std::ios::binary);
+            if (!file.is_open()) {
+                return std::nullopt;
+            }
+            const auto document = nlohmann::json::parse(file, nullptr, false);
+            const auto list     = document.is_object() ? document.find("permissions") : document.end();
+            if (!document.is_object() || list == document.end() || !list->is_array()) {
+                Logging::GetLogger("Web")->warn("The saved microphone and camera permissions cannot be read; the player is asked again");
+                return std::nullopt;
+            }
+            std::vector<MediaGrant> grants;
+            for (const auto &entry : *list) {
+                if (!entry.is_object()) {
+                    continue;
+                }
+                MediaGrant grant {ReadString(entry, "server"), ReadString(entry, "resource"), ReadPermission(entry, "microphone"), ReadPermission(entry, "camera")};
+                const bool decided = grant.microphone != MediaPermission::Ask || grant.camera != MediaPermission::Ask;
+                if (decided && !grant.server.empty() && !grant.resource.empty() && FindGrant(grants, grant.server, grant.resource) == grants.end()) {
+                    grants.push_back(std::move(grant));
+                }
+            }
+            return grants;
+        }
+
+        void Apply(std::vector<MediaGrant> &grants, const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission) {
+            auto it = FindGrant(grants, server, resource);
+            if (it == grants.end()) {
+                grants.push_back({server, resource});
+                it = std::prev(grants.end());
+            }
+            if (devices.microphone) {
+                it->microphone = permission;
+            }
+            if (devices.camera) {
+                it->camera = permission;
+            }
+            if (it->microphone == MediaPermission::Ask && it->camera == MediaPermission::Ask) {
+                grants.erase(it);
+            }
+        }
     } // namespace
 
     void MediaAccess::SetStorePath(const std::filesystem::path &path) {
-        _path = path;
-        Load();
+        _path   = path;
+        _grants = ReadGrants(path).value_or(std::vector<MediaGrant> {});
     }
 
     void MediaAccess::SetOnPrompt(OnPrompt callback) {
@@ -86,9 +137,7 @@ namespace Framework::GUI {
     }
 
     const MediaGrant *MediaAccess::Find(const std::string &server, const std::string &resource) const {
-        const auto it = std::ranges::find_if(_grants, [&](const MediaGrant &grant) {
-            return grant.server == server && grant.resource == resource;
-        });
+        const auto it = FindGrant(_grants, server, resource);
         return it == _grants.end() ? nullptr : &*it;
     }
 
@@ -167,8 +216,14 @@ namespace Framework::GUI {
         // Answered outside of the list: a reply runs the page's side, which may come back here.
         std::vector<std::pair<Reply, bool>> answered;
         for (auto it = _pending.begin(); it != _pending.end();) {
-            const auto decision = Decide(it->request.resource, it->asked, it->request.devices);
+            MediaDevices missing;
+            const auto decision = Decide(it->request.resource, it->asked, missing);
             if (decision == Decision::Ask && !it->replies.empty()) {
+                // Settings can put a device back in question: an answer to what was on screen must not cover it.
+                if (missing != it->request.devices) {
+                    it->request.devices = missing;
+                    it->request.id      = ++_lastId;
+                }
                 ++it;
                 continue;
             }
@@ -197,29 +252,24 @@ namespace Framework::GUI {
     }
 
     void MediaAccess::Store(const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission) {
-        auto it = std::ranges::find_if(_grants, [&](const MediaGrant &grant) {
-            return grant.server == server && grant.resource == resource;
-        });
-        if (it == _grants.end()) {
-            _grants.push_back({server, resource});
-            it = std::prev(_grants.end());
+        if (_path.empty()) {
+            Apply(_grants, server, resource, devices, permission);
+            return;
         }
-        if (devices.microphone) {
-            it->microphone = permission;
+        auto saved = ReadGrants(_path).value_or(_grants);
+        Apply(saved, server, resource, devices, permission);
+        if (Save(saved)) {
+            _grants = std::move(saved);
         }
-        if (devices.camera) {
-            it->camera = permission;
+        else {
+            Apply(_grants, server, resource, devices, permission);
         }
-        if (it->microphone == MediaPermission::Ask && it->camera == MediaPermission::Ask) {
-            _grants.erase(it);
-        }
-        Save();
     }
 
     void MediaAccess::SetPermission(const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission) {
-        // By value: the caller may hand back strings of the grant this is about to erase.
-        const std::string serverKey = server;
-        const std::string name      = resource;
+        // Copied: the caller may hand back strings of the grant this is about to erase.
+        const std::string serverKey = server;   // NOLINT(performance-unnecessary-copy-initialization)
+        const std::string name      = resource; // NOLINT(performance-unnecessary-copy-initialization)
         Store(serverKey, name, devices, permission);
         if (serverKey != _server) {
             return;
@@ -245,8 +295,13 @@ namespace Framework::GUI {
         std::erase_if(_captures, [viewId](const MediaCapture &capture) {
             return capture.viewId == viewId;
         });
-        if (devices.Any()) {
-            _captures.push_back({viewId, resource, devices});
+        if (!devices.Any()) {
+            return;
+        }
+        _captures.push_back({viewId, resource, devices});
+        MediaDevices missing;
+        if (Decide(resource, devices, missing) != Decision::Allow && _onRevoked) {
+            _onRevoked(viewId);
         }
     }
 
@@ -275,36 +330,9 @@ namespace Framework::GUI {
         Settle();
     }
 
-    void MediaAccess::Load() {
-        _grants.clear();
-        std::ifstream file(_path, std::ios::binary);
-        if (!file.is_open()) {
-            return; // nothing decided yet
-        }
-        const auto document = nlohmann::json::parse(file, nullptr, false);
-        const auto list     = document.is_object() ? document.find("permissions") : document.end();
-        if (!document.is_object() || list == document.end() || !list->is_array()) {
-            Logging::GetLogger("Web")->warn("The saved microphone and camera permissions cannot be read; the player is asked again");
-            return;
-        }
-        for (const auto &entry : *list) {
-            if (!entry.is_object()) {
-                continue;
-            }
-            MediaGrant grant {ReadString(entry, "server"), ReadString(entry, "resource"), ReadPermission(entry, "microphone"), ReadPermission(entry, "camera")};
-            const bool decided = grant.microphone != MediaPermission::Ask || grant.camera != MediaPermission::Ask;
-            if (decided && !grant.server.empty() && !grant.resource.empty() && !Find(grant.server, grant.resource)) {
-                _grants.push_back(std::move(grant));
-            }
-        }
-    }
-
-    void MediaAccess::Save() const {
-        if (_path.empty()) {
-            return;
-        }
+    bool MediaAccess::Save(const std::vector<MediaGrant> &grants) const {
         auto list = nlohmann::json::array();
-        for (const auto &grant : _grants) {
+        for (const auto &grant : grants) {
             nlohmann::json entry {{"server", grant.server}, {"resource", grant.resource}};
             if (grant.microphone != MediaPermission::Ask) {
                 entry["microphone"] = PermissionName(grant.microphone);
@@ -333,6 +361,8 @@ namespace Framework::GUI {
         }
         if (!written || error) {
             Logging::GetLogger("Web")->error("The microphone and camera permissions could not be saved; they last until the game closes");
+            return false;
         }
+        return true;
     }
 } // namespace Framework::GUI

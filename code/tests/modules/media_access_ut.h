@@ -168,6 +168,8 @@ MODULE(media_access, {
 
     IT("reloads only the pages using what the player takes back", {
         MediaAccessTest::Host host;
+        host.access.SetPermission("play.example.org:27015", "owlpost", MediaAccessTest::kBoth, Framework::GUI::MediaPermission::Allow);
+        host.access.SetPermission("play.example.org:27015", "duels", MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Allow);
         host.access.SetCapture(1, "owlpost", MediaAccessTest::kMicrophone);
         host.access.SetCapture(2, "owlpost", MediaAccessTest::kCamera);
         host.access.SetCapture(3, "duels", MediaAccessTest::kMicrophone);
@@ -177,6 +179,60 @@ MODULE(media_access, {
         EQUALS(host.reloaded == std::vector<int>({1}), true);
         host.access.CloseView(1);
         EQUALS(host.access.GetCaptures().size(), 2);
+    });
+
+    IT("reloads a page whose capture starts after the player took it back", {
+        MediaAccessTest::Host host;
+        host.Request("owlpost", MediaAccessTest::kMicrophone, 4);
+        host.Answer(Framework::GUI::MediaAccessAnswer::Allow);
+        host.access.SetPermission("play.example.org:27015", "owlpost", MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Block);
+        EQUALS(host.reloaded.empty(), true);
+        host.access.SetCapture(4, "owlpost", MediaAccessTest::kMicrophone);
+        EQUALS(host.reloaded == std::vector<int>({4}), true);
+    });
+
+    IT("asks anew when a device comes back in question", {
+        MediaAccessTest::Host host;
+        host.access.SetPermission("play.example.org:27015", "owlpost", MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Allow);
+        host.Request("owlpost", MediaAccessTest::kBoth);
+        const auto shown = host.access.GetPrompt()->id;
+        host.access.SetPermission("play.example.org:27015", "owlpost", MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Ask);
+        EQUALS(host.prompts, 2);
+        host.access.Answer(shown, Framework::GUI::MediaAccessAnswer::Allow);
+        EQUALS(host.replies.empty(), true);
+        EQUALS(host.access.GetPrompt()->devices == MediaAccessTest::kBoth, true);
+        host.Answer(Framework::GUI::MediaAccessAnswer::Allow);
+        EQUALS(host.replies == std::vector<bool>({true}), true);
+    });
+
+    IT("keeps what another client saved meanwhile", {
+        const auto shared = path.parent_path() / "shared.json";
+        MediaAccessTest::Host first(shared);
+        first.Request("owlpost", MediaAccessTest::kMicrophone);
+        first.Answer(Framework::GUI::MediaAccessAnswer::Allow);
+        MediaAccessTest::Host second(shared);
+        second.access.SetPermission("play.example.org:27015", "owlpost", MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Block);
+        first.Request("duels", MediaAccessTest::kCamera);
+        first.Answer(Framework::GUI::MediaAccessAnswer::Allow);
+
+        MediaAccessTest::Host next(shared);
+        EQUALS(next.access.GetGrants().size(), 2);
+        next.Request("owlpost", MediaAccessTest::kMicrophone);
+        next.Request("duels", MediaAccessTest::kCamera);
+        EQUALS(next.replies == std::vector<bool>({false, true}), true);
+    });
+
+    IT("keeps the answers of the session when they cannot be saved", {
+        // A directory where the file goes.
+        const auto taken = path.parent_path() / "taken.json";
+        std::filesystem::create_directories(taken / "in_it");
+        MediaAccessTest::Host host(taken);
+        host.Request("owlpost", MediaAccessTest::kMicrophone);
+        host.Answer(Framework::GUI::MediaAccessAnswer::Allow);
+        host.Request("duels", MediaAccessTest::kMicrophone);
+        host.Answer(Framework::GUI::MediaAccessAnswer::Block);
+        host.Request("owlpost", MediaAccessTest::kMicrophone);
+        EQUALS(host.replies == std::vector<bool>({true, false, true}), true);
     });
 
     IT("lets settings answer the question, and undo a not now", {

@@ -280,7 +280,7 @@ namespace Framework::GUI {
             Framework::Logging::GetLogger("Web")->error("Failed to resolve owning module for the CEF subprocess path");
             return Error("Failed to resolve owning module for the CEF subprocess path");
         }
-        const std::filesystem::path moduleDir        = moduleDirName;
+        const std::filesystem::path moduleDir = moduleDirName;
 
         // Checked here because Chromium aborts the process over a missing file, not the call
         if (const auto missing = CEF::MissingRuntimeFiles(moduleDir); !missing.empty()) {
@@ -646,7 +646,8 @@ namespace Framework::GUI {
     }
 
     void Manager::RetireView(std::unique_ptr<View> view) {
-        // Caller holds _renderMutex. Hide it, then let it age out in Update.
+        // Caller holds _renderMutex, and has taken it out of _views: closing its question calls the project, which may
+        // look views up. Hide it, then let it age out in Update.
         _focusSuspended.erase(view->GetId());
         _mediaAccess.CloseView(view->GetId());
         view->Display(false);
@@ -664,8 +665,9 @@ namespace Framework::GUI {
 
         for (auto it = _views.begin(); it != _views.end(); ++it) {
             if ((*it)->GetId() == id) {
-                RetireView(std::move(*it));
+                auto view = std::move(*it);
                 _views.erase(it);
+                RetireView(std::move(view));
 
                 Framework::Logging::GetLogger("Web")->debug("Destroyed view with id {}", id);
                 return true;
@@ -679,14 +681,18 @@ namespace Framework::GUI {
     void Manager::CleanupViews() {
         std::scoped_lock lock(_renderMutex);
 
+        std::vector<std::unique_ptr<View>> retired;
         for (auto it = _views.begin(); it != _views.end();) {
             if ((*it)->IsGarbageCollected()) {
-                RetireView(std::move(*it));
+                retired.push_back(std::move(*it));
                 it = _views.erase(it);
             }
             else {
                 ++it;
             }
+        }
+        for (auto &view : retired) {
+            RetireView(std::move(view));
         }
     }
 
