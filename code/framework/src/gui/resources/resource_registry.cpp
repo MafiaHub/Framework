@@ -8,6 +8,7 @@
 
 #include "resource_registry.h"
 
+#include "memory_provider.h"
 #include "resource_handler.h"
 #include "resource_path.h"
 #include "scheme.h"
@@ -32,6 +33,12 @@ namespace Framework::GUI::Resources {
             return value;
         }
     } // namespace
+
+    ResourceRegistry::ResourceRegistry() {
+        auto blankPage = std::make_shared<MemoryProvider>("the framework");
+        blankPage->Set(kBlankPagePath, "<!doctype html>", "text/html");
+        _blankPage = std::move(blankPage);
+    }
 
     void ResourceRegistry::RegisterRoot(const std::string &host, std::shared_ptr<ResourceProvider> provider) {
         const std::string key = ToLower(host);
@@ -73,7 +80,7 @@ namespace Framework::GUI::Resources {
             std::scoped_lock lock(_mutex);
             const auto root = _roots.find(host);
             if (root != _roots.end()) {
-                provider = root->second;
+                provider = path == kBlankPagePath ? _blankPage : root->second;
             }
         }
 

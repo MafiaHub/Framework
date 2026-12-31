@@ -92,6 +92,9 @@ namespace Framework::GUI::CEF {
         // HUD, menus) that never receive a real "user activation", so the default autoplay policy
         // would silently block all sound (Web Audio / <audio>). This opts the embedded browser out.
         commandLine->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        // Views of one group are opened by a page (cef/view_group.h), with no user gesture. A page's own
+        // popups are still refused, in LifeSpanHandler::OnBeforePopup, and now all reported there.
+        commandLine->AppendSwitch("disable-popup-blocking");
         // No internal begin-frame scheduler: rendering uses external begin frames.
     }
 

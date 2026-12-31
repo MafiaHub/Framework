@@ -16,6 +16,8 @@
 
 #include <fmt/format.h>
 
+#include <utility>
+
 #include "graphics/backend/d3d11.h"
 
 namespace Framework::GUI {
@@ -84,9 +86,15 @@ namespace Framework::GUI {
             _lifeSpanHandler->SetOnBeforeBrowseCallback(nullptr);
         }
 
+        if (!_browser && _lifeSpanHandler) {
+            _browser = _lifeSpanHandler->GetBrowser();
+        }
         if (_browser) {
             _browser->GetHost()->CloseBrowser(true);
             _browser = nullptr;
+        }
+        else if (_group && !_group->Cancel(_id)) {
+            _lifeSpanHandler->CloseOnceCreated();
         }
 
         if (_sdk) {
@@ -128,24 +136,88 @@ namespace Framework::GUI {
         _cefClient = new CEF::Client(_renderHandler, _lifeSpanHandler, _loadHandler, _displayHandler, _sdk.get());
         _cefClient->SetViewEventCallback(forward);
 
-        // Configure windowless rendering
-        CefWindowInfo windowInfo;
-        windowInfo.SetAsWindowless(nullptr);
-        windowInfo.shared_texture_enabled       = gpuAccelerated;
-        windowInfo.external_begin_frame_enabled = true;
-
-        CefBrowserSettings browserSettings;
-        browserSettings.windowless_frame_rate = kWindowlessFrameRate;
-        browserSettings.background_color      = CefColorSetARGB(0, 0, 0, 0);
+        if (_group) {
+            _url          = url;
+            _openIssuedAt = GetTickCount64();
+            _group->Open(_id, url, MakeWindowInfo(), _cefClient, MakeBrowserSettings());
+            return {};
+        }
 
         // Create the browser synchronously
-        _browser = CefBrowserHost::CreateBrowserSync(windowInfo, _cefClient, url, browserSettings, nullptr, nullptr);
+        _browser = CefBrowserHost::CreateBrowserSync(MakeWindowInfo(), _cefClient, url, MakeBrowserSettings(), nullptr, nullptr);
         if (!_browser) {
             Framework::Logging::GetLogger("Web")->error("Failed to create CEF browser");
             return Framework::Error {"Failed to create CEF browser"};
         }
 
         return {};
+    }
+
+    CefWindowInfo View::MakeWindowInfo() const {
+        CefWindowInfo windowInfo;
+        windowInfo.SetAsWindowless(nullptr);
+        windowInfo.shared_texture_enabled       = _gpuAccelerated;
+        windowInfo.external_begin_frame_enabled = true;
+        return windowInfo;
+    }
+
+    CefBrowserSettings View::MakeBrowserSettings() const {
+        CefBrowserSettings browserSettings;
+        browserSettings.windowless_frame_rate = kWindowlessFrameRate;
+        browserSettings.background_color      = CefColorSetARGB(0, 0, 0, 0);
+        return browserSettings;
+    }
+
+    void View::CheckBrowserOpened() {
+        if (_browser || !_group || _lifeSpanHandler->GetBrowser() || GetTickCount64() - _openIssuedAt < kNavigationStartTimeoutMs || !_group->Cancel(_id)) {
+            return;
+        }
+        Framework::Logging::GetLogger("Web")->warn("View {}: its group did not open '{}' within {} ms, giving it a renderer of its own", _id, _url, kNavigationStartTimeoutMs);
+        // AdoptBrowser takes it from the life span handler, like one the group opened
+        CefBrowserHost::CreateBrowserSync(MakeWindowInfo(), _cefClient, _url, MakeBrowserSettings(), nullptr, nullptr);
+    }
+
+    void View::AdoptBrowser() {
+        if (_browser || !_group || !_lifeSpanHandler->GetBrowser()) {
+            return;
+        }
+        _browser = _lifeSpanHandler->GetBrowser();
+
+        // What was asked of the view while it had no browser
+        _browser->GetHost()->WasResized();
+        if (_hasFocus) {
+            _browser->GetHost()->SetFocus(true);
+        }
+        if (!_pendingUrl.empty()) {
+            _navigationStarted = false;
+            _browser->GetMainFrame()->LoadURL(std::exchange(_pendingUrl, {}));
+        }
+        else if (_navigationStarted) {
+            OnDocumentStarted();
+        }
+    }
+
+    void View::OnDocumentStarted() {
+        // window object exists from main-frame load start; bind before anything talks to the page
+        if (_sdk) {
+            (void)_sdk->Init(_browser);
+        }
+        for (const auto &script : std::exchange(_pendingScripts, {})) {
+            _browser->GetMainFrame()->ExecuteJavaScript(script, "", 0);
+        }
+    }
+
+    void View::EvaluateScript(const std::string &script) {
+        // CEF holds a script for the first document of a browser it creates, but a browser opened by
+        // a group already has one, blank, that the script would be lost in.
+        if (_group && (!_browser || !_navigationStarted)) {
+            _pendingScripts.push_back(script);
+            return;
+        }
+        if (!_browser || !_browser->GetMainFrame()) {
+            return;
+        }
+        _browser->GetMainFrame()->ExecuteJavaScript(script, "", 0);
     }
 
     void View::Update() {
@@ -236,9 +308,8 @@ namespace Framework::GUI {
             _formControlFocused = data.focused;
         }
 
-        // window object exists from main-frame load start; bind before anything talks to the page
-        if (data.event == ViewEvent::LoadingStart && data.isMainFrame && _sdk && _browser) {
-            (void)_sdk->Init(_browser);
+        if (data.event == ViewEvent::LoadingStart && data.isMainFrame && _browser) {
+            OnDocumentStarted();
         }
 
         if (_onViewEventCallback) {
@@ -270,13 +341,18 @@ namespace Framework::GUI {
     }
 
     void View::LoadURL(const std::string &url) {
-        if (!_browser || !_browser->GetMainFrame()) {
+        if (!_browser && _group) {
+            _pendingUrl = url;
+        }
+        else if (!_browser || !_browser->GetMainFrame()) {
             return;
         }
         if (_lifeSpanHandler && !_lifeSpanHandler->GetAllowedOrigin().empty()) {
             LockToOrigin(url);
         }
-        _browser->GetMainFrame()->LoadURL(url);
+        if (_browser) {
+            _browser->GetMainFrame()->LoadURL(url);
+        }
     }
 
     void View::Resize(int width, int height) {

@@ -199,6 +199,7 @@ list(APPEND FRAMEWORK_CLIENT_SRC
     src/gui/cef/app.cpp
     src/gui/cef/renderer_app.cpp
     src/gui/cef/client.cpp
+    src/gui/cef/view_group.cpp
     src/gui/cef/render_handler.cpp
     src/gui/cef/life_span_handler.cpp
     src/gui/cef/load_handler.cpp
