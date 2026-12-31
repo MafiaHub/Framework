@@ -371,11 +371,11 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getVolume", v8pp::metadata::docs("number", {}, "Reads the voice playback volume.", "Current gain, where 1 is unattenuated.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setPlayerVolume",
             v8pp::metadata::docs("void",
-                {v8pp::metadata::param("player", "Player | number", false, "The player to turn up or down, or their network id, which works for somebody who is not streamed in."),
+                {v8pp::metadata::param("player", "Entity | number", false, "The player to turn up or down, or their network id, which works for somebody who is not streamed in."),
                     v8pp::metadata::param("volume", "number", false, "Playback gain for this player, where 1 is unattenuated and 0 is silent. Clamped to 0..4.")},
                 "Sets how loud the local player hears one other player, on top of setVolume and the distance. Nobody else hears a difference. Kept until either of them disconnects: store it and set it again to keep it longer.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getPlayerVolume",
-            v8pp::metadata::docs("number", {v8pp::metadata::param("player", "Player | number", false, "Player to query, or their network id.")}, "Reads how loud the local player hears one other player.", "Gain set with setPlayerVolume, or 1.")));
+            v8pp::metadata::docs("number", {v8pp::metadata::param("player", "Entity | number", false, "Player to query, or their network id.")}, "Reads how loud the local player hears one other player.", "Gain set with setPlayerVolume, or 1.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setHearingRange", v8pp::metadata::docs("void", {v8pp::metadata::param("range", "number", false, "Audibility radius in world units; 0 removes the local limit.")},
                                                                                                  "Narrows how far this player hears others. Can only reduce the server's range, since a talker beyond it is never relayed.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getHearingRange", v8pp::metadata::docs("number", {}, "Reads the local hearing-range limit.", "Radius in world units, or 0 when the server's range applies unreduced.")));

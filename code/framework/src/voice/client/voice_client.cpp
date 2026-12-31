@@ -1073,15 +1073,24 @@ namespace Framework::Voice {
 
     void VoiceClient::PublishPlayerVolumes() {
         // From Update, so that a slider dragged across 1 several times in a frame is one change.
-        while (!_playerVolumeChanges.empty()) {
-            Networking::RPC::VoicePlayerVolumes payload;
-            while (!_playerVolumeChanges.empty() && payload.changes.size() < Networking::RPC::VoicePlayerVolumes::kMaxChanges) {
-                const auto it = _playerVolumeChanges.begin();
-                payload.changes.push_back({it->first, it->second});
-                _playerVolumeChanges.erase(it);
+        // Those back at 1 go first: at kMaxHeardApart, they make the room the others take.
+        Networking::RPC::VoicePlayerVolumes payload;
+        for (const bool adjusted : {false, true}) {
+            for (const auto &[player, change] : _playerVolumeChanges) {
+                if (change != adjusted) {
+                    continue;
+                }
+                payload.changes.push_back({player, adjusted});
+                if (payload.changes.size() == Networking::RPC::VoicePlayerVolumes::kMaxChanges) {
+                    _client->SendRPC(payload, _server);
+                    payload.changes.clear();
+                }
             }
+        }
+        if (!payload.changes.empty()) {
             _client->SendRPC(payload, _server);
         }
+        _playerVolumeChanges.clear();
     }
 
     void VoiceClient::ForgetPlayerVolumes() {

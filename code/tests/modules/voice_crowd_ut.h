@@ -61,7 +61,8 @@ namespace VoiceCrowdTest {
         std::vector<uint64_t> guids;
         for (int i = 0; i < count; i++) {
             guids.push_back(1000 + static_cast<uint64_t>(i));
-            router.SetPlayerPosition(guids.back(), glm::vec3(static_cast<float>(i % side) * spacing, 0.0f, static_cast<float>(i / side) * spacing));
+            // Their guid stands in for the network id of their avatar.
+            router.SetPlayerAvatar(guids.back(), glm::vec3(static_cast<float>(i % side) * spacing, 0.0f, static_cast<float>(i / side) * spacing), MafiaNet::VIRTUAL_WORLD_DEFAULT, guids.back());
         }
         return guids;
     }
@@ -332,7 +333,7 @@ MODULE(voice_crowd, {
                 const uint64_t guid = 1000 + static_cast<uint64_t>(i);
                 guids.push_back(guid);
                 at[guid] = glm::vec3(spread(random), spread(random) * 0.1f, spread(random));
-                router.SetPlayerPosition(guid, at[guid]);
+                router.SetPlayerAvatar(guid, at[guid], MafiaNet::VIRTUAL_WORLD_DEFAULT, guid);
                 router.SetPlayerVirtualWorld(guid, one(8) ? 7 : (one(20) ? MafiaNet::VIRTUAL_WORLD_GLOBAL : MafiaNet::VIRTUAL_WORLD_DEFAULT));
                 router.SetPlayerDeaf(guid, one(15));
                 router.SetPlayerMuted(guid, one(15));
@@ -459,11 +460,13 @@ MODULE(voice_crowd, {
         router.SetHeardApart(listener, adjusted[0], false);
         EQUALS(router.IsHeardApart(listener, adjusted[0]), false);
         router.RemovePlayer(adjusted[1]);
+        router.SetPlayerAvatar(adjusted[1], glm::vec3(0.0f), MafiaNet::VIRTUAL_WORLD_DEFAULT, adjusted[1]);
         EQUALS(router.IsHeardApart(listener, adjusted[1]), false);
         EQUALS(router.IsHeardApart(listener, adjusted[2]), true);
 
         // One client cannot have a whole server relayed to it one by one.
         for (uint64_t target = 1; target <= 2 * Framework::Voice::kMaxHeardApart; target++) {
+            router.SetPlayerAvatar(target, glm::vec3(0.0f), MafiaNet::VIRTUAL_WORLD_DEFAULT, target);
             router.SetHeardApart(guids[0], target, true);
         }
         EQUALS(router.IsHeardApart(guids[0], Framework::Voice::kMaxHeardApart), true);

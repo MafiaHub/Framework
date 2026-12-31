@@ -41,8 +41,9 @@ namespace Framework::Voice {
         _avatarPass++;
     }
 
-    bool VoiceRouter::SetPlayerAvatar(uint64_t guid, const glm::vec3 &pos, MafiaNet::VirtualWorldId world) {
+    bool VoiceRouter::SetPlayerAvatar(uint64_t guid, const glm::vec3 &pos, MafiaNet::VirtualWorldId world, uint64_t avatar) {
         PlayerState &state = _players[guid];
+        state.avatar       = avatar;
         const bool changed = !state.placed || state.virtualWorld != world;
         state.position     = pos;
         state.virtualWorld = world;
@@ -64,13 +65,15 @@ namespace Framework::Voice {
     }
 
     void VoiceRouter::RemovePlayer(uint64_t guid) {
+        const PlayerState *leaving = Find(guid);
+        const uint64_t avatar      = leaving != nullptr ? leaving->avatar : 0;
         _players.erase(guid);
 
         // A local mute naming the departed player must go too, or a recycled GUID would
         // silently inherit it. So must the slots they held, or it would inherit those.
         for (auto &entry : _players) {
             entry.second.locallyMuted.erase(guid);
-            entry.second.heardApart.erase(guid);
+            entry.second.heardApart.erase(avatar);
             std::erase(entry.second.heard, guid);
         }
     }
@@ -154,19 +157,20 @@ namespace Framework::Voice {
         return state && state->locallyMuted.count(target) != 0;
     }
 
-    void VoiceRouter::SetHeardApart(uint64_t listener, uint64_t target, bool apart) {
-        auto &targets = _players[listener].heardApart;
+    void VoiceRouter::SetHeardApart(uint64_t listener, uint64_t avatar, bool apart) {
+        auto &avatars = _players[listener].heardApart;
         if (!apart) {
-            targets.erase(target);
+            avatars.erase(avatar);
         }
-        else if (targets.size() < kMaxHeardApart) {
-            targets.insert(target);
+        else if (avatar != 0 && avatars.size() < kMaxHeardApart) {
+            avatars.insert(avatar);
         }
     }
 
     bool VoiceRouter::IsHeardApart(uint64_t listener, uint64_t target) const {
-        const PlayerState *state = Find(listener);
-        return state && state->heardApart.contains(target);
+        const PlayerState *state  = Find(listener);
+        const PlayerState *talker = Find(target);
+        return state && talker && state->heardApart.contains(talker->avatar);
     }
 
     void VoiceRouter::SetPlayerDeaf(uint64_t guid, bool deaf) {
@@ -274,7 +278,7 @@ namespace Framework::Voice {
                     continue;
                 }
                 const bool incumbent = std::ranges::binary_search(state.heard, speaker.guid);
-                _reach[at]           = {distSq <= rangeSq, !state.heardApart.contains(speaker.guid), incumbent ? distSq * kIncumbentAdvantage * kIncumbentAdvantage : distSq};
+                _reach[at]           = {distSq <= rangeSq, !state.heardApart.contains(talker.avatar), incumbent ? distSq * kIncumbentAdvantage * kIncumbentAdvantage : distSq};
             }
 
             _alone.clear();

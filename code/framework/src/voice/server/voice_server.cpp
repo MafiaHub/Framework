@@ -366,6 +366,7 @@ namespace Framework::Voice {
         // read under the world's lock, before this class's is taken.
         struct Avatar {
             uint64_t peer;
+            uint64_t id;
             glm::vec3 position;
             MafiaNet::VirtualWorldId world;
         };
@@ -375,7 +376,7 @@ namespace Framework::Voice {
             if (const auto avatar = world.Read(id)) {
                 const auto *transform = avatar.Get<Networking::Replication::Transform>();
                 const auto *streaming = avatar.Get<Networking::Replication::Streaming>();
-                avatars.push_back({static_cast<uint64_t>(peer), transform ? transform->position : glm::vec3(0.0f), streaming ? streaming->dimension : 0u});
+                avatars.push_back({static_cast<uint64_t>(peer), id, transform ? transform->position : glm::vec3(0.0f), streaming ? streaming->dimension : 0u});
             }
         }
 
@@ -383,7 +384,7 @@ namespace Framework::Voice {
         bool audibilityChanged = false;
         _router.BeginAvatarPass();
         for (const Avatar &avatar : avatars) {
-            audibilityChanged |= _router.SetPlayerAvatar(avatar.peer, avatar.position, avatar.world);
+            audibilityChanged |= _router.SetPlayerAvatar(avatar.peer, avatar.position, avatar.world, avatar.id);
         }
         audibilityChanged |= _router.EndAvatarPass();
 
@@ -601,23 +602,11 @@ namespace Framework::Voice {
         InvalidateRecipients();
     }
 
-    void VoiceServer::OnPlayerVolumes(uint64_t guid, const Networking::RPC::VoicePlayerVolumes &payload, Networking::Replication::World &world) {
-        // Read under the world's lock, before this class's is taken, as SyncAvatars does. An id that
-        // names no avatar is somebody who left while this was on its way.
-        std::vector<std::pair<uint64_t, bool>> changes;
-        changes.reserve(payload.changes.size());
-        for (const Networking::RPC::VoicePlayerVolumes::Change &change : payload.changes) {
-            if (const auto entity = world.Read(change.player)) {
-                if (const auto *avatar = entity.Get<Networking::Replication::Avatar>()) {
-                    changes.emplace_back(static_cast<uint64_t>(avatar->player), change.adjusted);
-                }
-            }
-        }
-
+    void VoiceServer::OnPlayerVolumes(uint64_t guid, const Networking::RPC::VoicePlayerVolumes &payload) {
         // No rebuild for it: nobody is heard more or less, and the next refresh is soon enough.
         const std::lock_guard lock(_mutex);
-        for (const auto &[talker, adjusted] : changes) {
-            _router.SetHeardApart(guid, talker, adjusted);
+        for (const Networking::RPC::VoicePlayerVolumes::Change &change : payload.changes) {
+            _router.SetHeardApart(guid, change.player, change.adjusted);
         }
     }
 

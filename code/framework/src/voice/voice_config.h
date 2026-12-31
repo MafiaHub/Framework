@@ -67,8 +67,9 @@ namespace Framework::Voice {
     constexpr float kMaxVolume = 4.0f;
 
     // The players one listener is sent outside every mix for having a volume of their own
-    // (VoiceRouter::SetHeardApart). Past this many the volume still applies whenever they are sent
-    // alone: it bounds what one client can cost a server that mixes to save itself the streams.
+    // (VoiceRouter::SetHeardApart). It bounds what a client can make the server remember, not what it
+    // is sent, which is at most everyone in range one by one, as outside a crowd. Past this many the
+    // volume still applies whenever they are sent alone.
     constexpr size_t kMaxHeardApart = 256;
 
     // How far past a talker's range a mix may carry them, as a factor on it, so that a group standing

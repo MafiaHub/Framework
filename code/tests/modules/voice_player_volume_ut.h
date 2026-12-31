@@ -19,18 +19,20 @@
 #include <voice/client/voice_client.h>
 #include <voice/server/voice_server.h>
 
+#include <map>
 #include <string>
+#include <vector>
 
 MODULE(voice_player_volume, {
     IT("sets a volume from a script by handle or network id, and has the server keep that player out of mixes", {
         ReplicationTest::Loopback net;
         Framework::Voice::VoiceServer server;
         const bool relaying = server.Init(net.rig.server.get());
-        int messages        = 0;
+        std::vector<Framework::Networking::RPC::VoicePlayerVolumes> messages;
         net.rig.server->RegisterRPC<Framework::Networking::RPC::VoicePlayerVolumes>(
-            [&](const Framework::Networking::RPC::VoicePlayerVolumes &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
-                messages++;
-                server.OnPlayerVolumes(static_cast<uint64_t>(sender.Guid()), payload, world);
+            [&](const Framework::Networking::RPC::VoicePlayerVolumes &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
+                messages.push_back(payload);
+                server.OnPlayerVolumes(static_cast<uint64_t>(sender.Guid()), payload);
             });
         const bool connected            = net.Connect();
         const MafiaNet::PeerGuid player = net.ClientGuid();
@@ -53,16 +55,17 @@ MODULE(voice_player_volume, {
             return engine.Execute(script);
         };
         const auto apart = [&] {
+            server.SyncAvatars(*net.replication);
             bool result = false;
             server.WithRouter([&](Framework::Voice::VoiceRouter &router) {
                 result = router.IsHeardApart(guid, guid);
             });
             return result;
         };
-        const auto reaches = [&](int count) {
+        const auto reaches = [&](size_t count) {
             return net.rig.PumpUntil([&] {
                 voice.Update();
-                return messages >= count;
+                return messages.size() >= count;
             });
         };
         runs("globalThis.avatar = " + std::to_string(avatar) + "; globalThis.prop = " + std::to_string(prop)
@@ -70,10 +73,12 @@ MODULE(voice_player_volume, {
                "globalThis.throws = fn => { try { fn(); } catch { return; } throw Error('did not throw: ' + fn); };"
                "globalThis.is = (got, want) => { if (got !== want) throw Error(got + ' != ' + want); };");
 
-        // Set before the first Update of this connection, and by id alone. The prop is nobody's avatar,
-        // which the server passes over.
+        // Set before the first Update of this connection, by id alone, and while the server has the
+        // player without an avatar: it holds once they are back in it.
+        net.replication->ClearViewer(player);
         const bool byId      = runs("is(Voice.getPlayerVolume(avatar), 1); Voice.setPlayerVolume(prop, 3); Voice.setPlayerVolume(avatar, 0.5); is(Voice.getPlayerVolume(avatar), 0.5);");
         const bool told      = reaches(1);
+        net.replication->SetViewer(player, avatar);
         const bool isApart   = apart();
         const bool kept      = runs("is(Voice.getPlayerVolume(avatar), 0.5);");
         // From one volume to another, the server has nothing to learn.
@@ -84,7 +89,7 @@ MODULE(voice_player_volume, {
                 return true;
             });
         }
-        const int afterSlide = messages;
+        const size_t afterSlide = messages.size();
         const bool reset     = runs("Voice.setPlayerVolume(avatar, 1); is(Voice.getPlayerVolume(avatar), 1);") && reaches(2);
         const bool isTogether = !apart();
 
@@ -94,11 +99,43 @@ MODULE(voice_player_volume, {
                                   "throws(() => Voice.getPlayerVolume());");
         const bool clamped = runs("Voice.setPlayerVolume(avatar, 1e300); is(Voice.getPlayerVolume(avatar), 4); Voice.setPlayerVolume(avatar, -5); is(Voice.getPlayerVolume(avatar), 0);");
 
-        // More changes than one message holds.
-        for (uint64_t id = 1000; id < 1000 + 3 * Framework::Networking::RPC::VoicePlayerVolumes::kMaxChanges; id++) {
-            voice.SetPlayerVolume(id, 2.0f);
+        // More changes than one message holds, those back at 1 ahead of the others in all of them.
+        constexpr uint64_t kPerMessage = Framework::Networking::RPC::VoicePlayerVolumes::kMaxChanges;
+        std::map<uint64_t, bool> expected;
+        const auto change = [&](uint64_t id, float volume) {
+            voice.SetPlayerVolume(id, volume);
+            expected[id] = volume != 1.0f;
+        };
+        for (uint64_t id = 1000; id < 1000 + kPerMessage + 10; id++) {
+            change(id, 2.0f);
         }
-        const bool split = reaches(2 + 4);
+        const bool first = reaches(messages.size() + 2);
+        expected.clear();
+        messages.clear();
+        for (uint64_t id = 1000; id < 1000 + kPerMessage + 10; id++) {
+            change(id, 1.0f);
+            change(id + 1000, 2.0f);
+        }
+        const bool split = first && reaches(3);
+        // Nothing more comes after them.
+        net.rig.PumpUntil([&] {
+            voice.Update();
+            return messages.size() > 3;
+        }, 100);
+        std::vector<size_t> sizes;
+        std::map<uint64_t, bool> received;
+        size_t changes = 0;
+        bool ordered   = true;
+        bool adjusting = false;
+        for (const auto &message : messages) {
+            sizes.push_back(message.changes.size());
+            for (const auto &[id, adjusted] : message.changes) {
+                changes++;
+                received[id] = adjusted;
+                ordered      = ordered && (adjusted || !adjusting);
+                adjusting    = adjusted;
+            }
+        }
 
         // Before asserting: a failed EQUALS returns, and later tests register their own.
         voice.Shutdown();
@@ -111,11 +148,15 @@ MODULE(voice_player_volume, {
         EQUALS(isApart, true);
         EQUALS(kept, true);
         EQUALS(byHandle, true);
-        EQUALS(afterSlide, 1);
+        EQUALS(afterSlide, 1u);
         EQUALS(reset, true);
         EQUALS(isTogether, true);
         EQUALS(refused, true);
         EQUALS(clamped, true);
         EQUALS(split, true);
+        EQUALS(sizes == (std::vector<size_t> {kPerMessage, kPerMessage, 20}), true);
+        EQUALS(changes, expected.size());
+        EQUALS(received == expected, true);
+        EQUALS(ordered, true);
     });
 });

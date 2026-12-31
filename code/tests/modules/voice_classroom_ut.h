@@ -470,7 +470,9 @@ MODULE(voice_classroom, {
         const auto rightAlone = hear(0.0f, 1.0f);
         const auto leftAlone  = hear(1.0f, 0.0f);
         const auto leftUp     = hear(2.0f, 0.0f);
+        const auto before     = streams.Totals().decoded;
         const auto neither    = hear(0.0f, 0.0f);
+        const auto silenced   = streams.Totals().decoded - before;
         GREATER(rightAlone.second, rightAlone.first * 2.0);
         GREATER(leftAlone.first, leftAlone.second * 2.0);
         // Twice the gain, four times the energy.
@@ -478,6 +480,7 @@ MODULE(voice_classroom, {
         LESSER(leftUp.first, leftAlone.first * 4.5);
         EQUALS(neither.first + neither.second, 0.0);
         // Silenced, they are still played out: nothing piles up to burst out when turned up again.
+        GREATEREQ(silenced, static_cast<uint64_t>(2 * 45));
         EQUALS(streams.Totals().late, 0ull);
     });
 
