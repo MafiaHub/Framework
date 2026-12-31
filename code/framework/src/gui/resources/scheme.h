@@ -23,6 +23,10 @@ namespace Framework::GUI::Resources {
     // costs the page its origin.
     void RegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar);
 
+    // A blank page every registered host serves, whatever its provider holds: a view group's opener
+    // has to be on the site of the views it opens.
+    inline constexpr const char *kBlankPagePath = ".framework/blank.html";
+
     // "fw://<host>/<path>"
     std::string MakeResourceURL(const std::string &host, const std::string &path);
 } // namespace Framework::GUI::Resources

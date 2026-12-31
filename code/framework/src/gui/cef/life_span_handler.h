@@ -34,12 +34,23 @@ namespace Framework::GUI::CEF {
         static constexpr int kMaxRenderProcessReloads = 3;
         int _renderProcessReloads                     = 0;
 
+        // The view was destroyed while its group was still opening its browser
+        bool _closeOnceCreated = false;
+
         // Live browsers (pre-OnBeforeClose); Shutdown drains this before CefShutdown.
         static std::atomic<int> s_liveBrowserCount;
 
       public:
         static int GetLiveBrowserCount() {
             return s_liveBrowserCount.load();
+        }
+
+        static void CountBrowser(int change) {
+            s_liveBrowserCount += change;
+        }
+
+        void CloseOnceCreated() {
+            _closeOnceCreated = true;
         }
 
         void SetOnBeforeBrowseCallback(OnBeforeBrowseCallback cb) {

@@ -7,7 +7,9 @@
  */
 
 #include "life_span_handler.h"
+#include "include/base/cef_callback.h"
 #include "include/cef_parser.h"
+#include "include/wrapper/cef_closure_task.h"
 
 #include <logging/logger.h>
 
@@ -51,6 +53,16 @@ namespace Framework::GUI::CEF {
     void LifeSpanHandler::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
         _browser = browser;
         ++s_liveBrowserCount;
+
+        if (_closeOnceCreated) {
+            // CEF is still setting the browser up
+            CefPostTask(TID_UI, base::BindOnce(
+                                    [](CefRefPtr<CefBrowser> orphan) {
+                                        orphan->GetHost()->CloseBrowser(true);
+                                    },
+                                    browser));
+            return;
+        }
 
         if (_onViewEvent) {
             ViewEventData data;

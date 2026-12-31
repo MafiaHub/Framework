@@ -109,6 +109,18 @@ can ship its own pages and reference them directly.
 const view = Web.createView("fw://resources/my-ui/index.html", { width: 0, height: 0 });
 ```
 
+The views a resource opens on this scheme share one renderer process, and each
+resource has its own. A page that hangs or crashes therefore takes the other
+views of its resource with it, and never those of another resource. Views on any
+other origin have a process each. In C++, pass the same `group` to
+`Manager::CreateView` for the views that should share.
+
+Chromium has no setting for this. It keeps same-site pages in one process when
+one opened the other, so each group holds a hidden blank page
+(`fw://<host>/.framework/blank.html`, served for every host) that opens its views
+(`gui/cef/view_group.h`). `--renderer-process-limit` only shares processes that
+have not loaded a page yet, and `--process-per-site` puts every resource in one.
+
 This origin was `http://resources/...` before the scheme existed. Update any page
 URL, image base or dev-server prefix that still names the old one; nothing else
 about the layout changed, so the paths after the host are the same.

@@ -392,6 +392,10 @@ namespace Framework::GUI {
             }
         }
 
+        for (auto *view : GetAllViews()) {
+            view->CheckBrowserOpened();
+        }
+
         // Freed after the lock, which Present needs
         std::vector<std::unique_ptr<View>> expired;
 
@@ -408,6 +412,7 @@ namespace Framework::GUI {
             FW_PROFILE_SCOPE_N("Cef::BeginFrames");
             int visible = 0;
             for (auto &view : _views) {
+                view->AdoptBrowser();
                 ReconcileSuppression(view.get());
                 view->CheckNavigationStarted();
                 view->RequestBeginFrame();
@@ -526,7 +531,26 @@ namespace Framework::GUI {
         }
     }
 
-    int Manager::CreateView(const std::string &url, int width, int height, int offsetX, int offsetY) {
+    std::shared_ptr<CEF::ViewGroup> Manager::GetViewGroup(const std::string &group, const std::string &url) {
+        const std::string origin = CEF::LifeSpanHandler::OriginFromURL(url);
+        const std::string host   = CEF::LifeSpanHandler::HostFromURL(url);
+        if (group.empty() || !origin.starts_with(std::string(Resources::kResourceScheme) + "://") || !_resourceRegistry->HasRoot(host)) {
+            return nullptr;
+        }
+
+        std::erase_if(_viewGroups, [](const auto &entry) {
+            return entry.second.expired();
+        });
+        auto &slot  = _viewGroups[{group, host}];
+        auto shared = slot.lock();
+        if (!shared) {
+            shared = CEF::ViewGroup::Create(ResourceURL(host, Resources::kBlankPagePath));
+            slot   = shared;
+        }
+        return shared;
+    }
+
+    int Manager::CreateView(const std::string &url, int width, int height, int offsetX, int offsetY, const std::string &group) {
         if (!_cefInitialized) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: CEF is not initialized");
             return -1;
@@ -557,6 +581,7 @@ namespace Framework::GUI {
             return -1;
         }
 
+        view->SetGroup(GetViewGroup(group, url));
         if (auto result = view->Init(url, width, height, offsetX, offsetY, _gpuAccelerated); !result) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: {}", result.GetError().message);
             return -1;

@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -55,6 +56,9 @@ namespace Framework::GUI {
         // can stop referencing their textures. <view, age-in-ticks>
         std::vector<std::pair<std::unique_ptr<View>, int>> _dyingViews;
 
+        // By group name and host. Its views own a group, so it closes with the last of them.
+        std::map<std::pair<std::string, std::string>, std::weak_ptr<CEF::ViewGroup>> _viewGroups;
+
         std::unique_ptr<SystemClipboard> _clipboard;
 
         // Registered with CEF once during Init; roots may be added or removed
@@ -75,6 +79,8 @@ namespace Framework::GUI {
         // Callers must hold _renderMutex
         std::vector<GUI::View *> GetViewsByZIndex() const;
         void RetireView(std::unique_ptr<View> view);
+
+        std::shared_ptr<CEF::ViewGroup> GetViewGroup(const std::string &group, const std::string &url);
 
         // Does suppression apply to this view? Ignores ShouldDisplay: this is "is the manager
         // holding it off screen", not "is it showing".
@@ -103,7 +109,11 @@ namespace Framework::GUI {
         }
         void Shutdown() override;
 
-        int CreateView(const std::string &url, int width, int height, int offsetX = 0, int offsetY = 0);
+        // Views that name the same |group| and are on the same fw:// host share a renderer process: they
+        // cost less memory, and a page that hangs or crashes takes the group's others with it. The view of
+        // a group gets its browser some ticks later; what is asked of it before that is kept. With no
+        // group, or a page that is not on fw://, a view has a process of its own.
+        int CreateView(const std::string &url, int width, int height, int offsetX = 0, int offsetY = 0, const std::string &group = {});
         bool DestroyView(int id);
 
         void CleanupViews();

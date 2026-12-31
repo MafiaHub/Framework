@@ -34,6 +34,7 @@
 #include "cef/life_span_handler.h"
 #include "cef/load_handler.h"
 #include "cef/render_handler.h"
+#include "cef/view_group.h"
 
 namespace Framework::GUI {
     class Manager;
@@ -87,6 +88,14 @@ namespace Framework::GUI {
         // A first navigation the renderer never commits is reloaded a few times
         static constexpr unsigned long long kNavigationStartTimeoutMs = 5000;
         static constexpr int kMaxNavigationReloads                    = 2;
+        // Set when the view shares a renderer: its browser is then opened by the group, after Init
+        std::shared_ptr<CEF::ViewGroup> _group;
+        unsigned long long _openIssuedAt = 0;
+        std::string _url;
+        // Asked for before the page could take them
+        std::string _pendingUrl;
+        std::vector<std::string> _pendingScripts;
+
         unsigned long long _navigationIssuedAt                        = 0;
         int _navigationReloads                                        = 0;
         bool _navigationStarted                                       = false;
@@ -101,6 +110,11 @@ namespace Framework::GUI {
 
         void EmitViewEvent(const ViewEventData &data);
 
+        CefWindowInfo MakeWindowInfo() const;
+        CefBrowserSettings MakeBrowserSettings() const;
+        void OnDocumentStarted();
+        void LoadPendingURL();
+
         // Drops side-button presses in flight, here and in the page: their releases no longer reach this view
         void ResetSideButtons();
 
@@ -109,6 +123,16 @@ namespace Framework::GUI {
         virtual ~View();
 
         [[nodiscard]] virtual Utils::Result<void, Framework::Error> Init(const std::string &url, int width, int height, int offsetX, int offsetY, bool gpuAccelerated = false);
+
+        // Before Init: the view shares its renderer process with the others of |group|.
+        void SetGroup(std::shared_ptr<CEF::ViewGroup> group) {
+            _group = std::move(group);
+        }
+
+        // Each tick, without the manager's lock: gives a view its group never opened a browser of its own.
+        void CheckBrowserOpened();
+        // Each tick, with the manager's lock, as the render thread reads _browser: takes the browser the group opened.
+        void AdoptBrowser();
 
         virtual void Update();
         virtual void Render() = 0;
@@ -257,12 +281,7 @@ namespace Framework::GUI {
             _sdk->RemoveEventListener(eventName);
         }
 
-        inline void EvaluateScript(const std::string &script) {
-            if (!_browser || !_browser->GetMainFrame()) {
-                return;
-            }
-            _browser->GetMainFrame()->ExecuteJavaScript(script, "", 0);
-        }
+        void EvaluateScript(const std::string &script);
 
         // Escape hatch: the raw CEF browser. Prefer EvaluateScript / AddEventListener / the SDK above;
         // reach for this only for CEF features the View doesn't surface.

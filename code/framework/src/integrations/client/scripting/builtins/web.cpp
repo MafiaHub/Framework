@@ -451,7 +451,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             focus                         = GetBoolOption(isolate, context, options, "focus", false);
         }
 
-        const int id = gui->CreateView(url, width, height, x, y);
+        const int id = gui->CreateView(url, width, height, x, y, owner);
         if (id < 0) {
             ThrowError(isolate, "Web.createView: failed to create web view");
             return;
@@ -848,7 +848,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             QueueViewEvent(viewId, data);
         });
 
-        // CreateView is synchronous, so the real Created already fired; replay it.
+        // A view with a renderer of its own is created synchronously, so the real Created already fired; replay it.
         if (view->IsCreated()) {
             Framework::GUI::ViewEventData created;
             created.event = Framework::GUI::ViewEvent::Created;
