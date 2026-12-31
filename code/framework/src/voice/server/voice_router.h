@@ -61,8 +61,8 @@ namespace Framework::Voice {
         // Unplaces every player the pass did not reach; true when there was one.
         bool EndAvatarPass();
 
-        // Drops all state for a player: position, range, mute flags, and every local-mute
-        // entry naming them, so a reused GUID cannot inherit a stale mute.
+        // Drops all state for a player: position, range, mute flags, and every local-mute and
+        // heard-apart entry naming them, so a reused GUID cannot inherit a stale one.
         void RemovePlayer(uint64_t guid);
 
         // Overrides the audibility radius for one talker, whatever tier they chose.
@@ -106,6 +106,12 @@ namespace Framework::Voice {
         void SetLocalMute(uint64_t listener, uint64_t target, bool muted);
 
         bool IsLocallyMuted(uint64_t listener, uint64_t target) const;
+
+        // `listener` hears `target` at a volume of their own, so is sent them alone and never in a
+        // mix, whose members all play at one volume. Ignored past kMaxHeardApart of them.
+        void SetHeardApart(uint64_t listener, uint64_t target, bool apart);
+
+        bool IsHeardApart(uint64_t listener, uint64_t target) const;
 
         // A deaf listener receives nobody.
         void SetPlayerDeaf(uint64_t guid, bool deaf);
@@ -193,6 +199,7 @@ namespace Framework::Voice {
             bool deaf                             = false;
             bool voiceDisabled                    = false;
             std::unordered_set<uint64_t> locallyMuted; // talkers this player does not hear
+            std::unordered_set<uint64_t> heardApart;   // talkers this player is never sent in a mix
             // The speakers the ComputeRelayTable pass numbered heardPass gave this player, sorted,
             // for kIncumbentAdvantage. Kept here so a pass allocates nothing to remember them.
             std::vector<uint64_t> heard;

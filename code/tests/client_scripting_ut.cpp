@@ -31,6 +31,7 @@
 // The Node half of that file belongs to FrameworkTests: the two engines cannot share a process.
 #define FW_VALUE_CLASSES_NO_NODE
 #include "modules/value_classes_ut.h"
+#include "modules/voice_player_volume_ut.h"
 #ifdef _WIN32
 #include "modules/keybinds_ut.h"
 #endif
@@ -1012,6 +1013,7 @@ int main() {
     UNIT_MODULE(client_scripting);
     UNIT_MODULE(fonts);
     UNIT_MODULE(frames);
+    UNIT_MODULE(voice_player_volume);
 #ifdef _WIN32
     UNIT_MODULE(keybinds);
 #endif

@@ -33,7 +33,8 @@ namespace Framework::Voice {
         // Once per tick, after that tick's Submits: where the listener is, and where each
         // speaker still being heard stands. `speakers` covers only those the client is being
         // sent and has a position for, so a sink positions what it is given and leaves the rest
-        // where it last put them.
+        // where it last put them. Applying each one's volume is the sink's too: what Submit hands
+        // over is as it was spoken.
         //
         // Optional: a sink whose engine already knows the speaker's entity has no use for it.
         // The built-in mixer does -- it is the only thing telling the audio thread where to pan.

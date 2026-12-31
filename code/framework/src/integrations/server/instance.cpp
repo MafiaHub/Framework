@@ -1138,6 +1138,11 @@ namespace Framework::Integrations::Server {
             _voiceServer.OnTierRequest(static_cast<uint64_t>(sender.Guid()), payload.tier);
         });
 
+        // Whom a player hears at a volume of their own, so that they are not sent inside a mix.
+        net->RegisterRPC<Framework::Networking::RPC::VoicePlayerVolumes>([this](const Framework::Networking::RPC::VoicePlayerVolumes &payload, Framework::Networking::Sender sender, Framework::Networking::Replication::World &world) {
+            _voiceServer.OnPlayerVolumes(static_cast<uint64_t>(sender.Guid()), payload, world);
+        });
+
         Logging::GetLogger(FRAMEWORK_INNER_SERVER)->debug("Networking messages registered");
     }
 

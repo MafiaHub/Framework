@@ -342,6 +342,7 @@ MODULE(voice_crowd, {
             }
             for (int i = 0; i < 40; i++) {
                 router.SetLocalMute(guids[random() % guids.size()], guids[random() % guids.size()], true);
+                router.SetHeardApart(guids[random() % guids.size()], guids[random() % guids.size()], true);
             }
 
             VoiceCrowdTest::Router::RelayTable table;
@@ -409,6 +410,64 @@ MODULE(voice_crowd, {
         for (const int step : {-16, -15, -14, -1, 1, 14, 15, 16}) {
             EQUALS(VoiceCrowdTest::Ways::Times(ways.alone, middle, middle + static_cast<uint64_t>(static_cast<int64_t>(step))), 1);
         }
+    });
+
+    IT("never mixes somebody for a listener who hears them at a volume of their own", {
+        VoiceCrowdTest::Router router;
+        const auto guids = VoiceCrowdTest::Formation(router, 200, 1.0f);
+        VoiceCrowdTest::Router::RelayTable table;
+        VoiceCrowdTest::Groups groups;
+        router.ComputeRelayTable(VoiceCrowdTest::Talking(guids), table, &groups);
+
+        // Everyone one listener is sent in some mix, and somebody else that mix goes to.
+        const uint64_t listener = guids[7 * 15 + 7];
+        std::vector<uint64_t> mixed;
+        for (const auto &group : groups) {
+            if (std::ranges::find(group.listeners, listener) != group.listeners.end()) {
+                mixed.insert(mixed.end(), group.members.begin(), group.members.end());
+            }
+        }
+        GREATER(mixed.size(), static_cast<size_t>(20));
+        const std::vector<uint64_t> adjusted {mixed[0], mixed[mixed.size() / 2], mixed.back()};
+        for (const uint64_t target : adjusted) {
+            router.SetHeardApart(listener, target, true);
+        }
+
+        const auto count = [&](uint64_t target, bool alone) {
+            const VoiceCrowdTest::Ways ways(table, groups);
+            return VoiceCrowdTest::Ways::Times(alone ? ways.alone : ways.mixed, listener, target);
+        };
+        router.ComputeRelayTable(VoiceCrowdTest::Talking(guids), table, &groups);
+        for (const uint64_t target : adjusted) {
+            EQUALS(count(target, true), 1);
+            EQUALS(count(target, false), 0);
+        }
+        // Everyone else still reaches them once, some of them mixed, and others are still sent these mixed.
+        int once = 0, inMixes = 0, forOthers = 0;
+        for (const uint64_t target : mixed) {
+            once += count(target, true) + count(target, false) == 1 ? 1 : 0;
+            inMixes += count(target, false);
+        }
+        for (const auto &group : groups) {
+            forOthers += std::ranges::binary_search(group.members, adjusted[0]) ? 1 : 0;
+        }
+        EQUALS(once, static_cast<int>(mixed.size()));
+        GREATER(inMixes, 0);
+        GREATER(forOthers, 0);
+
+        // Back to 1, they may be mixed again; and nobody inherits it from a player who left.
+        router.SetHeardApart(listener, adjusted[0], false);
+        EQUALS(router.IsHeardApart(listener, adjusted[0]), false);
+        router.RemovePlayer(adjusted[1]);
+        EQUALS(router.IsHeardApart(listener, adjusted[1]), false);
+        EQUALS(router.IsHeardApart(listener, adjusted[2]), true);
+
+        // One client cannot have a whole server relayed to it one by one.
+        for (uint64_t target = 1; target <= 2 * Framework::Voice::kMaxHeardApart; target++) {
+            router.SetHeardApart(guids[0], target, true);
+        }
+        EQUALS(router.IsHeardApart(guids[0], Framework::Voice::kMaxHeardApart), true);
+        EQUALS(router.IsHeardApart(guids[0], Framework::Voice::kMaxHeardApart + 1), false);
     });
 
     IT("never mixes a whisper, nor anyone with crowds turned off or a cap set", {

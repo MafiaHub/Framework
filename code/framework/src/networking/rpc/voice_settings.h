@@ -12,8 +12,11 @@
 
 #include <voice/voice_config.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace Framework::Networking::RPC {
     // Server->client: the radius the router culls on, so the client mixer fades a talker out
@@ -74,6 +77,33 @@ namespace Framework::Networking::RPC {
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
             bs->Serialize(write, enabled);
+        }
+    };
+
+    // Client->server: the players this one gave a volume of their own, or put back to 1. The volume
+    // itself stays with the client, which applies it; the server only has to keep them out of the
+    // mixes it sends this listener, where nobody can be turned up or down alone. Changes only.
+    struct VoicePlayerVolumes {
+        static constexpr auto kIdentifier     = FW_RPC_IDENTIFIER("Framework::VoicePlayerVolumes");
+        static constexpr bool kKeepOverRate   = true;
+        static constexpr uint16_t kMaxChanges = 64; // a client with more sends several
+
+        struct Change {
+            uint64_t player = 0; // the network id of their avatar
+            bool adjusted   = false;
+        };
+        std::vector<Change> changes;
+
+        void Serialize(MafiaNet::BitStream *bs, bool write) {
+            uint16_t count = static_cast<uint16_t>(std::min<size_t>(changes.size(), kMaxChanges));
+            bs->Serialize(write, count);
+            if (!write) {
+                changes.assign(std::min(count, kMaxChanges), {});
+            }
+            for (uint16_t i = 0; i < std::min(count, kMaxChanges); i++) {
+                bs->Serialize(write, changes[i].player);
+                bs->Serialize(write, changes[i].adjusted);
+            }
         }
     };
 } // namespace Framework::Networking::RPC

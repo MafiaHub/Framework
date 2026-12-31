@@ -70,6 +70,7 @@ namespace Framework::Voice {
         // silently inherit it. So must the slots they held, or it would inherit those.
         for (auto &entry : _players) {
             entry.second.locallyMuted.erase(guid);
+            entry.second.heardApart.erase(guid);
             std::erase(entry.second.heard, guid);
         }
     }
@@ -151,6 +152,21 @@ namespace Framework::Voice {
     bool VoiceRouter::IsLocallyMuted(uint64_t listener, uint64_t target) const {
         const PlayerState *state = Find(listener);
         return state && state->locallyMuted.count(target) != 0;
+    }
+
+    void VoiceRouter::SetHeardApart(uint64_t listener, uint64_t target, bool apart) {
+        auto &targets = _players[listener].heardApart;
+        if (!apart) {
+            targets.erase(target);
+        }
+        else if (targets.size() < kMaxHeardApart) {
+            targets.insert(target);
+        }
+    }
+
+    bool VoiceRouter::IsHeardApart(uint64_t listener, uint64_t target) const {
+        const PlayerState *state = Find(listener);
+        return state && state->heardApart.contains(target);
     }
 
     void VoiceRouter::SetPlayerDeaf(uint64_t guid, bool deaf) {
@@ -258,7 +274,7 @@ namespace Framework::Voice {
                     continue;
                 }
                 const bool incumbent = std::ranges::binary_search(state.heard, speaker.guid);
-                _reach[at]           = {distSq <= rangeSq, true, incumbent ? distSq * kIncumbentAdvantage * kIncumbentAdvantage : distSq};
+                _reach[at]           = {distSq <= rangeSq, !state.heardApart.contains(speaker.guid), incumbent ? distSq * kIncumbentAdvantage * kIncumbentAdvantage : distSq};
             }
 
             _alone.clear();

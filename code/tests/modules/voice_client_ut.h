@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <thread>
@@ -74,6 +75,7 @@ namespace VoiceClientTest {
         std::unordered_map<uint64_t, int64_t> samples;
         std::unordered_map<uint64_t, int> released;
         std::unordered_map<uint64_t, glm::vec3> placed;
+        std::unordered_map<uint64_t, float> volumes;
         bool wholeFrames = true;
         // The client this engine belongs to, which it asks about the speaker it is handed, as an
         // engine that drives a mouth from the same callback would.
@@ -111,8 +113,10 @@ namespace VoiceClientTest {
         }
         void PublishWorld(const Framework::Voice::ListenerTransform &, const Framework::Voice::SpeakerPlacement *speakers, size_t count) override {
             placed.clear();
+            volumes.clear();
             for (size_t i = 0; i < count; i++) {
-                placed[speakers[i].speaker] = speakers[i].position;
+                placed[speakers[i].speaker]  = speakers[i].position;
+                volumes[speakers[i].speaker] = speakers[i].volume;
             }
         }
 
@@ -266,7 +270,8 @@ namespace VoiceClientTest {
             listener.BeginSpeakerUpdate();
             if (placeSpeakers) {
                 for (size_t i = 1; i < players.size(); i++) {
-                    listener.SetSpeakerPosition(players[i]->Guid(), players[i]->position);
+                    // Their place in the room stands in for the network id of an avatar.
+                    listener.SetSpeakerPosition(players[i]->Guid(), players[i]->position, i);
                 }
             }
             listener.EndSpeakerUpdate();
@@ -625,6 +630,67 @@ MODULE(voice_client, {
         for (size_t i = 1; i < world.players.size(); i++) {
             GREATER(engine.HeardMs(world.players[i]->Guid()), static_cast<int64_t>(500));
         }
+    });
+
+    IT("keeps a player's volume while they are out of the world or voice is off, and gives a mix none", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(2, true), true);
+        VoiceClientTest::Engine &engine        = world.Listener().engine;
+        Framework::Voice::VoiceClient &voice   = world.Listener().voice;
+        const uint64_t quiet                   = world.players[1]->Guid();
+        const uint64_t other                   = world.players[2]->Guid();
+        const auto hears                       = [&] {
+            return engine.volumes.contains(quiet) && engine.volumes.contains(other);
+        };
+
+        // Before either was ever heard or placed.
+        world.placeSpeakers = false;
+        voice.SetPlayerVolume(1, 2.5f);
+        world.EveryoneTalks(true);
+        world.PumpFor(200);
+        EQUALS(engine.volumes.empty(), true);
+        world.placeSpeakers = true;
+        EQUALS(world.PumpUntil(hears), true);
+        EQUALS(engine.volumes[quiet], 2.5f);
+        EQUALS(engine.volumes[other], 1.0f);
+        EQUALS(voice.GetMasterVolume(), 1.0f);
+
+        world.placeSpeakers = false;
+        world.PumpFor(100);
+        EQUALS(engine.volumes.empty(), true);
+        world.placeSpeakers = true;
+        EQUALS(world.PumpUntil(hears), true);
+        EQUALS(engine.volumes[quiet], 2.5f);
+
+        voice.SetEnabled(false);
+        world.PumpFor(100);
+        voice.SetEnabled(true);
+        engine.volumes.clear();
+        EQUALS(world.PumpUntil(hears), true);
+        EQUALS(engine.volumes[quiet], 2.5f);
+
+        // A crowd's mix that comes as this player holds others too.
+        Framework::Networking::RPC::VoiceCrowdTalkers crowd;
+        crowd.mixes.push_back({quiet, true, {other}});
+        voice.OnCrowdTalkers(crowd);
+        world.PumpFor(20);
+        EQUALS(engine.volumes[quiet], 1.0f);
+        Framework::Networking::RPC::VoiceCrowdTalkers over;
+        over.gone = {quiet, other};
+        voice.OnCrowdTalkers(over);
+        world.PumpFor(20);
+        EQUALS(engine.volumes[quiet], 2.5f);
+
+        voice.SetPlayerVolume(1, std::numeric_limits<float>::quiet_NaN());
+        EQUALS(voice.GetPlayerVolume(1), 2.5f);
+        voice.SetPlayerVolume(1, 9.0f);
+        EQUALS(voice.GetPlayerVolume(1), 4.0f);
+        voice.SetPlayerVolume(1, -1.0f);
+        EQUALS(voice.GetPlayerVolume(1), 0.0f);
+
+        // The next server's ids are not this one's.
+        voice.Shutdown();
+        EQUALS(voice.GetPlayerVolume(1), 1.0f);
     });
 
     IT("sends a pause as one marker and silence, not as frames", {

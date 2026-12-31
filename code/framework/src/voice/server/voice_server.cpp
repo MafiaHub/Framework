@@ -601,6 +601,26 @@ namespace Framework::Voice {
         InvalidateRecipients();
     }
 
+    void VoiceServer::OnPlayerVolumes(uint64_t guid, const Networking::RPC::VoicePlayerVolumes &payload, Networking::Replication::World &world) {
+        // Read under the world's lock, before this class's is taken, as SyncAvatars does. An id that
+        // names no avatar is somebody who left while this was on its way.
+        std::vector<std::pair<uint64_t, bool>> changes;
+        changes.reserve(payload.changes.size());
+        for (const Networking::RPC::VoicePlayerVolumes::Change &change : payload.changes) {
+            if (const auto entity = world.Read(change.player)) {
+                if (const auto *avatar = entity.Get<Networking::Replication::Avatar>()) {
+                    changes.emplace_back(static_cast<uint64_t>(avatar->player), change.adjusted);
+                }
+            }
+        }
+
+        // No rebuild for it: nobody is heard more or less, and the next refresh is soon enough.
+        const std::lock_guard lock(_mutex);
+        for (const auto &[talker, adjusted] : changes) {
+            _router.SetHeardApart(guid, talker, adjusted);
+        }
+    }
+
     void VoiceServer::OnVoiceFrame(MafiaNet::Packet *packet) {
         if (packet == nullptr || packet->length == 0) {
             return;

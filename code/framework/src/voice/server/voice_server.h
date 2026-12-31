@@ -28,6 +28,7 @@ namespace Framework::Networking {
 
 namespace Framework::Networking::Replication {
     class ReplicationManager;
+    class World;
 } // namespace Framework::Networking::Replication
 
 namespace Framework::Voice {
@@ -179,6 +180,10 @@ namespace Framework::Voice {
 
         // The client's own voice setting, from the VoicePreference RPC.
         void OnPlayerPreference(uint64_t guid, bool enabled);
+
+        // The players `guid` hears at a volume of their own, from the VoicePlayerVolumes RPC. Not
+        // with a handle of `world` held.
+        void OnPlayerVolumes(uint64_t guid, const Networking::RPC::VoicePlayerVolumes &payload, Networking::Replication::World &world);
 
         // The player's own tier switch, from the VoiceTierRequest RPC. One arriving sooner than
         // kTierChangeFloorMs after the last applied switch waits for it, replacing any request

@@ -28,6 +28,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         static void IsEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void SetVolumeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetVolumeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
+        static void SetPlayerVolumeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
+        static void GetPlayerVolumeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void SetHearingRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetHearingRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetRangeCallback(const v8::FunctionCallbackInfo<v8::Value> &args);

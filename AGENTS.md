@@ -315,7 +315,8 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
 - **A crowd is mixed, not cut.** Past `CrowdSettings` a listener is sent the nearest voices one by
   one and each farther group as one voice. Every talker in range reaches each listener exactly once,
   alone or in one mix, and a group holding someone a listener must not hear (themselves, somebody
-  muted, another world) is never mixed for them. Whispers never are.
+  muted, another world) is never mixed for them. Whispers never are, nor is somebody a listener gave
+  a volume of their own (`VoiceClient::SetPlayerVolume`) for that listener: a mix has one volume.
 - **A mix is an ordinary relay frame** of one member of its group, under that player's GUID and in
   step with their frame numbers: a client plays it like any voice. Sending anything else is a wire
   change. Its Opus packet says a mix's encoder made it (`VoiceUplink::EncoderOf`), and `SpeakerStream`

@@ -177,6 +177,7 @@ namespace Framework::Voice {
         _placements.clear();
         _speakerRanges.clear();
         _speakerTiers.clear();
+        ForgetPlayerVolumes();
         _published.clear();
         _streams.Clear();
         _levels.clear();
@@ -275,6 +276,7 @@ namespace Framework::Voice {
             return;
         }
         _connection = _client->GetConnectionCount();
+        ForgetPlayerVolumes();
         _inMix.clear();
         _mixEndedAtMs.clear();
         _preferenceSent = false;
@@ -302,6 +304,7 @@ namespace Framework::Voice {
             _tierSentAtMs        = 0;
             _defaultSpeakerRange = kDefaultProximityRange;
             _tierRanges          = kDefaultTierRanges;
+            ForgetPlayerVolumes();
             _inMix.clear();
             _mixEndedAtMs.clear();
             return;
@@ -320,6 +323,7 @@ namespace Framework::Voice {
         // Whether or not a session follows, like the preference: the tier is how far our voice
         // would carry, and the others draw it.
         PublishTier(Utils::Time::GetTime());
+        PublishPlayerVolumes();
 
         if (_enabled && !_sessionOpen) {
             OpenSession();
@@ -821,6 +825,8 @@ namespace Framework::Voice {
 
             _published.push_back(it->second.placement);
             _published.back().range = ResolveRange(heard.speaker);
+            // A mix comes as one of its members, whose volume is not everybody's.
+            _published.back().volume = _inMix.contains(heard.speaker) ? 1.0f : GetPlayerVolume(it->second.player);
         }
 
         // Without a listener every gain is computed against the origin, so a mod that forgot
@@ -930,7 +936,7 @@ namespace Framework::Voice {
         return _sessionOpen && speaker == static_cast<uint64_t>(MafiaNet::ToPeerGuid(_self));
     }
 
-    void VoiceClient::SetSpeakerPosition(uint64_t speaker, const glm::vec3 &position) {
+    void VoiceClient::SetSpeakerPosition(uint64_t speaker, const glm::vec3 &position, uint64_t player) {
         if (speaker == 0 || IsSelf(speaker)) {
             return;
         }
@@ -938,6 +944,7 @@ namespace Framework::Voice {
         PlacementEntry &entry    = _placements[speaker];
         entry.placement.speaker  = speaker;
         entry.placement.position = position;
+        entry.player             = player;
         entry.generation         = _placementGeneration;
     }
 
@@ -1035,6 +1042,51 @@ namespace Framework::Voice {
         _sentTier     = _tier;
         _tierSent     = true;
         _tierSentAtMs = nowMs;
+    }
+
+    void VoiceClient::SetPlayerVolume(uint64_t player, float volume) {
+        // std::clamp passes NaN through, and one in the mix silences everybody.
+        if (player == 0 || !std::isfinite(volume)) {
+            return;
+        }
+
+        // Set on a new connection before its first Update, it must not go with the last one's.
+        FollowConnection();
+
+        const float clamped = std::clamp(volume, 0.0f, kMaxVolume);
+        const bool adjusted = clamped != 1.0f;
+        if (adjusted != _playerVolumes.contains(player)) {
+            _playerVolumeChanges[player] = adjusted;
+        }
+        if (adjusted) {
+            _playerVolumes[player] = clamped;
+        }
+        else {
+            _playerVolumes.erase(player);
+        }
+    }
+
+    float VoiceClient::GetPlayerVolume(uint64_t player) const {
+        const auto it = _playerVolumes.find(player);
+        return it != _playerVolumes.end() ? it->second : 1.0f;
+    }
+
+    void VoiceClient::PublishPlayerVolumes() {
+        // From Update, so that a slider dragged across 1 several times in a frame is one change.
+        while (!_playerVolumeChanges.empty()) {
+            Networking::RPC::VoicePlayerVolumes payload;
+            while (!_playerVolumeChanges.empty() && payload.changes.size() < Networking::RPC::VoicePlayerVolumes::kMaxChanges) {
+                const auto it = _playerVolumeChanges.begin();
+                payload.changes.push_back({it->first, it->second});
+                _playerVolumeChanges.erase(it);
+            }
+            _client->SendRPC(payload, _server);
+        }
+    }
+
+    void VoiceClient::ForgetPlayerVolumes() {
+        _playerVolumes.clear();
+        _playerVolumeChanges.clear();
     }
 
     void VoiceClient::RemoveSpeaker(uint64_t speaker) {

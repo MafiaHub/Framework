@@ -323,12 +323,20 @@ namespace Framework::Voice {
         void EndSpeakerUpdate();
 
         // A speaker with no known position is played out but not placed, so the built-in mixer
-        // leaves them silent. Our own GUID is ignored.
-        void SetSpeakerPosition(uint64_t speaker, const glm::vec3 &position);
+        // leaves them silent. Our own GUID is ignored. `player` is the network id of their avatar,
+        // which SetPlayerVolume knows them by; 0 leaves them at 1.
+        void SetSpeakerPosition(uint64_t speaker, const glm::vec3 &position, uint64_t player = 0);
         // From the VoiceSpeakerRange RPC. A range <= 0 falls back to the tier's radius. Our own
         // GUID carries the tier the server holds us on, adopted when it is not the one we asked for.
         void SetSpeakerRange(uint64_t speaker, float range, VoiceTier tier);
         void RemoveSpeaker(uint64_t speaker);
+
+        // How loud the local player hears one other player, on top of the master volume and the
+        // distance: 1 is as spoken, clamped to [0, kMaxVolume]. `player` is the network id of their
+        // avatar, which need not be streamed in. Kept for the connection. An id is never given
+        // twice, so somebody who leaves and comes back starts at 1 again.
+        void SetPlayerVolume(uint64_t player, float volume);
+        float GetPlayerVolume(uint64_t player) const;
 
         // Ignores the push-to-talk key, cutting the release delay short. Set by the client Instance
         // only while the player types (Instance::IsTextInputActive), so a bound letter cannot also
@@ -409,6 +417,7 @@ namespace Framework::Voice {
         // Tagged with the pass that last touched it, so EndSpeakerUpdate can retire the rest.
         struct PlacementEntry {
             SpeakerPlacement placement;
+            uint64_t player     = 0; // the network id of their avatar
             uint32_t generation = 0;
         };
 
@@ -423,6 +432,8 @@ namespace Framework::Voice {
 
         // Requests the tier the player chose, at most once per kTierRequestIntervalMs.
         void PublishTier(int64_t nowMs);
+        void PublishPlayerVolumes();
+        void ForgetPlayerVolumes();
 
         // Our peer GUID whether or not a session is open, unlike IsSelf.
         bool IsOwnGuid(uint64_t speaker) const;
@@ -600,6 +611,10 @@ namespace Framework::Voice {
         std::unordered_map<uint64_t, float> _speakerRanges;
         // Only talkers off Normal; kept alongside the ranges, for the same reason.
         std::unordered_map<uint64_t, VoiceTier> _speakerTiers;
+        // Only players off 1, by network id; and those the server has yet to be told are, or no
+        // longer are, off it.
+        std::unordered_map<uint64_t, float> _playerVolumes;
+        std::unordered_map<uint64_t, bool> _playerVolumeChanges;
         uint32_t _placementGeneration = 0;
         float _hearingRange           = 0.0f;
         float _defaultSpeakerRange    = kDefaultProximityRange;
