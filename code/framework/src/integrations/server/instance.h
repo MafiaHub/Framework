@@ -338,9 +338,10 @@ namespace Framework::Integrations::Server {
         std::unique_ptr<Services::TelemetryConnector> _telemetry;
         // Connections waiting on playerConnecting, as the script thread last counted them: the gate is its own.
         std::atomic<int32_t> _telemetryPendingConnections {0};
-        // Players who joined the world, counted once a second by the script thread: the count is a sorted copy of the
-        // peer's roster, too much to make on every tick for a number reported once a minute.
-        std::atomic<int32_t> _telemetryPlayers {0};
+        // Tick thread only. Players who joined the world, counted once a second: the count is a sorted copy of the
+        // peer's roster, too much to make on every tick for a number reported once a minute. Counted on the tick
+        // thread because the peer is its to use: the script thread outlives the peer when the server shuts down.
+        int32_t _telemetryPlayers = 0;
         std::chrono::steady_clock::time_point _telemetryPlayersAt {};
         // Script thread only: when the runtimes were last handed to _telemetry.
         std::chrono::steady_clock::time_point _telemetryRuntimesAt {};

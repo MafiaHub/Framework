@@ -498,16 +498,9 @@ namespace Framework::Integrations::Server {
         }
         _telemetryPendingConnections = static_cast<int32_t>(_connectionGate.WaitingCount());
 
-        const auto now = std::chrono::steady_clock::now();
-        // Those who joined the world, as maxPlayers counts them: a connection still downloading is not a player yet.
-        if (now - _telemetryPlayersAt >= std::chrono::seconds(1)) {
-            _telemetryPlayersAt = now;
-            auto *net           = _networkingEngine ? _networkingEngine->GetNetworkServer() : nullptr;
-            _telemetryPlayers   = net ? static_cast<int32_t>(net->GetJoinedPlayerCount()) : 0;
-        }
-
         // The monitor samples heaps once a second, and a report leaves once a minute: every few seconds is plenty.
         constexpr auto kRuntimesEvery = std::chrono::seconds(5);
+        const auto now                = std::chrono::steady_clock::now();
         auto *engine                  = _scriptingModule ? _scriptingModule->GetEngine() : nullptr;
         if (engine == nullptr || !engine->IsInitialized() || now - _telemetryRuntimesAt < kRuntimesEvery) {
             return;
@@ -525,6 +518,12 @@ namespace Framework::Integrations::Server {
             return;
         }
         FW_PROFILE_SCOPE_N("Server::Telemetry");
+        // Those who joined the world, as maxPlayers counts them: a connection still downloading is not a player yet.
+        if (const auto now = std::chrono::steady_clock::now(); now - _telemetryPlayersAt >= std::chrono::seconds(1)) {
+            _telemetryPlayersAt = now;
+            auto *net           = _networkingEngine ? _networkingEngine->GetNetworkServer() : nullptr;
+            _telemetryPlayers   = net ? static_cast<int32_t>(net->GetJoinedPlayerCount()) : 0;
+        }
         Services::TelemetryTick report;
         report.players            = _telemetryPlayers;
         report.maxPlayers         = _opts.maxPlayers;
