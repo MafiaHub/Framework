@@ -36,9 +36,13 @@ namespace Framework::Voice {
         NoiseSuppressor(const NoiseSuppressor &)            = delete;
         NoiseSuppressor &operator=(const NoiseSuppressor &) = delete;
 
-        // Filters one kFrameSamples frame in place. Creates the model on first use; if that
-        // fails the frame passes through untouched and the failure is said once.
-        void Process(int16_t *frame);
+        // Filters one kFrameSamples frame in place, and returns how likely it is to hold speech, 0
+        // to 1. Creates the model on first use; if that fails the frame passes through untouched,
+        // as likely speech as not, and the failure is said once.
+        float Process(int16_t *frame);
+
+        // The same likelihood, leaving the frame as it is.
+        float Detect(const int16_t *frame);
 
         // Frees the model, so the next Process starts from a clean state. For a new session
         // or a new microphone, where the noise the model learned is not the noise to come.
@@ -50,6 +54,9 @@ namespace Framework::Voice {
         void Restart();
 
       private:
+        // `out` may be `frame`, or null to filter nothing.
+        float Run(const int16_t *frame, int16_t *out);
+
         static constexpr uint32_t kHalfSamples = kFrameSamples / 2;
 
         DenoiseState *_state = nullptr;

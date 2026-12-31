@@ -315,8 +315,7 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
 - **A crowd is mixed, not cut.** Past `CrowdSettings` a listener is sent the nearest voices one by
   one and each farther group as one voice. Every talker in range reaches each listener exactly once,
   alone or in one mix, and a group holding someone a listener must not hear (themselves, somebody
-  muted, another world) is never mixed for them. Whispers never are, nor is somebody a listener gave
-  a volume of their own (`VoiceClient::SetPlayerVolume`) for that listener: a mix has one volume.
+  muted, another world) is never mixed for them. Whispers never are.
 - **A mix is an ordinary relay frame** of one member of its group, under that player's GUID and in
   step with their frame numbers: a client plays it like any voice. Sending anything else is a wire
   change. Its Opus packet says a mix's encoder made it (`VoiceUplink::EncoderOf`), and `SpeakerStream`
@@ -339,6 +338,9 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   thread, and the game thread asks who is talking. Under `VoiceStreams`' lock: no allocation, no
   creating or destroying a decoder, and no call into code the Framework does not own. An
   `IVoiceSink` is called with nothing locked, and may call back into `VoiceClient`.
+- **A microphone is brought to level where it is captured** (`MicrophoneLeveller`), once, for every
+  listener and every mix. It learns from speech only, adds no delay and holds no audio back: what was
+  said before a cut must never come out after it, which rules out speexdsp's overlapping gain control.
 - **The microphone is read, denoised, encoded and sent on `VoiceClient`'s capture thread**, woken by
   the source (`IVoiceSource::SetFrameSignal`), not by a sleep: Windows rounds a sleep up to 15.6 ms.
   The game thread never waits on that work. It takes `_gateMutex` only for short reads and writes,

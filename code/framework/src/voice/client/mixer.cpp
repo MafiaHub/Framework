@@ -22,21 +22,19 @@ namespace Framework::Voice {
         // Where the limiter stops being transparent; above it sums are bent towards the
         // ceiling instead of sliced off.
         constexpr float kLimiterKnee = 0.75f;
-
-        // Unity gain and C1-continuous at the knee, asymptotic to the ceiling above it, so
-        // no input can exceed 1.0 and there is no audible seam where limiting begins.
-        float SoftLimit(float sample) {
-            const float magnitude = std::fabs(sample);
-            if (magnitude <= kLimiterKnee) {
-                return sample;
-            }
-
-            const float headroom = 1.0f - kLimiterKnee;
-            const float excess   = (magnitude - kLimiterKnee) / headroom;
-            const float limited  = kLimiterKnee + headroom * (excess / (1.0f + excess));
-            return sample < 0.0f ? -limited : limited;
-        }
     } // namespace
+
+    float SoftLimit(float sample) {
+        const float magnitude = std::fabs(sample);
+        if (magnitude <= kLimiterKnee) {
+            return sample;
+        }
+
+        const float headroom = 1.0f - kLimiterKnee;
+        const float excess   = (magnitude - kLimiterKnee) / headroom;
+        const float limited  = kLimiterKnee + headroom * (excess / (1.0f + excess));
+        return sample < 0.0f ? -limited : limited;
+    }
 
     SpeakerGain ComputeGain(const ListenerTransform &listener, const glm::vec3 &speakerPos, float range, float fullVolumeFraction) {
         SpeakerGain gain;

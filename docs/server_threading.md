@@ -653,7 +653,7 @@ A message the client sends once and takes as received must not be lost to
 the rate. Its payload declares `static constexpr bool kKeepOverRate = true;`
 and only the flood threshold applies to it, so its handler has to be cheap.
 The Framework's own are `ClientJoin`, `ClientSpawnReady`,
-`VoiceTierRequest`, `VoicePreference` and `VoicePlayerVolumes`. A mod
+`VoiceTierRequest` and `VoicePreference`. A mod
 whose client sends RPCs every frame should raise it; a rate of 0 turns
 that limit off.
 

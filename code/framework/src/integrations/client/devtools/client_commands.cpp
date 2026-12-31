@@ -61,9 +61,9 @@ namespace Framework::Integrations::Client {
 
         nlohmann::json VoiceStatus(const Framework::Voice::VoiceClient &voice, const SimulatedSpeech &speech) {
             return {{"enabled", voice.IsEnabled()}, {"microphone", voice.HasMicrophone()}, {"playbackDevice", voice.HasPlaybackDevice()}, {"input", voice.GetCaptureDevice()}, {"mode", Name(voice.GetTransmitMode())}, {"threshold", voice.GetVoiceActivationThreshold()},
-                {"holdMs", voice.GetVoiceActivationHold()}, {"pushToTalkHeld", voice.IsPushToTalkHeld()}, {"pushToTalkReleaseMs", voice.GetPushToTalkReleaseDelay()}, {"noiseSuppression", voice.IsNoiseSuppressionEnabled()}, {"volume", voice.GetMasterVolume()},
-                {"tier", Framework::Voice::TierName(voice.GetTier())}, {"hearingRange", voice.GetHearingRange()}, {"inputLevel", voice.GetInputLevel()}, {"sentLevel", voice.GetLocalLevel()}, {"transmitting", voice.IsTransmitting()}, {"talking", voice.IsLocalTalking()},
-                {"simulatedFramesLeft", speech.RemainingFrames()}};
+                {"holdMs", voice.GetVoiceActivationHold()}, {"pushToTalkHeld", voice.IsPushToTalkHeld()}, {"pushToTalkReleaseMs", voice.GetPushToTalkReleaseDelay()}, {"noiseSuppression", voice.IsNoiseSuppressionEnabled()}, {"automaticGain", voice.IsAutomaticGainEnabled()},
+                {"volume", voice.GetMasterVolume()}, {"tier", Framework::Voice::TierName(voice.GetTier())}, {"hearingRange", voice.GetHearingRange()}, {"inputLevel", voice.GetInputLevel()}, {"sentLevel", voice.GetLocalLevel()}, {"transmitting", voice.IsTransmitting()},
+                {"talking", voice.IsLocalTalking()}, {"simulatedFramesLeft", speech.RemainingFrames()}};
         }
 
         void RequireConnection(const Framework::Networking::NetworkClient &network) {
@@ -128,7 +128,8 @@ namespace Framework::Integrations::Client {
             "Change this client's audio settings; what is left out stays. `enabled`: voice chat at all. `mode`: pushToTalk or voiceActivation, which opens at `threshold` (0 to 1, as `inputLevel` reports). `input`: a name voice.audio.inputs lists, empty for the default. `volume`: 0 to 4. "
             "`tier`: whisper, normal or shout. `hearingRange`: world units, 0 for no limit of its own. Answers like voice.status.",
             Framework::Devtools::ObjectSchema({{"enabled", {{"type", "boolean"}}}, {"mode", {{"enum", {"pushToTalk", "voiceActivation"}}}}, {"threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}}, {"input", {{"type", "string"}, {"maxLength", 256}}},
-                {"volume", {{"type", "number"}, {"minimum", 0}, {"maximum", 4}}}, {"noiseSuppression", {{"type", "boolean"}}}, {"tier", {{"enum", Framework::Voice::kVoiceTierNames}}}, {"hearingRange", {{"type", "number"}, {"minimum", 0}, {"maximum", 1000000}}}}),
+                {"volume", {{"type", "number"}, {"minimum", 0}, {"maximum", 4}}}, {"noiseSuppression", {{"type", "boolean"}}}, {"automaticGain", {{"type", "boolean"}}}, {"tier", {{"enum", Framework::Voice::kVoiceTierNames}}},
+                {"hearingRange", {{"type", "number"}, {"minimum", 0}, {"maximum", 1000000}}}}),
             Affinity::Tick, Effect::Changes, [voice, speech](const nlohmann::json &params) {
                 if (speech->IsInstalled() && (params.contains("mode") || params.contains("threshold") || params.contains("input"))) {
                     throw Framework::Devtools::CommandError("voice.audio.speak is using the microphone's settings; ask again when it is done");
@@ -147,6 +148,9 @@ namespace Framework::Integrations::Client {
                 }
                 if (params.contains("noiseSuppression")) {
                     voice->SetNoiseSuppression(params.at("noiseSuppression").get<bool>());
+                }
+                if (params.contains("automaticGain")) {
+                    voice->SetAutomaticGain(params.at("automaticGain").get<bool>());
                 }
                 if (params.contains("tier")) {
                     const auto tier = std::ranges::find(Framework::Voice::kVoiceTierNames, params.at("tier").get<std::string>());

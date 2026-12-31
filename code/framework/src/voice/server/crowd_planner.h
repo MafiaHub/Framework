@@ -41,8 +41,7 @@ namespace Framework::Voice {
     //  - the leaves nearest to them are opened, until nearVoices speakers come one by one;
     //  - the rest comes mixed, by the widest group that is far enough away for its size;
     //  - a group holding someone this listener must not hear is never mixed for them, whether that is
-    //    themselves, somebody they muted, or somebody well out of range. It is opened instead, and
-    //    so is one holding somebody they hear at a volume of their own.
+    //    themselves, somebody they muted, or somebody well out of range. It is opened instead.
     class CrowdPlanner final {
       public:
         struct Speaker {
@@ -59,8 +58,7 @@ namespace Framework::Voice {
         struct Reach {
             // They hear them.
             bool audible = false;
-            // A mix may carry them to this listener: they hear them, or would but for standing within
-            // kCrowdRangeSlack of the range's edge, and at no volume of their own.
+            // They do, or would but for standing within kCrowdRangeSlack of the range's edge.
             bool tolerated = false;
             // Distance squared, scaled down for somebody they were sent alone last time.
             float rank = 0.0f;

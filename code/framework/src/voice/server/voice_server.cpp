@@ -366,7 +366,6 @@ namespace Framework::Voice {
         // read under the world's lock, before this class's is taken.
         struct Avatar {
             uint64_t peer;
-            uint64_t id;
             glm::vec3 position;
             MafiaNet::VirtualWorldId world;
         };
@@ -376,7 +375,7 @@ namespace Framework::Voice {
             if (const auto avatar = world.Read(id)) {
                 const auto *transform = avatar.Get<Networking::Replication::Transform>();
                 const auto *streaming = avatar.Get<Networking::Replication::Streaming>();
-                avatars.push_back({static_cast<uint64_t>(peer), id, transform ? transform->position : glm::vec3(0.0f), streaming ? streaming->dimension : 0u});
+                avatars.push_back({static_cast<uint64_t>(peer), transform ? transform->position : glm::vec3(0.0f), streaming ? streaming->dimension : 0u});
             }
         }
 
@@ -384,7 +383,7 @@ namespace Framework::Voice {
         bool audibilityChanged = false;
         _router.BeginAvatarPass();
         for (const Avatar &avatar : avatars) {
-            audibilityChanged |= _router.SetPlayerAvatar(avatar.peer, avatar.position, avatar.world, avatar.id);
+            audibilityChanged |= _router.SetPlayerAvatar(avatar.peer, avatar.position, avatar.world);
         }
         audibilityChanged |= _router.EndAvatarPass();
 
@@ -600,14 +599,6 @@ namespace Framework::Voice {
 
         _router.SetPlayerVoiceDisabled(guid, !enabled);
         InvalidateRecipients();
-    }
-
-    void VoiceServer::OnPlayerVolumes(uint64_t guid, const Networking::RPC::VoicePlayerVolumes &payload) {
-        // No rebuild for it: nobody is heard more or less, and the next refresh is soon enough.
-        const std::lock_guard lock(_mutex);
-        for (const Networking::RPC::VoicePlayerVolumes::Change &change : payload.changes) {
-            _router.SetHeardApart(guid, change.player, change.adjusted);
-        }
     }
 
     void VoiceServer::OnVoiceFrame(MafiaNet::Packet *packet) {

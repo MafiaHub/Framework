@@ -54,7 +54,6 @@ MODULE(rpc_identifier, {
         {"Framework::VoiceSettings", Framework::Networking::RPC::VoiceSettings::kIdentifier},
         {"Framework::VoiceSpeakerRange", Framework::Networking::RPC::VoiceSpeakerRange::kIdentifier},
         {"Framework::VoiceCrowdTalkers", Framework::Networking::RPC::VoiceCrowdTalkers::kIdentifier},
-        {"Framework::VoicePlayerVolumes", Framework::Networking::RPC::VoicePlayerVolumes::kIdentifier},
         {"Framework::VoicePreference", Framework::Networking::RPC::VoicePreference::kIdentifier},
         {"Framework::EmitScriptEvent", Framework::Integrations::Shared::RPC::EmitScriptEvent::kIdentifier},
         {"Framework::ForceState", FW_RPC_IDENTIFIER("Framework::ForceState")},

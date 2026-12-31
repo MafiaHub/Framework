@@ -10,6 +10,7 @@ add_executable(FrameworkTests
         groups/servers_ut.cpp
         groups/voice_ut.cpp
         ../framework/src/voice/client/mixer.cpp
+        ../framework/src/voice/client/microphone_leveller.cpp
         ../framework/src/voice/client/voice_streams.cpp
         ../framework/src/voice/client/spatial_mix.cpp
         ../framework/src/voice/client/voice_transport.cpp
@@ -172,6 +173,7 @@ add_executable(FrameworkClientScriptingTests client_scripting_ut.cpp
     ../framework/src/voice/client/audio_thread_priority.cpp
     ../framework/src/voice/client/frame_signal.cpp
     ../framework/src/voice/client/mixer.cpp
+    ../framework/src/voice/client/microphone_leveller.cpp
     ../framework/src/voice/client/noise_suppressor.cpp
     ../framework/src/voice/client/spatial_mix.cpp
     ../framework/src/voice/client/voice_client.cpp

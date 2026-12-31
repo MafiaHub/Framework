@@ -10,6 +10,7 @@
 // use them too.
 #include "unit.h"
 
+#include "modules/microphone_leveller_ut.h"
 #include "modules/voice_activity_ut.h"
 #include "modules/voice_mixer_ut.h"
 #include "modules/voice_positions_ut.h"
@@ -23,5 +24,6 @@ UNIT_GROUP(voice) {
     UNIT_MODULE(voice_mixer);
     UNIT_MODULE(voice_ptt_gate);
     UNIT_MODULE(voice_activity);
+    UNIT_MODULE(microphone_leveller);
     UNIT_MODULE(voice_relay_delivery);
 }

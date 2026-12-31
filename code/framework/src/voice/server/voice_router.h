@@ -55,15 +55,14 @@ namespace Framework::Voice {
         void BeginAvatarPass();
 
         // Places a player at their avatar. True when that changes who can hear them at all -- they
-        // were unplaced or changed world -- rather than only how far away they are. `avatar` is its
-        // network id, which SetHeardApart knows them by.
-        bool SetPlayerAvatar(uint64_t guid, const glm::vec3 &pos, MafiaNet::VirtualWorldId world, uint64_t avatar = 0);
+        // were unplaced or changed world -- rather than only how far away they are.
+        bool SetPlayerAvatar(uint64_t guid, const glm::vec3 &pos, MafiaNet::VirtualWorldId world);
 
         // Unplaces every player the pass did not reach; true when there was one.
         bool EndAvatarPass();
 
-        // Drops all state for a player: position, range, mute flags, and every local-mute and
-        // heard-apart entry naming them, so a reused GUID cannot inherit a stale one.
+        // Drops all state for a player: position, range, mute flags, and every local-mute
+        // entry naming them, so a reused GUID cannot inherit a stale mute.
         void RemovePlayer(uint64_t guid);
 
         // Overrides the audibility radius for one talker, whatever tier they chose.
@@ -107,15 +106,6 @@ namespace Framework::Voice {
         void SetLocalMute(uint64_t listener, uint64_t target, bool muted);
 
         bool IsLocallyMuted(uint64_t listener, uint64_t target) const;
-
-        // `listener` hears the player whose avatar has the network id `avatar` at a volume of their
-        // own, so is sent them alone and never in a mix, whose members all play at one volume. By id,
-        // as the client that sets it knows them, and so whether or not they have that avatar right
-        // now. Ignored past kMaxHeardApart of them.
-        void SetHeardApart(uint64_t listener, uint64_t avatar, bool apart);
-
-        // Whether that holds for `target` with the avatar they last had.
-        bool IsHeardApart(uint64_t listener, uint64_t target) const;
 
         // A deaf listener receives nobody.
         void SetPlayerDeaf(uint64_t guid, bool deaf);
@@ -198,13 +188,11 @@ namespace Framework::Voice {
             float range                           = 0.0f; // <= 0 means the tier's range
             VoiceTier tier                        = VoiceTier::Normal;
             bool placed                           = false;
-            uint64_t avatar                       = 0; // the network id of the avatar they last had
             uint32_t avatarPass                   = 0; // the pass that last placed them
             bool serverMuted                      = false;
             bool deaf                             = false;
             bool voiceDisabled                    = false;
             std::unordered_set<uint64_t> locallyMuted; // talkers this player does not hear
-            std::unordered_set<uint64_t> heardApart;   // avatars whose player this one is never sent in a mix
             // The speakers the ComputeRelayTable pass numbered heardPass gave this player, sorted,
             // for kIncumbentAdvantage. Kept here so a pass allocates nothing to remember them.
             std::vector<uint64_t> heard;

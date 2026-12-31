@@ -291,6 +291,24 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         args.GetReturnValue().Set(voice != nullptr && voice->IsNoiseSuppressionEnabled());
     }
 
+    void Voice::SetAutomaticGainCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
+        v8::Isolate *isolate = args.GetIsolate();
+        v8::HandleScope hs(isolate);
+        if (args.Length() < 1) {
+            ThrowError(isolate, "Voice.setAutomaticGain: expected (enabled)");
+            return;
+        }
+
+        if (auto *voice = Resolve()) {
+            voice->SetAutomaticGain(args[0]->BooleanValue(isolate));
+        }
+    }
+
+    void Voice::IsAutomaticGainEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
+        auto *voice = Resolve();
+        args.GetReturnValue().Set(voice != nullptr && voice->IsAutomaticGainEnabled());
+    }
+
     void Voice::GetInputDevicesCallback(const v8::FunctionCallbackInfo<v8::Value> &args) {
         v8::Isolate *isolate = args.GetIsolate();
         v8::HandleScope hs(isolate);
@@ -357,6 +375,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         attach(voiceObj, "getInputLevel", &Voice::GetInputLevelCallback);
         attach(voiceObj, "setNoiseSuppression", &Voice::SetNoiseSuppressionCallback);
         attach(voiceObj, "isNoiseSuppressionEnabled", &Voice::IsNoiseSuppressionEnabledCallback);
+        attach(voiceObj, "setAutomaticGain", &Voice::SetAutomaticGainCallback);
+        attach(voiceObj, "isAutomaticGainEnabled", &Voice::IsAutomaticGainEnabledCallback);
         attach(voiceObj, "getInputDevices", &Voice::GetInputDevicesCallback);
         attach(voiceObj, "setInputDevice", &Voice::SetInputDeviceCallback);
         attach(voiceObj, "getInputDevice", &Voice::GetInputDeviceCallback);
@@ -373,7 +393,7 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
             v8pp::metadata::docs("void",
                 {v8pp::metadata::param("player", "Entity | number", false, "The player to turn up or down, or their network id, which works for somebody who is not streamed in."),
                     v8pp::metadata::param("volume", "number", false, "Playback gain for this player, where 1 is unattenuated and 0 is silent. Clamped to 0..4.")},
-                "Sets how loud the local player hears one other player, on top of setVolume and the distance. Nobody else hears a difference. Kept until either of them disconnects: store it and set it again to keep it longer.")));
+                "Sets how loud the local player hears one other player, on top of setVolume and the distance. Nobody else hears a difference. Somebody the server sends only inside the mix of a large crowd is heard with it, whatever their volume: mute them on the server to silence them everywhere. Kept until either of them disconnects: store it and set it again to keep it longer.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getPlayerVolume",
             v8pp::metadata::docs("number", {v8pp::metadata::param("player", "Entity | number", false, "Player to query, or their network id.")}, "Reads how loud the local player hears one other player.", "Gain set with setPlayerVolume, or 1.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setHearingRange", v8pp::metadata::docs("void", {v8pp::metadata::param("range", "number", false, "Audibility radius in world units; 0 removes the local limit.")},
@@ -406,6 +426,10 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setNoiseSuppression", v8pp::metadata::docs("void", {v8pp::metadata::param("enabled", "boolean", false, "Whether to filter background noise out of the microphone.")},
                                                                                                      "Turns noise suppression on or off. It runs before the level is measured, so it also keeps steady noise from tripping voice activation.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("isNoiseSuppressionEnabled", v8pp::metadata::docs("boolean", {}, "Checks whether noise suppression is on.", "True while background noise is being filtered.")));
+        metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setAutomaticGain",
+            v8pp::metadata::docs("void", {v8pp::metadata::param("enabled", "boolean", false, "Whether to bring the microphone to a common level.")},
+                "Turns automatic gain on or off. On by default: everybody is heard about as loud, whatever their microphone. It follows how loud the player speaks over seconds, so a shout is still louder than a whisper.")));
+        metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("isAutomaticGainEnabled", v8pp::metadata::docs("boolean", {}, "Checks whether automatic gain is on.", "True while the microphone is being brought to a common level.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("getInputDevices", v8pp::metadata::docs("string[]", {}, "Lists the microphones voice can record from.", "Device names as the player would recognise them; empty when the game chooses the device itself.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("setInputDevice", v8pp::metadata::docs("void", {v8pp::metadata::param("name", "string", false, "A name from getInputDevices, or an empty string for the system default.")},
                                                                                                 "Chooses the microphone. A running microphone is reopened on the new device; a device that is no longer connected falls back to the default.")));

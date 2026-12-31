@@ -180,9 +180,6 @@ namespace Framework::Voice {
         // The client's own voice setting, from the VoicePreference RPC.
         void OnPlayerPreference(uint64_t guid, bool enabled);
 
-        // The players `guid` hears at a volume of their own, from the VoicePlayerVolumes RPC.
-        void OnPlayerVolumes(uint64_t guid, const Networking::RPC::VoicePlayerVolumes &payload);
-
         // The player's own tier switch, from the VoiceTierRequest RPC. One arriving sooner than
         // kTierChangeFloorMs after the last applied switch waits for it, replacing any request
         // already waiting, rather than being dropped: the client already shows it.

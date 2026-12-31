@@ -12,6 +12,7 @@
 #include "frame_signal.h"
 #include "i_voice_sink.h"
 #include "i_voice_source.h"
+#include "microphone_leveller.h"
 #include "mixer.h"
 #include "noise_suppressor.h"
 #include "push_to_talk_gate.h"
@@ -216,6 +217,16 @@ namespace Framework::Voice {
             return _noiseSuppression;
         }
 
+        // Brings the voice we send to one level, whatever the microphone (MicrophoneLeveller). On by
+        // default. The threshold of voice activation and the input meter go by the microphone
+        // itself. It has RNNoise tell speech from noise, whether or not that filters, at the same
+        // cost, on the frames that are sent only.
+        void SetAutomaticGain(bool enabled);
+
+        bool IsAutomaticGainEnabled() const {
+            return _automaticGain;
+        }
+
         // The recording devices the installed source can open, and the one it opens. An engine
         // source that cannot choose lists none. Changing it restarts a running microphone.
         std::vector<std::string> ListCaptureDevices() const;
@@ -334,7 +345,9 @@ namespace Framework::Voice {
         // How loud the local player hears one other player, on top of the master volume and the
         // distance: 1 is as spoken, clamped to [0, kMaxVolume]. `player` is the network id of their
         // avatar, which need not be streamed in. Kept for the connection. An id is never given
-        // twice, so somebody who leaves and comes back starts at 1 again.
+        // twice, so somebody who leaves and comes back starts at 1 again. A crowd's mix is one voice
+        // of many people and plays at 1: who is in one is only turned once they are near enough to
+        // be sent alone. The server's mute (Voice.setLocalMute) is what silences somebody everywhere.
         void SetPlayerVolume(uint64_t player, float volume);
         float GetPlayerVolume(uint64_t player) const;
 
@@ -432,8 +445,6 @@ namespace Framework::Voice {
 
         // Requests the tier the player chose, at most once per kTierRequestIntervalMs.
         void PublishTier(int64_t nowMs);
-        void PublishPlayerVolumes();
-        void ForgetPlayerVolumes();
 
         // Our peer GUID whether or not a session is open, unlike IsSelf.
         bool IsOwnGuid(uint64_t speaker) const;
@@ -456,6 +467,7 @@ namespace Framework::Voice {
             bool allowed          = false;
             bool pushToTalkOpen   = false;
             bool noiseSuppression = false;
+            bool automaticGain    = false;
             bool resetDenoiser    = false;
         };
 
@@ -463,7 +475,7 @@ namespace Framework::Voice {
         // The capture thread: waits for the source's signal, then drains it frame by frame.
         void RunCapture();
         void DrainCapture();
-        // One frame: read, denoise, gate, encode, send. With nothing locked. False when the
+        // One frame: read, denoise, gate, level, encode, send. With nothing locked. False when the
         // source had no frame.
         bool CaptureFrame(const CaptureView &view);
         // Main thread, under a CapturePause: after the source started, stopped or changed.
@@ -478,7 +490,7 @@ namespace Framework::Voice {
         void CutPushToTalkLocked();
         void KeepPreRoll(const int16_t *frame);
         // The frames kept from just before `sequence`, under the numbers they were captured with.
-        void SendPreRoll(uint16_t sequence, uint32_t cutEpoch);
+        void SendPreRoll(uint16_t sequence, const CaptureView &view);
         void SendPacket(uint16_t sequence, std::span<const uint8_t> packet);
         // One captured frame for PumpCapture, once it is known whether it went out: counted any
         // earlier, a tick during the encode would see a talker's frame that was not sent.
@@ -494,7 +506,7 @@ namespace Framework::Voice {
 
         Networking::NetworkClient *_client = nullptr;
         // Main thread. The ones the capture thread gates on (_sessionOpen, _inputSuppressed,
-        // _pttBlocked, _transmitBlocked, with _transmitMode and _noiseSuppression below) are
+        // _pttBlocked, _transmitBlocked, with _transmitMode, _noiseSuppression and _automaticGain below) are
         // written under _gateMutex or a CapturePause.
         bool _attached        = false;
         bool _sessionOpen     = false;
@@ -518,6 +530,7 @@ namespace Framework::Voice {
         PushToTalkGate _ptt {};
         VoiceActivityGate _vad {};
         bool _noiseSuppression = false;
+        bool _automaticGain    = true;
         MafiaNet::RakNetGUID _self {};
         MafiaNet::RakNetGUID _server {};
 
@@ -579,6 +592,7 @@ namespace Framework::Voice {
         // --- capture thread ---
         VoiceUplink _uplink;
         NoiseSuppressor _denoiser;
+        MicrophoneLeveller _leveller;
         // Whether the denoiser saw the previous captured frame; a frame after a gap restarts it.
         bool _denoiserFed = false;
         // The number of the next captured frame: one per frame the microphone produced, sent or
@@ -611,10 +625,8 @@ namespace Framework::Voice {
         std::unordered_map<uint64_t, float> _speakerRanges;
         // Only talkers off Normal; kept alongside the ranges, for the same reason.
         std::unordered_map<uint64_t, VoiceTier> _speakerTiers;
-        // Only players off 1, by network id; and those the server has yet to be told are, or no
-        // longer are, off it.
+        // Only players off 1, by network id.
         std::unordered_map<uint64_t, float> _playerVolumes;
-        std::unordered_map<uint64_t, bool> _playerVolumeChanges;
         uint32_t _placementGeneration = 0;
         float _hearingRange           = 0.0f;
         float _defaultSpeakerRange    = kDefaultProximityRange;

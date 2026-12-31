@@ -48,6 +48,8 @@ namespace Framework::Integrations::Client::Scripting::Builtins {
         static void GetInputLevelCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void SetNoiseSuppressionCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void IsNoiseSuppressionEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
+        static void SetAutomaticGainCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
+        static void IsAutomaticGainEnabledCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetInputDevicesCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void SetInputDeviceCallback(const v8::FunctionCallbackInfo<v8::Value> &args);
         static void GetInputDeviceCallback(const v8::FunctionCallbackInfo<v8::Value> &args);

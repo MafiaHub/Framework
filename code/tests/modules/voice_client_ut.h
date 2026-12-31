@@ -34,6 +34,9 @@ namespace VoiceClientTest {
     // it was opened. Whether any of it is sent is the client's push-to-talk.
     class Microphone final: public Framework::Voice::IVoiceSource {
       public:
+        // How loud it is set.
+        std::atomic<float> gain = 1.0f;
+
         bool Start() override {
             _running = true;
             _start   = std::chrono::steady_clock::now();
@@ -52,6 +55,9 @@ namespace VoiceClientTest {
                 return false;
             }
             VoiceStreamTest::Voice(_read++, out);
+            for (uint32_t i = 0; i < Framework::Voice::kFrameSamples; i++) {
+                out[i] = static_cast<int16_t>(static_cast<float>(out[i]) * gain);
+            }
             return true;
         }
 
@@ -73,6 +79,7 @@ namespace VoiceClientTest {
     class Engine final: public Framework::Voice::IVoiceSink {
       public:
         std::unordered_map<uint64_t, int64_t> samples;
+        std::unordered_map<uint64_t, double> energy;
         std::unordered_map<uint64_t, int> released;
         std::unordered_map<uint64_t, glm::vec3> placed;
         std::unordered_map<uint64_t, float> volumes;
@@ -87,8 +94,11 @@ namespace VoiceClientTest {
         bool removed                = false;
         int64_t samplesAfterRemoval = 0;
 
-        void Submit(uint64_t speaker, const int16_t *, uint32_t count) override {
+        void Submit(uint64_t speaker, const int16_t *pcm, uint32_t count) override {
             samples[speaker] += count;
+            for (uint32_t i = 0; i < count; i++) {
+                energy[speaker] += static_cast<double>(pcm[i]) * pcm[i];
+            }
             wholeFrames = wholeFrames && count == Framework::Voice::kFrameSamples;
             if (removed && speaker == removeOnSubmit && releasedSinceRemoval) {
                 samplesAfterRemoval += count;
@@ -635,11 +645,11 @@ MODULE(voice_client, {
     IT("keeps a player's volume while they are out of the world or voice is off, and gives a mix none", {
         VoiceClientTest::World world;
         EQUALS(world.Start(2, true), true);
-        VoiceClientTest::Engine &engine        = world.Listener().engine;
-        Framework::Voice::VoiceClient &voice   = world.Listener().voice;
-        const uint64_t quiet                   = world.players[1]->Guid();
-        const uint64_t other                   = world.players[2]->Guid();
-        const auto hears                       = [&] {
+        VoiceClientTest::Engine &engine      = world.Listener().engine;
+        Framework::Voice::VoiceClient &voice = world.Listener().voice;
+        const uint64_t quiet                 = world.players[1]->Guid();
+        const uint64_t other                 = world.players[2]->Guid();
+        const auto hears                     = [&] {
             return engine.volumes.contains(quiet) && engine.volumes.contains(other);
         };
 
@@ -691,6 +701,25 @@ MODULE(voice_client, {
         // The next server's ids are not this one's.
         voice.Shutdown();
         EQUALS(voice.GetPlayerVolume(1), 1.0f);
+    });
+
+    IT("sends a quiet microphone at the level of the others, unless told not to", {
+        VoiceClientTest::World world;
+        EQUALS(world.Start(2, true), true);
+        const uint64_t levelled = world.players[1]->Guid();
+        const uint64_t asItIs   = world.players[2]->Guid();
+        for (size_t i = 1; i <= 2; i++) {
+            world.players[i]->microphone.gain = 0.25f;
+        }
+        world.players[2]->voice.SetAutomaticGain(false);
+        VoiceClientTest::Engine &engine = world.Listener().engine;
+        world.EveryoneTalks(true);
+        world.PumpFor(6000);
+        engine.energy.clear();
+        world.PumpFor(1000);
+        GREATER(engine.energy[asItIs], 0.0);
+        // Twice as loud, at the least.
+        GREATER(engine.energy[levelled], engine.energy[asItIs] * 4.0);
     });
 
     IT("sends a pause as one marker and silence, not as frames", {

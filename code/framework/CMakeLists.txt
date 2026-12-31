@@ -174,6 +174,7 @@ set(FRAMEWORK_CLIENT_SRC
     src/utils/key_names.cpp
 
     src/voice/client/mixer.cpp
+    src/voice/client/microphone_leveller.cpp
     src/voice/client/audio_device.cpp
     src/voice/client/audio_thread_priority.cpp
     src/voice/client/frame_signal.cpp
