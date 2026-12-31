@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string_view>
 #include <system_error>
 
@@ -60,7 +61,10 @@ namespace Framework::GUI {
             if (!file.is_open()) {
                 return std::nullopt;
             }
-            const auto document = nlohmann::json::parse(file, nullptr, false);
+            // Through a stream insertion, which sets a flag where reading the buffer itself throws on a failed read.
+            std::ostringstream text;
+            text << file.rdbuf();
+            const auto document = nlohmann::json::parse(text.str(), nullptr, false);
             const auto list     = document.is_object() ? document.find("permissions") : document.end();
             if (!document.is_object() || list == document.end() || !list->is_array()) {
                 Logging::GetLogger("Web")->warn("The saved microphone and camera permissions cannot be read; the player is asked again");
@@ -252,18 +256,14 @@ namespace Framework::GUI {
     }
 
     void MediaAccess::Store(const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission) {
+        Apply(_grants, server, resource, devices, permission);
         if (_path.empty()) {
-            Apply(_grants, server, resource, devices, permission);
             return;
         }
+        // Only into the file: what the player decided here holds until this client closes.
         auto saved = ReadGrants(_path).value_or(_grants);
         Apply(saved, server, resource, devices, permission);
-        if (Save(saved)) {
-            _grants = std::move(saved);
-        }
-        else {
-            Apply(_grants, server, resource, devices, permission);
-        }
+        Save(saved);
     }
 
     void MediaAccess::SetPermission(const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission) {
@@ -330,7 +330,7 @@ namespace Framework::GUI {
         Settle();
     }
 
-    bool MediaAccess::Save(const std::vector<MediaGrant> &grants) const {
+    void MediaAccess::Save(const std::vector<MediaGrant> &grants) const {
         auto list = nlohmann::json::array();
         for (const auto &grant : grants) {
             nlohmann::json entry {{"server", grant.server}, {"resource", grant.resource}};
@@ -361,8 +361,6 @@ namespace Framework::GUI {
         }
         if (!written || error) {
             Logging::GetLogger("Web")->error("The microphone and camera permissions could not be saved; they last until the game closes");
-            return false;
         }
-        return true;
     }
 } // namespace Framework::GUI

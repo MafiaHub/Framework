@@ -131,7 +131,7 @@ namespace Framework::GUI {
         // Answers every question that is no longer one, and tells the host when the first changed.
         void Settle();
         void RefuseAll();
-        bool Save(const std::vector<MediaGrant> &grants) const;
+        void Save(const std::vector<MediaGrant> &grants) const;
 
         std::filesystem::path _path;
         std::string _server;

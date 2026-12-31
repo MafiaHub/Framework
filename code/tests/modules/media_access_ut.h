@@ -214,6 +214,9 @@ MODULE(media_access, {
         second.access.SetPermission("play.example.org:27015", "owlpost", MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Block);
         first.Request("duels", MediaAccessTest::kCamera);
         first.Answer(Framework::GUI::MediaAccessAnswer::Allow);
+        // What the other client decided is for the next start, not for this session.
+        first.Request("owlpost", MediaAccessTest::kMicrophone);
+        EQUALS(first.replies == std::vector<bool>({true, true, true}), true);
 
         MediaAccessTest::Host next(shared);
         EQUALS(next.access.GetGrants().size(), 2);
@@ -233,6 +236,13 @@ MODULE(media_access, {
         host.Answer(Framework::GUI::MediaAccessAnswer::Block);
         host.Request("owlpost", MediaAccessTest::kMicrophone);
         EQUALS(host.replies == std::vector<bool>({true, false, true}), true);
+
+        // Nor are they lost once saving works again.
+        std::filesystem::remove_all(taken);
+        std::ofstream(taken) << R"({"permissions": [{"server": "play.example.org:27015", "resource": "duels", "microphone": "allow"}]})";
+        host.access.SetPermission("play.example.org:27015", "other", MediaAccessTest::kCamera, Framework::GUI::MediaPermission::Block);
+        host.Request("duels", MediaAccessTest::kMicrophone);
+        EQUALS(host.replies.back(), false);
     });
 
     IT("lets settings answer the question, and undo a not now", {
