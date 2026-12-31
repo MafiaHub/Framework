@@ -293,4 +293,11 @@ MODULE(server_config, {
         EQUALS(fromLine.replicationThreads, 2);
         EQUALS(fromLine.backgroundThreads, 3);
     });
+
+    IT("reports telemetry unless the config file turns it off", {
+        EQUALS(resolve(nlohmann::json::object(), {}).telemetry, true);
+        EQUALS(resolve({{"telemetry", true}}, {}).telemetry, true);
+        EQUALS(resolve({{"telemetry", false}}, {}).telemetry, false);
+        STREQUALS(resolve(nlohmann::json::object(), {}).services.telemetryUrl.c_str(), "https://telemetry.mafiahub.dev");
+    });
 });

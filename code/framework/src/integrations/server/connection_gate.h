@@ -108,6 +108,8 @@ namespace Framework::Integrations::Server {
             std::chrono::milliseconds left {}; // until it is refused for want of an answer
         };
         std::vector<Waiting> List() const;
+        // How many List() would name, without naming them.
+        size_t WaitingCount() const;
 
         // PendingConnection.reject(). No-op once the connection is decided or gone.
         void Refuse(uint64_t guid, std::string reason, uint64_t request = 0);

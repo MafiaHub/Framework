@@ -18,11 +18,14 @@
 #include "utils/path.h"
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
+#include <utils/version.h>
 
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <random>
 #include <string>
 #include <cstdio>
@@ -44,6 +47,9 @@ namespace ServerThreadingTest {
         std::filesystem::path previousDirectory;
         // Set before Start: announces the server to this masterlist.
         std::string masterlistUrl;
+        // Set before Start: reports to this telemetry endpoint. Without it the server reports nowhere, whatever
+        // else gives it a token: a test must never reach the real endpoint.
+        std::string telemetryUrl;
 
         ~Server() {
             Stop();
@@ -93,7 +99,12 @@ namespace ServerThreadingTest {
             opts.bindPort           = TestNetwork::FreePort();
             opts.maxPlayers         = 8;
             opts.bindPublicServer   = !masterlistUrl.empty();
-            opts.bindSecretKey      = masterlistUrl.empty() ? "" : "token";
+            opts.bindSecretKey      = masterlistUrl.empty() && telemetryUrl.empty() ? "" : "token";
+            opts.telemetry          = !telemetryUrl.empty();
+            opts.services.telemetryUrl = telemetryUrl;
+            // The shortest a server may ask for is what it gets: 15 seconds.
+            opts.services.telemetryIntervalSeconds = 1;
+            opts.services.telemetryStatePath       = TelemetryState().string();
             opts.enableSignals      = false;
             opts.modConfigFile      = (root / "server.json").string();
             opts.resourcesPath      = resources;
@@ -124,6 +135,10 @@ namespace ServerThreadingTest {
                 Update();
             }
             return true;
+        }
+
+        std::filesystem::path TelemetryState() const {
+            return root / "telemetry_state.json";
         }
 
         // The staging directory sits beside the resources folder.
@@ -308,5 +323,126 @@ MODULE(server_threading, {
         }
         masterlist.stop();
         listener.join();
+    });
+
+    // The whole path: the tick thread's counts and times, the script thread's runtimes, the connector's thread and
+    // its report, as the endpoint receives it. Slow by nature: a server reports every 15 seconds at the soonest.
+    IT("reports what it measures to the telemetry endpoint", {
+        httplib::Server endpoint;
+        std::mutex mutex;
+        std::vector<nlohmann::json> reports;
+        std::string pushKey;
+        endpoint.Post("/v1/metrics", [&](const httplib::Request &req, httplib::Response &res) {
+            std::lock_guard lock(mutex);
+            pushKey = req.get_header_value("X-API-KEY");
+            reports.push_back(nlohmann::json::parse(req.body, nullptr, false));
+            res.set_content("{}", "application/json");
+        });
+        const int endpointPort = endpoint.bind_to_any_port("127.0.0.1");
+        std::thread listener([&] {
+            endpoint.listen_after_bind();
+        });
+        endpoint.wait_until_ready();
+        // A failed check leaves the case at once: the listener must be joined on that way out too, or destroying
+        // it ends the process before the failure is reported.
+        struct StopListener {
+            httplib::Server &endpoint;
+            std::thread &listener;
+            ~StopListener() {
+                endpoint.stop();
+                if (listener.joinable()) {
+                    listener.join();
+                }
+            }
+        } stopListener {endpoint, listener};
+
+        nlohmann::json report;
+        nlohmann::json state;
+        nlohmann::json stateAfter;
+        {
+            ServerThreadingTest::Server server;
+            server.telemetryUrl = "http://127.0.0.1:" + std::to_string(endpointPort);
+            const bool up       = server.Start("fw_server_threading_telemetry", 0, 1);
+            EQUALS(up, true);
+            if (up) {
+                EQUALS(server.TickUntil([&] {
+                    std::lock_guard lock(mutex);
+                    return !reports.empty();
+                }, std::chrono::seconds(30)), true);
+                std::ifstream running(server.TelemetryState(), std::ios::binary);
+                state = nlohmann::json::parse(running, nullptr, false);
+            }
+            const auto statePath = server.TelemetryState();
+            // Shutdown alone: Stop() removes the server's folder, and the state with it.
+            server.Shutdown();
+            std::ifstream stopped(statePath, std::ios::binary);
+            stateAfter = nlohmann::json::parse(stopped, nullptr, false);
+            server.started = false;
+            server.Stop();
+        }
+        {
+            std::lock_guard lock(mutex);
+            report = reports.empty() ? nlohmann::json() : reports.front();
+        }
+
+        EQUALS(report.is_object(), true);
+        if (report.is_object()) {
+            STREQUALS(pushKey.c_str(), "token");
+            const auto &resource = report["resourceMetrics"][0]["resource"]["attributes"];
+            const auto attribute = [](const nlohmann::json &attributes, const std::string &key) {
+                for (const auto &entry : attributes) {
+                    if (entry["key"] == key) {
+                        return entry["value"]["stringValue"].get<std::string>();
+                    }
+                }
+                return std::string("<none>");
+            };
+            STREQUALS(attribute(resource, "service.version").c_str(), Framework::Utils::Version::rel);
+            STREQUALS(attribute(resource, "mafiahub.mod.version").c_str(), "1.0.0");
+
+            const auto metric = [&report](const std::string &name) {
+                for (const auto &entry : report["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]) {
+                    if (entry["name"] == "mafiahub.server." + name) {
+                        return entry;
+                    }
+                }
+                return nlohmann::json();
+            };
+            STREQUALS(metric("players")["gauge"]["dataPoints"][0]["asInt"].get<std::string>().c_str(), "0");
+            STREQUALS(metric("players.max")["gauge"]["dataPoints"][0]["asInt"].get<std::string>().c_str(), "8");
+            STREQUALS(metric("connections.pending")["gauge"]["dataPoints"][0]["asInt"].get<std::string>().c_str(), "0");
+            // Every tick since the start is in the histogram, and they took time. How many there were in the 15
+            // seconds depends on the machine: a loaded one ticks this server a few times a second.
+            const auto ticks = metric("tick.duration")["histogram"]["dataPoints"][0];
+            GREATER(std::stoull(ticks["count"].get<std::string>()), 5ULL);
+            GREATER(ticks["sum"].get<double>(), 0.0);
+            GREATER(metric("tick.rate")["gauge"]["dataPoints"][0]["asDouble"].get<double>(), 1.0);
+            // The runtimes come from the script thread: the demo resource's is among them.
+            bool demo = false;
+            const auto heaps = metric("runtime.heap.used");
+            if (heaps.is_object()) {
+                for (const auto &point : heaps["gauge"]["dataPoints"]) {
+                    demo = demo || (attribute(point["attributes"], "runtime") == "demo" && std::stoull(point["asInt"].get<std::string>()) > 0);
+                }
+            }
+            EQUALS(demo, true);
+            GREATER(std::stoull(metric("process.memory.rss")["gauge"]["dataPoints"][0]["asInt"].get<std::string>()), 1'000'000ULL);
+        }
+
+        // Not clean while it runs, clean once it has shut down: a crash leaves the first.
+        EQUALS(state.is_object() && state.value("clean", true) == false, true);
+        EQUALS(stateAfter.is_object() && stateAfter.value("clean", false) == true, true);
+    });
+
+    IT("reports nowhere when telemetry is off or the server has no token", {
+        ServerThreadingTest::Server server;
+        const bool up = server.Start("fw_server_threading_no_telemetry", 0, 1);
+        EQUALS(up, true);
+        if (up) {
+            server.Update();
+            // The connector writes its state the moment it starts: none means it never did.
+            EQUALS(std::filesystem::exists(server.TelemetryState()), false);
+        }
+        server.Stop();
     });
 });

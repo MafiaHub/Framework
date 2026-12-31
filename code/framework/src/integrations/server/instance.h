@@ -37,6 +37,7 @@
 #include <nlohmann/json.hpp>
 
 #include "services/masterlist.h"
+#include "services/telemetry.h"
 #include "utils/command_listener.h"
 #include "utils/command_processor.h"
 #include "utils/config.h"
@@ -222,7 +223,18 @@ namespace Framework::Integrations::Server {
         struct Services {
             std::string apiUrl        = "https://api.mafiahub.dev";
             std::string masterlistUrl = "";
+            // Where the server reports what it measures about itself (ServerTelemetry below), and how often.
+            std::string telemetryUrl         = "https://telemetry.mafiahub.dev";
+            int32_t telemetryIntervalSeconds = 60;
+            // The file noting which versions run and whether the server shut down, so the next start can report a
+            // crash. Empty: telemetry_state_<port>.json in the working directory.
+            std::string telemetryStatePath;
         } services;
+
+        // Report the server's own measurements to MafiaHub: players, tick time, script and memory use, and the
+        // Framework and mod version (docs/server_telemetry.md). Only a server with a token (bindSecretKey) reports,
+        // listed or not. `"telemetry": false` in the config file turns it off.
+        bool telemetry = true;
 
         int32_t maxPlayers;
         int32_t maxPlayersHardCap = 0; // compiled-in ceiling the config file cannot raise; 0 = uncapped
@@ -323,6 +335,21 @@ namespace Framework::Integrations::Server {
         nlohmann::json _modConfig;
         std::string _replicatedModConfig;
         std::unique_ptr<Services::MasterlistConnector> _masterlist;
+        std::unique_ptr<Services::TelemetryConnector> _telemetry;
+        // Connections waiting on playerConnecting, as the script thread last counted them: the gate is its own.
+        std::atomic<int32_t> _telemetryPendingConnections {0};
+        // Tick thread only. Players who joined the world, counted once a second: the count is a sorted copy of the
+        // peer's roster, too much to make on every tick for a number reported once a minute. Counted on the tick
+        // thread because the peer is its to use: the script thread outlives the peer when the server shuts down.
+        int32_t _telemetryPlayers = 0;
+        std::chrono::steady_clock::time_point _telemetryPlayersAt {};
+        // Script thread only: when the runtimes were last handed to _telemetry.
+        std::chrono::steady_clock::time_point _telemetryRuntimesAt {};
+        void InitTelemetry();
+        // Script thread: the gate and the runtimes' statistics can be read nowhere else.
+        void SampleTelemetryOnScriptThread();
+        // Tick thread, once `tick` is complete.
+        void RecordTelemetryTick(const TickBreakdown &tick);
         std::unique_ptr<Utils::CommandListener> _commandListener;
         std::unique_ptr<Utils::CommandProcessor> _commandProcessor;
         // Not owned; the reporter is process-wide.
