@@ -118,6 +118,12 @@ namespace Framework::GUI {
             MediaDevices asked;
             std::vector<std::pair<int, Reply>> replies;
         };
+        struct Change {
+            std::string server;
+            std::string resource;
+            MediaDevices devices;
+            MediaPermission permission = MediaPermission::Ask;
+        };
         enum class Decision : uint8_t {
             Allow,
             Refuse,
@@ -131,11 +137,13 @@ namespace Framework::GUI {
         // Answers every question that is no longer one, and tells the host when the first changed.
         void Settle();
         void RefuseAll();
-        void Save(const std::vector<MediaGrant> &grants) const;
+        bool SaveChanges() const;
+        bool Write(const std::vector<MediaGrant> &grants) const;
 
         std::filesystem::path _path;
         std::string _server;
         std::vector<MediaGrant> _grants;
+        std::vector<Change> _unsaved; // what the file has yet to take, oldest first
         std::vector<Pending> _pending;
         std::vector<MediaCapture> _captures;
         std::set<std::pair<std::string, bool>> _notNow; // resource, and whether the camera

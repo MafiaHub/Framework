@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace MediaAccessTest {
@@ -243,6 +244,28 @@ MODULE(media_access, {
         host.access.SetPermission("play.example.org:27015", "other", MediaAccessTest::kCamera, Framework::GUI::MediaPermission::Block);
         host.Request("duels", MediaAccessTest::kMicrophone);
         EQUALS(host.replies.back(), false);
+        MediaAccessTest::Host next(taken);
+        next.Request("owlpost", MediaAccessTest::kMicrophone);
+        next.Request("duels", MediaAccessTest::kMicrophone);
+        next.Request("other", MediaAccessTest::kCamera);
+        EQUALS(next.replies == std::vector<bool>({true, false, false}), true);
+    });
+
+    IT("loses no answer when two clients save at once", {
+        const auto shared = path.parent_path() / "at_once.json";
+        const auto save   = [&shared](const std::string &client) {
+            Framework::GUI::MediaAccess access;
+            access.SetStorePath(shared);
+            for (int i = 0; i < 25; ++i) {
+                access.SetPermission("a:1", client + std::to_string(i), MediaAccessTest::kMicrophone, Framework::GUI::MediaPermission::Block);
+            }
+        };
+        std::thread other(save, "one");
+        save("two");
+        other.join();
+        Framework::GUI::MediaAccess access;
+        access.SetStorePath(shared);
+        EQUALS(access.GetGrants().size(), 50);
     });
 
     IT("lets settings answer the question, and undo a not now", {

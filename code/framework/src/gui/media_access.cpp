@@ -10,22 +10,94 @@
 
 #include "logging/logger.h"
 
+#ifdef _WIN32
+#include "utils/safe_win32.h"
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 namespace Framework::GUI {
     namespace {
         // A page can ask in a loop; past these it is refused rather than queued.
         constexpr size_t kMaxQuestions = 8;
         constexpr size_t kMaxReplies   = 32;
+
+        // Clients of one computer share the file: held from reading it to replacing it, so neither loses the other's
+        // answers. The system lets go of it when a client crashes.
+        class StoreLock final {
+          public:
+            explicit StoreLock(std::filesystem::path path) {
+                path += ".lock";
+                // Another client holds it for one small write. The game waits here, so not for long.
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                while (!TryLock(path) && _busy && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            StoreLock(const StoreLock &)            = delete;
+            StoreLock &operator=(const StoreLock &) = delete;
+
+#ifdef _WIN32
+            ~StoreLock() {
+                if (_file != INVALID_HANDLE_VALUE) {
+                    ::CloseHandle(_file);
+                }
+            }
+            bool Held() const {
+                return _file != INVALID_HANDLE_VALUE;
+            }
+
+          private:
+            bool TryLock(const std::filesystem::path &path) {
+                _file = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+                // Access is denied while the last holder's file is being deleted.
+                const DWORD error = Held() ? ERROR_SUCCESS : ::GetLastError();
+                _busy             = error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+                return Held();
+            }
+
+            HANDLE _file = INVALID_HANDLE_VALUE;
+#else
+            ~StoreLock() {
+                if (_file >= 0) {
+                    ::close(_file);
+                }
+            }
+            bool Held() const {
+                return _file >= 0;
+            }
+
+          private:
+            bool TryLock(const std::filesystem::path &path) {
+                const int file = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+                _busy          = file >= 0;
+                if (file >= 0 && ::flock(file, LOCK_EX | LOCK_NB) != 0) {
+                    ::close(file);
+                    return false;
+                }
+                _file = file;
+                return Held();
+            }
+
+            int _file = -1;
+#endif
+            bool _busy = false;
+        };
 
         const char *PermissionName(MediaPermission permission) {
             switch (permission) {
@@ -103,8 +175,10 @@ namespace Framework::GUI {
     } // namespace
 
     void MediaAccess::SetStorePath(const std::filesystem::path &path) {
-        _path   = path;
-        _grants = ReadGrants(path).value_or(std::vector<MediaGrant> {});
+        _path = path;
+        _unsaved.clear();
+        const StoreLock lock(_path); // the other client cannot replace a file being read
+        _grants = ReadGrants(_path).value_or(std::vector<MediaGrant> {});
     }
 
     void MediaAccess::SetOnPrompt(OnPrompt callback) {
@@ -260,10 +334,28 @@ namespace Framework::GUI {
         if (_path.empty()) {
             return;
         }
+        _unsaved.push_back({server, resource, devices, permission});
+        if (SaveChanges()) {
+            _unsaved.clear();
+        }
+        else {
+            Logging::GetLogger("Web")->error("The microphone and camera permissions could not be saved; the next answer tries again");
+        }
+    }
+
+    bool MediaAccess::SaveChanges() const {
+        std::error_code error;
+        std::filesystem::create_directories(_path.parent_path(), error);
+        const StoreLock lock(_path);
+        if (!lock.Held()) {
+            return false;
+        }
         // Only into the file: what the player decided here holds until this client closes.
         auto saved = ReadGrants(_path).value_or(_grants);
-        Apply(saved, server, resource, devices, permission);
-        Save(saved);
+        for (const auto &change : _unsaved) {
+            Apply(saved, change.server, change.resource, change.devices, change.permission);
+        }
+        return Write(saved);
     }
 
     void MediaAccess::SetPermission(const std::string &server, const std::string &resource, MediaDevices devices, MediaPermission permission) {
@@ -330,7 +422,7 @@ namespace Framework::GUI {
         Settle();
     }
 
-    void MediaAccess::Save(const std::vector<MediaGrant> &grants) const {
+    bool MediaAccess::Write(const std::vector<MediaGrant> &grants) const {
         auto list = nlohmann::json::array();
         for (const auto &grant : grants) {
             nlohmann::json entry {{"server", grant.server}, {"resource", grant.resource}};
@@ -348,7 +440,6 @@ namespace Framework::GUI {
         auto partial = _path;
         partial += ".tmp";
         std::error_code error;
-        std::filesystem::create_directories(_path.parent_path(), error);
         bool written = false;
         {
             std::ofstream file(partial, std::ios::binary | std::ios::trunc);
@@ -359,8 +450,6 @@ namespace Framework::GUI {
         if (written) {
             std::filesystem::rename(partial, _path, error);
         }
-        if (!written || error) {
-            Logging::GetLogger("Web")->error("The microphone and camera permissions could not be saved; they last until the game closes");
-        }
+        return written && !error;
     }
 } // namespace Framework::GUI
