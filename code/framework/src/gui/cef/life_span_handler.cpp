@@ -64,6 +64,18 @@ namespace Framework::GUI::CEF {
             return;
         }
 
+        if (browser->IsPopup()) {
+            // Opened by a view group: Chromium paints its first document on opaque white, whatever
+            // the browser settings ask for. The override holds for every document of the browser.
+            auto color = CefDictionaryValue::Create();
+            for (const char *channel : {"r", "g", "b", "a"}) {
+                color->SetInt(channel, 0);
+            }
+            auto params = CefDictionaryValue::Create();
+            params->SetDictionary("color", color);
+            browser->GetHost()->ExecuteDevToolsMethod(0, "Emulation.setDefaultBackgroundColorOverride", params);
+        }
+
         if (_onViewEvent) {
             ViewEventData data;
             data.event = ViewEvent::Created;
