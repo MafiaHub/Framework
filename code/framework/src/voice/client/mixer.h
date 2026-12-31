@@ -39,6 +39,10 @@ namespace Framework::Voice {
     // `stereoOut` must hold at least samples * 2 floats.
     void MixFrameInto(float *stereoOut, const int16_t *monoIn, uint32_t samples, SpeakerGain gain);
 
+    // Unity gain and C1-continuous at the knee, asymptotic to the ceiling above it, so no input can
+    // exceed 1.0 and there is no audible seam where limiting begins.
+    float SoftLimit(float sample);
+
     // Applies `volume` and bends the result into [-1, 1]. The counterpart to MixFrameInto's
     // deliberate lack of clamping, which cannot know how many speakers will sum. Transparent
     // at normal levels rather than slicing peaks flat the way a hard clamp does.

@@ -63,6 +63,9 @@ namespace Framework::Voice {
         uint32_t farGroupSize = 32;
     };
 
+    // The loudest a player may be made, by the master volume or by one of their own.
+    constexpr float kMaxVolume = 4.0f;
+
     // How far past a talker's range a mix may carry them, as a factor on it, so that a group standing
     // across the edge of someone's hearing can still be sent as one. The group plays from a member in
     // range, so whoever is past theirs comes out as faint as that edge.

@@ -177,6 +177,7 @@ namespace Framework::Voice {
         _placements.clear();
         _speakerRanges.clear();
         _speakerTiers.clear();
+        _playerVolumes.clear();
         _published.clear();
         _streams.Clear();
         _levels.clear();
@@ -275,6 +276,7 @@ namespace Framework::Voice {
             return;
         }
         _connection = _client->GetConnectionCount();
+        _playerVolumes.clear();
         _inMix.clear();
         _mixEndedAtMs.clear();
         _preferenceSent = false;
@@ -302,6 +304,7 @@ namespace Framework::Voice {
             _tierSentAtMs        = 0;
             _defaultSpeakerRange = kDefaultProximityRange;
             _tierRanges          = kDefaultTierRanges;
+            _playerVolumes.clear();
             _inMix.clear();
             _mixEndedAtMs.clear();
             return;
@@ -377,6 +380,11 @@ namespace Framework::Voice {
         }
     }
 
+    void VoiceClient::SetAutomaticGain(bool enabled) {
+        const std::lock_guard gates(_gateMutex);
+        _automaticGain = enabled;
+    }
+
     // Without a CapturePause: enumerating devices can take long enough to overflow the capture
     // ring, and IVoiceSource lets ListDevices run beside ReadFrame and IsRunning.
     std::vector<std::string> VoiceClient::ListCaptureDevices() const {
@@ -397,8 +405,9 @@ namespace Framework::Voice {
 
         _source->SelectDevice(name);
 
-        // What the old microphone taught the denoiser about the room is wrong for this one.
+        // What the old microphone taught them about the room and the player is wrong for this one.
         _denoiser.Reset();
+        _leveller.Reset();
         CutGates();
 
         if (_source->IsRunning()) {
@@ -542,6 +551,7 @@ namespace Framework::Voice {
                 view.allowed          = TransmitAllowedLocked();
                 view.pushToTalkOpen   = _ptt.IsOpen(view.nowMs);
                 view.noiseSuppression = _noiseSuppression;
+                view.automaticGain    = _automaticGain;
                 view.resetDenoiser    = std::exchange(_denoiserResetRequested, false);
             }
 
@@ -584,13 +594,14 @@ namespace Framework::Voice {
         // to denoise for: the frame is thrown away. Voice activation gates on the denoised
         // level, so it has to process every frame.
         const bool denoise = view.noiseSuppression && (view.activity || (view.allowed && view.pushToTalkOpen));
+        const bool wasFed  = std::exchange(_denoiserFed, denoise);
+        float speech       = 0.0f;
         if (denoise) {
-            if (!_denoiserFed) {
+            if (!wasFed) {
                 _denoiser.Restart();
             }
-            _denoiser.Process(_captureFrame.data());
+            speech = _denoiser.Process(_captureFrame.data());
         }
-        _denoiserFed = denoise;
 
         const float level = FrameLevel(_captureFrame.data(), static_cast<uint32_t>(_captureFrame.size()));
 
@@ -624,9 +635,20 @@ namespace Framework::Voice {
         // choose to send. Voice activation does, because the frame that crossed the threshold
         // is already part of the word.
         if (!_gateWasOpen && view.activity) {
-            SendPreRoll(sequence, view.cutEpoch);
+            SendPreRoll(sequence, view);
         }
         _gateWasOpen = true;
+
+        if (view.automaticGain) {
+            if (!denoise) {
+                if (!wasFed) {
+                    _denoiser.Restart();
+                }
+                speech       = _denoiser.Detect(_captureFrame.data());
+                _denoiserFed = true;
+            }
+            _leveller.Process(_captureFrame.data(), level, speech);
+        }
 
         // Empty in a silence Opus recognised (DTX): the gate is open, and nothing needs saying.
         const std::span<const uint8_t> packet = _uplink.Encode(_captureFrame.data());
@@ -700,14 +722,18 @@ namespace Framework::Voice {
         _preRollCount = std::min(_preRollCount + 1, kVoiceActivationPreRollFrames);
     }
 
-    void VoiceClient::SendPreRoll(uint16_t sequence, uint32_t cutEpoch) {
+    void VoiceClient::SendPreRoll(uint16_t sequence, const CaptureView &view) {
         // Oldest first: once the ring is full, the next write position is the oldest entry.
         const uint32_t first = (_preRollNext + kVoiceActivationPreRollFrames - _preRollCount) % kVoiceActivationPreRollFrames;
         for (uint32_t i = 0; i < _preRollCount; i++) {
-            const uint16_t captured               = static_cast<uint16_t>(sequence - (_preRollCount - i));
-            const std::span<const uint8_t> packet = _uplink.Encode(_preRoll[(first + i) % kVoiceActivationPreRollFrames].data());
+            int16_t *frame          = _preRoll[(first + i) % kVoiceActivationPreRollFrames].data();
+            const uint16_t captured = static_cast<uint16_t>(sequence - (_preRollCount - i));
+            if (view.automaticGain) {
+                _leveller.Process(frame, 0.0f, 0.0f);
+            }
+            const std::span<const uint8_t> packet = _uplink.Encode(frame);
             const std::lock_guard gates(_gateMutex);
-            if (!SendAudioLocked(captured, packet, cutEpoch)) {
+            if (!SendAudioLocked(captured, packet, view.cutEpoch)) {
                 break;
             }
         }
@@ -821,6 +847,8 @@ namespace Framework::Voice {
 
             _published.push_back(it->second.placement);
             _published.back().range = ResolveRange(heard.speaker);
+            // A mix comes as one of its members, whose volume is not everybody's.
+            _published.back().volume = _inMix.contains(heard.speaker) ? 1.0f : GetPlayerVolume(it->second.player);
         }
 
         // Without a listener every gain is computed against the origin, so a mod that forgot
@@ -930,7 +958,7 @@ namespace Framework::Voice {
         return _sessionOpen && speaker == static_cast<uint64_t>(MafiaNet::ToPeerGuid(_self));
     }
 
-    void VoiceClient::SetSpeakerPosition(uint64_t speaker, const glm::vec3 &position) {
+    void VoiceClient::SetSpeakerPosition(uint64_t speaker, const glm::vec3 &position, uint64_t player) {
         if (speaker == 0 || IsSelf(speaker)) {
             return;
         }
@@ -938,6 +966,7 @@ namespace Framework::Voice {
         PlacementEntry &entry    = _placements[speaker];
         entry.placement.speaker  = speaker;
         entry.placement.position = position;
+        entry.player             = player;
         entry.generation         = _placementGeneration;
     }
 
@@ -1037,6 +1066,29 @@ namespace Framework::Voice {
         _tierSentAtMs = nowMs;
     }
 
+    void VoiceClient::SetPlayerVolume(uint64_t player, float volume) {
+        // std::clamp passes NaN through, and one in the mix silences everybody.
+        if (player == 0 || !std::isfinite(volume)) {
+            return;
+        }
+
+        // Set on a new connection before its first Update, it must not go with the last one's.
+        FollowConnection();
+
+        const float clamped = std::clamp(volume, 0.0f, kMaxVolume);
+        if (clamped != 1.0f) {
+            _playerVolumes[player] = clamped;
+        }
+        else {
+            _playerVolumes.erase(player);
+        }
+    }
+
+    float VoiceClient::GetPlayerVolume(uint64_t player) const {
+        const auto it = _playerVolumes.find(player);
+        return it != _playerVolumes.end() ? it->second : 1.0f;
+    }
+
     void VoiceClient::RemoveSpeaker(uint64_t speaker) {
         _placements.erase(speaker);
         _speakerRanges.erase(speaker);
@@ -1088,6 +1140,7 @@ namespace Framework::Voice {
         _source->Stop();
         _source->SetFrameSignal(nullptr);
         _source = next;
+        _leveller.Reset();
         _sourceSignals.store(_source->SetFrameSignal(&_frameSignal), std::memory_order_release);
         // The capture thread may be waiting out the old source's timeout; it takes the new one's.
         _frameSignal.Notify();

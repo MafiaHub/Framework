@@ -29,7 +29,7 @@ namespace Framework::Voice {
             return;
         }
 
-        _masterVolume.store(std::clamp(volume, 0.0f, 4.0f), std::memory_order_relaxed);
+        _masterVolume.store(std::clamp(volume, 0.0f, kMaxVolume), std::memory_order_relaxed);
     }
 
     void SpatialMix::SetFullVolumeFraction(float fraction) {
@@ -64,7 +64,9 @@ namespace Framework::Voice {
                 return;
             }
 
-            const SpeakerGain gain = ComputeGain(world.listener, it->position, it->range, fullVolumeFraction);
+            SpeakerGain gain = ComputeGain(world.listener, it->position, it->range, fullVolumeFraction);
+            gain.left *= it->volume;
+            gain.right *= it->volume;
             if (gain.left > 0.0f || gain.right > 0.0f) {
                 MixFrameInto(stereoOut + static_cast<size_t>(offset) * 2, pcm, count, gain);
                 mixedAnything = true;

@@ -626,12 +626,13 @@ namespace Framework::Integrations::Client {
             if (auto *replication = _networkingEngine->GetNetworkClient()->GetReplicationManager()) {
                 _voiceClient.BeginSpeakerUpdate();
                 Framework::Networking::Replication::ClientEntities(*replication).ForEachAvatar([this](MafiaNet::PeerGuid guid, flecs::entity avatar) {
+                    const auto player = Framework::Networking::Replication::IdOf(avatar);
                     // What is drawn of a remote avatar is its interpolated pose.
                     if (const auto *shown = avatar.try_get<Framework::Networking::Replication::Interpolated<Framework::Networking::Replication::Transform>>()) {
-                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), shown->value.position);
+                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), shown->value.position, player);
                     }
                     else if (const auto *transform = avatar.try_get<Framework::Networking::Replication::Transform>()) {
-                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), transform->position);
+                        _voiceClient.SetSpeakerPosition(static_cast<uint64_t>(guid), transform->position, player);
                     }
                 });
                 _voiceClient.EndSpeakerUpdate();

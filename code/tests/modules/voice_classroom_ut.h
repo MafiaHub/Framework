@@ -437,6 +437,53 @@ MODULE(voice_classroom, {
         GREATEREQ(streams.Totals().decoded, static_cast<uint64_t>(3 * 95));
     });
 
+    IT("turns one speaker up, down or off without touching another", {
+        Framework::Voice::VoiceStreams streams;
+        Framework::Voice::SpatialMix mix;
+        Framework::Voice::VoiceUplink left, right;
+        int64_t _now       = 1000;
+        uint16_t _sequence = 0;
+        // One speaker on each side, so that each ear is mostly one of them. Returns both ears' energy.
+        const auto hear = [&](float leftVolume, float rightVolume) {
+            const Framework::Voice::SpeakerPlacement placed[] = {{7, glm::vec3(-3, 0, 0), 15.0f, leftVolume}, {8, glm::vec3(3, 0, 0), 15.0f, rightVolume}};
+            mix.Publish({}, placed, 2);
+            std::pair<double, double> energy;
+            for (int frame = 0; frame < 50; frame++) {
+                for (auto &[speaker, uplink] : std::initializer_list<std::pair<uint64_t, Framework::Voice::VoiceUplink *>> {{7, &left}, {8, &right}}) {
+                    const auto packet = encode(*uplink, frame);
+                    streams.Push(speaker, static_cast<uint16_t>(_sequence + frame), packet.data(), static_cast<uint32_t>(packet.size()), _now);
+                }
+                std::array<float, Framework::Voice::kFrameSamples * 2> out {};
+                mix.Render(streams, out.data(), Framework::Voice::kFrameSamples, _now + 7);
+                // Past what the last call left in the buffers.
+                for (size_t i = 0; frame >= 10 && i < out.size(); i += 2) {
+                    energy.first += out[i] * out[i];
+                    energy.second += out[i + 1] * out[i + 1];
+                }
+                _now += 20;
+            }
+            _sequence += 50;
+            return energy;
+        };
+
+        hear(1.0f, 1.0f);
+        const auto rightAlone = hear(0.0f, 1.0f);
+        const auto leftAlone  = hear(1.0f, 0.0f);
+        const auto leftUp     = hear(2.0f, 0.0f);
+        const auto before     = streams.Totals().decoded;
+        const auto neither    = hear(0.0f, 0.0f);
+        const auto silenced   = streams.Totals().decoded - before;
+        GREATER(rightAlone.second, rightAlone.first * 2.0);
+        GREATER(leftAlone.first, leftAlone.second * 2.0);
+        // Twice the gain, four times the energy.
+        GREATER(leftUp.first, leftAlone.first * 3.5);
+        LESSER(leftUp.first, leftAlone.first * 4.5);
+        EQUALS(neither.first + neither.second, 0.0);
+        // Silenced, they are still played out: nothing piles up to burst out when turned up again.
+        GREATEREQ(silenced, static_cast<uint64_t>(2 * 45));
+        EQUALS(streams.Totals().late, 0ull);
+    });
+
     IT("mixes against the world as it was published, while the game publishes the next ones", {
         // The device thread is in the middle of a block for as long as it likes; the game thread
         // goes on publishing worlds of other sizes. Under a sanitizer, a block mixed against

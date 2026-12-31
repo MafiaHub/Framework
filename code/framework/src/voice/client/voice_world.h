@@ -37,5 +37,7 @@ namespace Framework::Voice {
         uint64_t speaker = 0;
         glm::vec3 position {0.0f};
         float range = kDefaultProximityRange;
+        // The volume the listener gave this player, on top of the master volume; 1 is as spoken.
+        float volume = 1.0f;
     };
 } // namespace Framework::Voice

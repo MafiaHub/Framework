@@ -338,6 +338,9 @@ Every rule here is a bug that shipped or was caught in review. Each has a test i
   thread, and the game thread asks who is talking. Under `VoiceStreams`' lock: no allocation, no
   creating or destroying a decoder, and no call into code the Framework does not own. An
   `IVoiceSink` is called with nothing locked, and may call back into `VoiceClient`.
+- **A microphone is brought to level where it is captured** (`MicrophoneLeveller`), once, for every
+  listener and every mix. It learns from speech only, adds no delay and holds no audio back: what was
+  said before a cut must never come out after it, which rules out speexdsp's overlapping gain control.
 - **The microphone is read, denoised, encoded and sent on `VoiceClient`'s capture thread**, woken by
   the source (`IVoiceSource::SetFrameSignal`), not by a sleep: Windows rounds a sleep up to 15.6 ms.
   The game thread never waits on that work. It takes `_gateMutex` only for short reads and writes,
