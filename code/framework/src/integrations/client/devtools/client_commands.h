@@ -20,6 +20,10 @@ namespace Framework::Devtools {
     class Devtools;
 } // namespace Framework::Devtools
 
+namespace Framework::GUI {
+    class MediaAccess;
+} // namespace Framework::GUI
+
 namespace Framework::Networking {
     class NetworkClient;
 } // namespace Framework::Networking
@@ -59,9 +63,13 @@ namespace Framework::Integrations::Client {
     // voice.audio.inputs, voice.audio.set, voice.audio.speak
     void RegisterClientCommands(Framework::Devtools::Devtools &devtools, const ClientCommandSources &sources);
 
-    // overlay.state, overlay.set, overlay.cef.views, overlay.cef.view.set, overlay.cef.devtools, nametag.state, nametag.set.
+    // overlay.state, overlay.set, overlay.cef.views, overlay.cef.media, overlay.cef.view.set, overlay.cef.devtools,
+    // nametag.state, nametag.set.
     // Before the mod initializes the web manager, whose Chromium is then told to accept its own devtools.
     void RegisterOverlayCommands(Framework::Devtools::Registry &registry, Instance &instance);
+
+    // What overlay.cef.media answers; |access| is null without a web manager.
+    nlohmann::json MediaAccessJson(const Framework::GUI::MediaAccess *access);
 
     // InstanceOptions::devtoolsFactory: a client's devtools, with every command above.
     std::unique_ptr<Framework::Devtools::Devtools> CreateDevtools(Instance &instance);

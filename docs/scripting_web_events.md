@@ -137,6 +137,11 @@ const stop = Events.on("browserConsoleMessage", ({ severity, message }) => {
 stop();
 ```
 
+## Microphone and camera
+
+A page asks for them with the standard `navigator.mediaDevices.getUserMedia`; see
+[`media_permissions.md`](media_permissions.md).
+
 ## Native side
 
 The same events are available to a host mod in C++ through

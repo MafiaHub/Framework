@@ -189,6 +189,7 @@ set(FRAMEWORK_CLIENT_SRC
 list(APPEND FRAMEWORK_CLIENT_SRC
     src/gui/manager.cpp
     src/gui/clipboard.cpp
+    src/gui/media_access.cpp
     src/gui/view.cpp
     src/gui/sdk.cpp
     src/gui/backend/view_d3d9.cpp

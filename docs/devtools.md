@@ -131,6 +131,7 @@ Clients also have:
 | `overlay.state` | R | who has the input, what covers the game |
 | `overlay.set` | | show the chat box, type in it |
 | `overlay.cef.views` | R | the web views |
+| `overlay.cef.media` | R | which pages ask for, use or may use the microphone and camera |
 | `overlay.cef.view.set` | | show or focus one |
 | `overlay.cef.devtools` | R | the address of Chromium's DevTools: a page's DOM, console, network |
 | `nametag.state` | R | what this player sees of name tags |

@@ -26,6 +26,7 @@ add_executable(FrameworkTests
         ../framework/src/gui/resources/resource_stream.cpp
         ../framework/src/gui/resources/directory_provider.cpp
         ../framework/src/gui/resources/memory_provider.cpp
+        ../framework/src/gui/media_access.cpp
         # Free of CEF and of Integrations::Client::Instance, so the package mounter is testable
         # without linking FrameworkClient.
         ../framework/src/integrations/client/resource_packages.cpp

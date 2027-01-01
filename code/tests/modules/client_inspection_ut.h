@@ -12,6 +12,7 @@
 #include "voice_client_ut.h"
 
 #include "devtools/devtools.h"
+#include "gui/media_access.h"
 #include "integrations/client/devtools/client_commands.h"
 
 #include <chrono>
@@ -170,5 +171,23 @@ MODULE(client_inspection, {
         const auto *speech = talker.voice.GetSource();
         rig.devtools.reset();
         EQUALS(talker.voice.GetSource() != speech, true);
+    });
+
+    IT("tells the question, the captures and the saved answers of pages' microphone and camera", {
+        const auto none = Framework::Integrations::Client::MediaAccessJson(nullptr);
+        EQUALS(none["asking"].is_null() && none["captures"].empty() && none["saved"].empty(), true);
+
+        Framework::GUI::MediaAccess access;
+        access.SetOnPrompt([](const Framework::GUI::MediaAccessRequest *) {});
+        access.SetServer("play.example.org", 27015);
+        access.SetPermission(access.GetServer(), "owlpost", {true, false}, Framework::GUI::MediaPermission::Allow);
+        access.SetCapture(3, "owlpost", {true, false});
+        access.Request(4, "duels", "fw://resources", {false, true}, [](bool) {});
+        const auto told = Framework::Integrations::Client::MediaAccessJson(&access);
+        STREQUALS(told["asking"]["resource"].get<std::string>().c_str(), "duels");
+        EQUALS(told["asking"]["camera"].get<bool>(), true);
+        EQUALS(told["captures"][0]["view"].get<int>(), 3);
+        STREQUALS(told["saved"][0]["microphone"].get<std::string>().c_str(), "allow");
+        STREQUALS(told["saved"][0]["camera"].get<std::string>().c_str(), "ask");
     });
 })

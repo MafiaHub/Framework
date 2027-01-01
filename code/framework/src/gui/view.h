@@ -58,6 +58,7 @@ namespace Framework::GUI {
         CefRefPtr<CEF::LifeSpanHandler> _lifeSpanHandler;
         CefRefPtr<CEF::LoadHandler> _loadHandler;
         CefRefPtr<CEF::DisplayHandler> _displayHandler;
+        CefRefPtr<CEF::PermissionHandler> _permissionHandler;
 
         Graphics::Renderer *_graphicsRenderer = nullptr;
         Manager *_manager                     = nullptr;
@@ -90,16 +91,17 @@ namespace Framework::GUI {
         static constexpr int kMaxNavigationReloads                    = 2;
         // Set when the view shares a renderer: its browser is then opened by the group, after Init
         std::shared_ptr<CEF::ViewGroup> _group;
+        std::string _owner;
         unsigned long long _openIssuedAt = 0;
         std::string _url;
         // Asked for before the page could take them
         std::string _pendingUrl;
         std::vector<std::string> _pendingScripts;
 
-        unsigned long long _navigationIssuedAt                        = 0;
-        int _navigationReloads                                        = 0;
-        bool _navigationStarted                                       = false;
-        bool _navigationGaveUp                                        = false;
+        unsigned long long _navigationIssuedAt = 0;
+        int _navigationReloads                 = 0;
+        bool _navigationStarted                = false;
+        bool _navigationGaveUp                 = false;
 
         std::recursive_mutex _renderMutex;
         glm::vec2 _cursorPos {};
@@ -109,6 +111,7 @@ namespace Framework::GUI {
         int _id;
 
         void EmitViewEvent(const ViewEventData &data);
+        void RequestMedia(const std::string &origin, uint32_t permissions, const CefRefPtr<CefMediaAccessCallback> &callback);
 
         CefWindowInfo MakeWindowInfo() const;
         CefBrowserSettings MakeBrowserSettings() const;
@@ -127,6 +130,16 @@ namespace Framework::GUI {
         // Before Init: the view shares its renderer process with the others of |group|.
         void SetGroup(std::shared_ptr<CEF::ViewGroup> group) {
             _group = std::move(group);
+        }
+
+        // The resource this view belongs to: whose microphone and camera permission its page has (media_access.h).
+        // Empty for the host's own views, whose pages have none.
+        void SetOwner(const std::string &owner) {
+            _owner = owner;
+        }
+
+        const std::string &GetOwner() const {
+            return _owner;
         }
 
         // Each tick, without the manager's lock: gives a view its group never opened a browser of its own.

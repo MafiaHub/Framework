@@ -12,6 +12,7 @@
 
 #include <devtools/devtools.h>
 #include <devtools/text.h>
+#include <gui/media_access.h>
 #include <networking/network_client.h>
 #include <networking/replication/components.h>
 #include <voice/client/voice_client.h>
@@ -49,8 +50,7 @@ namespace Framework::Integrations::Client {
             });
             nlohmann::json entities = nlohmann::json::array();
             for (size_t i = offset; i < copies.size() && entities.size() < limit; ++i) {
-                entities.push_back(
-                    {{"networkId", Framework::Networking::Replication::IdOf(copies[i])}, {"entity", copies[i].id()}, {"type", Framework::Devtools::TypeNameOf(copies[i])}, {"controlled", copies[i].has<MafiaNet::ecs::Controlled>()}});
+                entities.push_back({{"networkId", Framework::Networking::Replication::IdOf(copies[i])}, {"entity", copies[i].id()}, {"type", Framework::Devtools::TypeNameOf(copies[i])}, {"controlled", copies[i].has<MafiaNet::ecs::Controlled>()}});
             }
             return {{"entities", std::move(entities)}, {"total", copies.size()}, {"offset", offset}};
         }
@@ -66,12 +66,34 @@ namespace Framework::Integrations::Client {
                 {"talking", voice.IsLocalTalking()}, {"simulatedFramesLeft", speech.RemainingFrames()}};
         }
 
+        const char *Name(Framework::GUI::MediaPermission permission) {
+            return permission == Framework::GUI::MediaPermission::Allow ? "allow" : permission == Framework::GUI::MediaPermission::Block ? "block" : "ask";
+        }
+
         void RequireConnection(const Framework::Networking::NetworkClient &network) {
             if (network.GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
                 throw Framework::Devtools::CommandError("not connected");
             }
         }
     } // namespace
+
+    nlohmann::json MediaAccessJson(const Framework::GUI::MediaAccess *access) {
+        nlohmann::json asking   = nullptr;
+        nlohmann::json captures = nlohmann::json::array();
+        nlohmann::json saved    = nlohmann::json::array();
+        if (access != nullptr) {
+            if (const auto *request = access->GetPrompt()) {
+                asking = {{"resource", request->resource}, {"origin", request->origin}, {"microphone", request->devices.microphone}, {"camera", request->devices.camera}};
+            }
+            for (const auto &capture : access->GetCaptures()) {
+                captures.push_back({{"view", capture.viewId}, {"resource", capture.resource}, {"microphone", capture.devices.microphone}, {"camera", capture.devices.camera}});
+            }
+            for (const auto &grant : access->GetGrants()) {
+                saved.push_back({{"server", grant.server}, {"resource", grant.resource}, {"microphone", Name(grant.microphone)}, {"camera", Name(grant.camera)}});
+            }
+        }
+        return {{"asking", std::move(asking)}, {"captures", std::move(captures)}, {"saved", std::move(saved)}};
+    }
 
     void RegisterClientCommands(Framework::Devtools::Devtools &devtools, const ClientCommandSources &sources) {
         using Framework::Devtools::Affinity;
@@ -121,9 +143,10 @@ namespace Framework::Integrations::Client {
             Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice, speech](const nlohmann::json &) {
                 return VoiceStatus(*voice, *speech);
             }});
-        registry.Add({"voice.audio.inputs", "The microphones this client can use, by the name voice.audio.set takes. Asks the system for them, which can hold a frame up.", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [voice](const nlohmann::json &) -> nlohmann::json {
-                          return {{"inputs", voice->ListCaptureDevices()}};
-                      }});
+        registry.Add({"voice.audio.inputs", "The microphones this client can use, by the name voice.audio.set takes. Asks the system for them, which can hold a frame up.", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads,
+            [voice](const nlohmann::json &) -> nlohmann::json {
+                return {{"inputs", voice->ListCaptureDevices()}};
+            }});
         registry.Add({"voice.audio.set",
             "Change this client's audio settings; what is left out stays. `enabled`: voice chat at all. `mode`: pushToTalk or voiceActivation, which opens at `threshold` (0 to 1, as `inputLevel` reports). `input`: a name voice.audio.inputs lists, empty for the default. `volume`: 0 to 4. "
             "`tier`: whisper, normal or shout. `hearingRange`: world units, 0 for no limit of its own. Answers like voice.status.",
@@ -164,7 +187,8 @@ namespace Framework::Integrations::Client {
                 }
                 return VoiceStatus(*voice, *speech);
             }});
-        registry.Add({"voice.audio.speak", "Make this client talk for `seconds` (0.1 to 10) with a signal like speech in place of its microphone, sent by voice activation whatever the mode; both are put back after, but for what the game changes meanwhile. Answers at once. voice.players on the server shows it talking.",
+        registry.Add({"voice.audio.speak",
+            "Make this client talk for `seconds` (0.1 to 10) with a signal like speech in place of its microphone, sent by voice activation whatever the mode; both are put back after, but for what the game changes meanwhile. Answers at once. voice.players on the server shows it talking.",
             Framework::Devtools::ObjectSchema({{"seconds", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 10}}}}, {"seconds"}), Affinity::Tick, Effect::Changes, [network, speech](const nlohmann::json &params) -> nlohmann::json {
                 RequireConnection(*network);
                 const auto frames = static_cast<uint32_t>(std::lround(params.at("seconds").get<double>() * 50.0));

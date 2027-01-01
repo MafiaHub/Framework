@@ -94,6 +94,11 @@ namespace Framework::Integrations::Client {
                 }
                 return {{"views", std::move(views)}};
             }});
+        registry.Add({"overlay.cef.media", "Pages and the player's microphone and camera: the question waiting for the player (`asking`, null when none), the views using a device now, and the saved answers.", Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads,
+            [&instance](const nlohmann::json &) -> nlohmann::json {
+                const auto *manager = instance.GetWebManager();
+                return MediaAccessJson(manager != nullptr ? &manager->GetMediaAccess() : nullptr);
+            }});
         registry.Add({"overlay.cef.view.set", "Show or hide a web view (`visible`), or give or take its keyboard focus (`focused`).",
             Framework::Devtools::ObjectSchema({{"id", {{"type", "integer"}}}, {"visible", {{"type", "boolean"}}}, {"focused", {{"type", "boolean"}}}}, {"id"}), Affinity::Tick, Effect::Changes, [&instance](const nlohmann::json &params) {
                 Framework::GUI::View &view = ViewOf(instance, params.at("id").get<int>());

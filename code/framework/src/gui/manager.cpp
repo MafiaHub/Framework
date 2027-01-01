@@ -153,6 +153,12 @@ namespace Framework::GUI {
     Manager::Manager() {
         _clipboard        = std::make_unique<SystemClipboard>();
         _resourceRegistry = new Resources::ResourceRegistry();
+        // Nothing takes a running capture from a page but ending the page.
+        _mediaAccess.SetOnRevoked([this](int viewId) {
+            if (auto *view = GetView(viewId); view && view->GetBrowser()) {
+                view->GetBrowser()->Reload();
+            }
+        });
     }
 
     Manager::~Manager() {
@@ -163,6 +169,8 @@ namespace Framework::GUI {
 
     void Manager::Shutdown() {
         bool cefStopped = false;
+        // CEF's callbacks go back to it before it stops
+        _mediaAccess.Shutdown();
         {
             std::scoped_lock lock(_renderMutex);
             for (auto &view : _views) {
@@ -272,7 +280,7 @@ namespace Framework::GUI {
             Framework::Logging::GetLogger("Web")->error("Failed to resolve owning module for the CEF subprocess path");
             return Error("Failed to resolve owning module for the CEF subprocess path");
         }
-        const std::filesystem::path moduleDir        = moduleDirName;
+        const std::filesystem::path moduleDir = moduleDirName;
 
         // Checked here because Chromium aborts the process over a missing file, not the call
         if (const auto missing = CEF::MissingRuntimeFiles(moduleDir); !missing.empty()) {
@@ -582,6 +590,7 @@ namespace Framework::GUI {
         }
 
         view->SetGroup(GetViewGroup(group, url));
+        view->SetOwner(group);
         if (auto result = view->Init(url, width, height, offsetX, offsetY, _gpuAccelerated); !result) {
             Framework::Logging::GetLogger("Web")->error("Failed to create view: {}", result.GetError().message);
             return -1;
@@ -637,8 +646,10 @@ namespace Framework::GUI {
     }
 
     void Manager::RetireView(std::unique_ptr<View> view) {
-        // Caller holds _renderMutex. Hide it, then let it age out in Update.
+        // Caller holds _renderMutex, and has taken it out of _views: closing its question calls the project, which may
+        // look views up. Hide it, then let it age out in Update.
         _focusSuspended.erase(view->GetId());
+        _mediaAccess.CloseView(view->GetId());
         view->Display(false);
         view->Focus(false);
         _dyingViews.emplace_back(std::move(view), 0);
@@ -654,8 +665,9 @@ namespace Framework::GUI {
 
         for (auto it = _views.begin(); it != _views.end(); ++it) {
             if ((*it)->GetId() == id) {
-                RetireView(std::move(*it));
+                auto view = std::move(*it);
                 _views.erase(it);
+                RetireView(std::move(view));
 
                 Framework::Logging::GetLogger("Web")->debug("Destroyed view with id {}", id);
                 return true;
@@ -669,14 +681,18 @@ namespace Framework::GUI {
     void Manager::CleanupViews() {
         std::scoped_lock lock(_renderMutex);
 
+        std::vector<std::unique_ptr<View>> retired;
         for (auto it = _views.begin(); it != _views.end();) {
             if ((*it)->IsGarbageCollected()) {
-                RetireView(std::move(*it));
+                retired.push_back(std::move(*it));
                 it = _views.erase(it);
             }
             else {
                 ++it;
             }
+        }
+        for (auto &view : retired) {
+            RetireView(std::move(view));
         }
     }
 
