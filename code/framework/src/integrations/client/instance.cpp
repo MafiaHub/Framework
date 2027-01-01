@@ -311,6 +311,8 @@ namespace Framework::Integrations::Client {
         CoreModules::SetWebManager(_webManager.get());
         _webManager->GetMediaAccess().SetStorePath(_opts.mediaPermissionsPath.empty() ? Utils::PathFromUtf8(GetCacheRoot()) / "media_permissions.json" : _opts.mediaPermissionsPath);
 
+        _mediaPrompt = CreateMediaPrompt();
+
         InitNetworkingMessages();
         InitAssetDownloader();
 
@@ -364,6 +366,9 @@ namespace Framework::Integrations::Client {
             return false;
         }
         if (_webManager && _webManager->IsAnyViewFocused()) {
+            return false;
+        }
+        if (_mediaPrompt && _mediaPrompt->IsAsking()) {
             return false;
         }
 #ifdef _WIN32
