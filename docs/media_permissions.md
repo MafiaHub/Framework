@@ -47,8 +47,72 @@ The answers are saved in `media_permissions.json`, in the client's cache root or
 
 ## For a project
 
-`Framework::GUI::MediaAccess` (`gui/media_access.h`), from `Manager::GetMediaAccess()`. **Until a project gives it a
-prompt, every page that is not allowed already is refused.** Main thread only.
+**Until a project runs a prompt, every page that is not allowed already is refused.** The Framework has one:
+`Instance::GetMediaPrompt()` (`integrations/client/ui/media_prompt.h`), drawn with ImGui. It asks the question and
+shows a "Recording..." sign while a page has a device on.
+
+```cpp
+// Each tick, on the main thread, once ImGui is up:
+auto *prompt = GetMediaPrompt();
+prompt->Update(GetWebManager()->GetMediaAccess(), playerSeesTheWorld, serverName);
+if (escapePressed) {
+    prompt->Dismiss(); // "Not now"
+}
+
+// After every other widget:
+GetImGUI()->PushWidget([prompt]() {
+    prompt->Render();
+});
+```
+
+While `IsAsking()`, the project also has to:
+
+- hold back what servers draw: `Manager::SetCompositingSuppressed(true)`, and no overlay that scripts fill;
+- give mouse messages to ImGui and none to a page (`Manager::ProcessMouseEvent`), even when a view has the focus;
+- show the cursor and keep input from the game;
+- refuse a script that moves the cursor, which could slide it under a click.
+
+### Its look
+
+`SetTheme()` changes the colors, the fonts and the words that name the project's settings page and the sign. Call it
+on the thread that renders:
+
+```cpp
+Framework::Integrations::Client::UI::MediaPrompt::Theme theme;
+theme.accent   = 0xDBA64EFF;
+theme.title    = GetImGUI()->GetFont("heading");
+theme.settings = "the pause menu's settings";
+prompt->SetTheme(theme);
+```
+
+To draw it another way, override either part and return yours from `Instance::CreateMediaPrompt()`. The other part
+keeps the stock look:
+
+```cpp
+class MyPrompt final: public Framework::Integrations::Client::UI::MediaPrompt {
+    void DrawQuestion(const Question &question, bool ready) override {
+        ImGui::Text("%s wants your microphone", question.resource.c_str());
+        if (ImGui::Button("Yes")) {
+            Answer(Framework::GUI::MediaAccessAnswer::Allow);
+        }
+        if (ImGui::Button("Not now")) {
+            Answer(Framework::GUI::MediaAccessAnswer::NotNow);
+        }
+    }
+};
+
+std::unique_ptr<Framework::Integrations::Client::UI::MediaPrompt> CreateMediaPrompt() override {
+    return std::make_unique<MyPrompt>();
+}
+```
+
+It is drawn inside a window that covers the screen, takes the mouse and ignores the keyboard. An answer counts only
+once the question was on screen for 0.7 seconds, and only for that question, whoever draws it.
+
+### Without ImGui
+
+`Framework::GUI::MediaAccess` (`gui/media_access.h`), from `Manager::GetMediaAccess()`, is what the prompt stands on.
+Main thread only.
 
 - `SetOnPrompt(callback)`: called with the question to show, or null when none is left (it was answered, its page
   closed, or the player left). Answer with `Answer(request->id, ...)`. One question shows at a time. When its

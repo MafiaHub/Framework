@@ -159,6 +159,7 @@ set(FRAMEWORK_CLIENT_SRC
     src/integrations/client/devtools/overlay_commands.cpp
     src/integrations/client/devtools/simulated_speech.cpp
     src/integrations/client/ui/chat_box.cpp
+    src/integrations/client/ui/media_prompt.cpp
 
     # JavaScript scripting (V8 engine for client)
     src/integrations/client/scripting/module.cpp

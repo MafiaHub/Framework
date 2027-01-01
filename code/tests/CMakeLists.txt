@@ -54,6 +54,7 @@ if(WIN32)
         ../framework/src/gui/backend/shared_copy_d3d12.cpp
         ../framework/src/gui/backend/view_texture_d3d12.cpp
         ../framework/src/external/imgui/dx12_textures.cpp
+        ../framework/src/integrations/client/ui/media_prompt.cpp
         ../framework/src/external/epic/manifest.cpp)
     target_link_libraries(FrameworkTests d3d12 dxgi d3dcompiler imgui::imgui avrt)
     # As for FrameworkClient: imgui's D3D12 backend is x64-only.

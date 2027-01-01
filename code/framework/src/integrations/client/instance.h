@@ -28,6 +28,7 @@
 #include <graphics/renderio.h>
 
 #include "integrations/client/ui/chat_box.h"
+#include "integrations/client/ui/media_prompt.h"
 #include "networking/engine.h"
 #include "networking/rpc/chat_message.h"
 #include "networking/rpc/server_resources.h"
@@ -289,6 +290,7 @@ namespace Framework::Integrations::Client {
         std::shared_ptr<Framework::GUI::Resources::DirectoryProvider> _resourceProvider;
 
         UI::ChatBox _chatBox;
+        std::unique_ptr<UI::MediaPrompt> _mediaPrompt;
 
         // Unconditional: no InstanceOptions switch. A client with no microphone degrades to
         // listen-only rather than opting out.
@@ -336,6 +338,11 @@ namespace Framework::Integrations::Client {
         // (ModuleRegister) -> PostScriptInit -> OnInitialReplicationDownloaded
         // -> OnConnectionFinalized.
         virtual void PostInit() {}
+        // The question a page's request for the microphone or camera puts to the player, and the sign while one is on.
+        // Override to return one the mod draws itself. Called once, in Init.
+        virtual std::unique_ptr<UI::MediaPrompt> CreateMediaPrompt() {
+            return std::make_unique<UI::MediaPrompt>();
+        }
         virtual void PostUpdate() {}
         virtual void PostRender() {}
         virtual void PreShutdown() {}
@@ -472,6 +479,11 @@ namespace Framework::Integrations::Client {
         }
         const UI::ChatBox &GetChatBox() const {
             return _chatBox;
+        }
+
+        // Inert until a mod updates and renders it, and pages are refused until then. Null before Init.
+        UI::MediaPrompt *GetMediaPrompt() const {
+            return _mediaPrompt.get();
         }
 
         Networking::Engine *GetNetworkingEngine() const {

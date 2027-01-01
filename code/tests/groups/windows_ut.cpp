@@ -15,6 +15,7 @@
 #include "modules/dx12_textures_ut.h"
 #endif
 #include "modules/epic_manifest_ut.h"
+#include "modules/media_prompt_ut.h"
 #include "modules/world_text_layout_ut.h"
 // The hooking layer, and so the pattern table, is Windows-only.
 #include "modules/pattern_hints_ut.h"
@@ -34,6 +35,7 @@ UNIT_GROUP(windows) {
     UNIT_MODULE(dx12_textures);
 #endif
     UNIT_MODULE(epic_manifest);
+    UNIT_MODULE(media_prompt);
     UNIT_MODULE(world_text_layout);
     UNIT_MODULE(pattern_hints);
     UNIT_MODULE(pattern_table);
