@@ -91,7 +91,10 @@ keeps the stock look:
 ```cpp
 class MyPrompt final: public Framework::Integrations::Client::UI::MediaPrompt {
     void DrawQuestion(const Question &question, bool ready) override {
-        ImGui::Text("%s wants your microphone", question.resource.c_str());
+        // Name every device: Allow is for all of them.
+        const auto &devices = question.devices;
+        const char *what    = devices.microphone && devices.camera ? "microphone and camera" : devices.camera ? "camera" : "microphone";
+        ImGui::Text("%s wants your %s", question.resource.c_str(), what);
         if (ImGui::Button("Yes")) {
             Answer(Framework::GUI::MediaAccessAnswer::Allow);
         }
