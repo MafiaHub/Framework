@@ -27,6 +27,7 @@
 #include "http/webserver.h"
 #include "logging/logger.h"
 #include "networking/engine.h"
+#include "player_limits.h"
 #include "script_thread.h"
 #include "scripting/module.h"
 #include "tick_breakdown.h"
@@ -237,7 +238,7 @@ namespace Framework::Integrations::Server {
         bool telemetry = true;
 
         int32_t maxPlayers;
-        int32_t maxPlayersHardCap = 0; // compiled-in ceiling the config file cannot raise; 0 = uncapped
+        int32_t maxPlayersHardCap = 0; // compiled-in ceiling neither the config file nor a script can raise; 0 = uncapped
         std::string httpServeDir;
 
         bool enableSignals;
@@ -325,7 +326,11 @@ namespace Framework::Integrations::Server {
         void SetTickInterval(double seconds);
         void InitDevtools();
 
+        // What the server started with. The limits a script can raise while it runs are in _limits.
         InstanceOptions _opts;
+        PlayerLimits _limits;
+        // Makes room in the network for what _limits is raised to.
+        Utils::Result<void, Error> MakeRoom(int32_t maxPlayers, int32_t maxPendingConnections);
 
         std::unique_ptr<Scripting::ServerScriptingModule> _scriptingModule;
         std::unique_ptr<Networking::Engine> _networkingEngine;
@@ -623,8 +628,14 @@ namespace Framework::Integrations::Server {
         // Parse a received chat line and dispatch it to OnChatMessage / OnChatCommand.
         void HandleIncomingChat(uint64_t senderNetworkId, const std::string &text, Framework::Networking::Replication::World &world);
 
+        // As the server started: maxPlayers and pendingConnections may have been raised since (GetPlayerLimits).
         InstanceOptions &GetOptions() {
             return _opts;
+        }
+
+        // How many players and waiting connections the server takes now, and raising them while it runs.
+        PlayerLimits &GetPlayerLimits() {
+            return _limits;
         }
 
         // The resolved "mod" object: declared defaults filled in, types and allowed values already

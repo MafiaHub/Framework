@@ -85,8 +85,9 @@ namespace Framework::Integrations::Server {
         // out, so the player always gets the gate's reason rather than a silent drop.
         constexpr uint32_t kAdmissionTimeoutMarginMs = 15000;
 
-        // MafiaNet keeps the pending pool's sizes in 16 bits.
+        // MafiaNet keeps the pending pool's sizes, and numbers its connections, in 16 bits.
         constexpr uint16_t kMaxPendingConnections = 65535;
+        constexpr int64_t kMaxConnections         = 65535;
 
         // Node's own start-up and the bindings take some 10 MB of it before a resource runs anything.
         constexpr int32_t kMinScriptHeapMb = 64;
@@ -144,6 +145,14 @@ namespace Framework::Integrations::Server {
             _masterlist->Shutdown();
         }
         _telemetry->Shutdown();
+    }
+
+    Utils::Result<void, Error> Instance::MakeRoom(int32_t maxPlayers, int32_t maxPendingConnections) {
+        const int64_t connectionSlots = static_cast<int64_t>(maxPlayers) + _opts.maxDownloading;
+        if (connectionSlots > kMaxConnections) {
+            return Error("maxplayers and max-downloading must add up to at most " + std::to_string(kMaxConnections) + " (got " + std::to_string(maxPlayers) + " and " + std::to_string(_opts.maxDownloading) + ")");
+        }
+        return _networkingEngine->GetNetworkServer()->RaiseLimits(static_cast<int32_t>(connectionSlots), maxPendingConnections);
     }
 
     Utils::Result<void, Error> Instance::Init(InstanceOptions &opts) {
@@ -262,6 +271,10 @@ namespace Framework::Integrations::Server {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("maxplayers {} exceeds this build's hard cap; running with {}", _opts.maxPlayers, _opts.maxPlayersHardCap);
             _opts.maxPlayers = _opts.maxPlayersHardCap;
         }
+
+        _limits.Init(_opts.maxPlayers, _opts.pendingConnections, _opts.maxPlayersHardCap, [this](int32_t maxPlayers, int32_t maxPendingConnections) {
+            return MakeRoom(maxPlayers, maxPendingConnections);
+        });
 
         // Initialize the logging instance with the mod slug name
         Logging::GetInstance()->SetLogName(_opts.modSlug);
@@ -437,6 +450,7 @@ namespace Framework::Integrations::Server {
             .network                                 = *_networkingEngine->GetNetworkServer(),
             .voice                                   = _voiceServer,
             .gate                                    = _connectionGate,
+            .limits                                  = _limits,
             .admissions                              = _admissionStats,
             .chat                                    = _chatStats,
             .files                                   = _assetFileServer,
@@ -526,7 +540,7 @@ namespace Framework::Integrations::Server {
         }
         Services::TelemetryTick report;
         report.players            = _telemetryPlayers;
-        report.maxPlayers         = _opts.maxPlayers;
+        report.maxPlayers         = _limits.GetMaxPlayers();
         report.pendingConnections = _telemetryPendingConnections;
         report.admitted           = _admissionStats.admitted;
         report.refused            = _admissionStats.refused;
@@ -568,7 +582,9 @@ namespace Framework::Integrations::Server {
         _scriptingModule->SetResourcesPath(_opts.resourcesPath);
         _scriptingModule->SetDevMode(_opts.developmentMode);
         _scriptingModule->SetModVersion(_opts.modVersion);
-        _scriptingModule->SetMaxPlayers(_opts.maxPlayers);
+        _scriptingModule->SetMaxPlayers([this] {
+            return _limits.GetMaxPlayers();
+        });
         // A host that fills the options in code may pass a negative one: off, like 0.
         Framework::Scripting::ScriptLimits limits;
         limits.timeMs    = std::max(_opts.maxScriptMs, 0);
@@ -593,6 +609,7 @@ namespace Framework::Integrations::Server {
 
         _connectionGate.Init(_scriptingModule.get(), _networkingEngine->GetNetworkServer(), std::chrono::milliseconds(std::max(_opts.admissionTimeoutMs, 1)));
         CoreModules::SetConnectionGate(&_connectionGate);
+        CoreModules::SetPlayerLimits(&_limits);
 
         // A resource owns the entities it spawns; they are destroyed when it stops.
         if (replication) {
@@ -731,7 +748,7 @@ namespace Framework::Integrations::Server {
             root["host"]              = _opts.bindHost;
             root["port"]              = _opts.bindPort;
             root["password_required"] = !_opts.bindPassword.empty();
-            root["max_players"]       = _opts.maxPlayers;
+            root["max_players"]       = _limits.GetMaxPlayers();
             root["mod_config"]        = Framework::Utils::ExtractReplicatedConfig(_opts.modConfigSchema, _modConfig);
             res.body                  = root.dump(4);
             res.status                = 200;
@@ -1110,7 +1127,7 @@ namespace Framework::Integrations::Server {
             // The player slot is taken here, not at admission: a connection that only downloaded held
             // one of the maxDownloading places. The world may have filled meanwhile. Joins are handled
             // on the packet thread alone, so nothing joins between the count and the accept.
-            if (net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers)) {
+            if (net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_limits.GetMaxPlayers())) {
                 Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("Refusing the join of guid {}: the server filled up while it was downloading", guid.g);
                 // Before the kick, whose disconnection would report it as one of those.
                 PostToScripts([this, guid = guid.g] {
@@ -1317,8 +1334,8 @@ namespace Framework::Integrations::Server {
         // The pool let the request in whatever the player count, so a queue can hold people while the
         // server is full. Letting one in still needs a free slot: a player slot for the world it will
         // join, and a connection for the download in between.
-        const bool worldFull       = net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers);
-        const bool connectionsFull = net->GetPlayerCount() >= static_cast<uint32_t>(_opts.maxPlayers + _opts.maxDownloading);
+        const bool worldFull       = net->GetJoinedPlayerCount() >= static_cast<uint32_t>(_limits.GetMaxPlayers());
+        const bool connectionsFull = net->GetPlayerCount() >= static_cast<uint32_t>(_limits.GetMaxPlayers() + _opts.maxDownloading);
         if (worldFull || connectionsFull) {
             if (!net->RejectRequest(guid, request, kServerFullReason)) {
                 return;
@@ -2003,7 +2020,7 @@ namespace Framework::Integrations::Server {
                 if (_networkingEngine) {
                     const auto net  = _networkingEngine->GetNetworkServer();
                     const auto peer = net->GetPeer();
-                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("  Players: {}/{}", peer->NumberOfConnections(), _opts.maxPlayers);
+                    Logging::GetLogger(FRAMEWORK_INNER_SERVER)->info("  Players: {}/{}", peer->NumberOfConnections(), _limits.GetMaxPlayers());
                 }
             },
             "Show server status");
@@ -2285,6 +2302,7 @@ namespace Framework::Integrations::Server {
             }
         });
         CoreModules::SetConnectionGate(nullptr);
+        CoreModules::SetPlayerLimits(nullptr);
 
         // Detach from the peer before the networking engine tears it down.
         _voiceServer.Shutdown();
@@ -2449,7 +2467,7 @@ namespace Framework::Integrations::Server {
                 info.port           = _opts.bindPort;
                 info.gameMode       = _opts.modName;
                 info.version        = _opts.modVersion;
-                info.maxPlayers     = _opts.maxPlayers;
+                info.maxPlayers     = _limits.GetMaxPlayers();
                 auto *peer          = _networkingEngine->GetNetworkServer()->GetPeer();
                 info.currentPlayers = peer ? peer->NumberOfConnections() : 0;
                 info.passworded     = !_opts.bindPassword.empty();

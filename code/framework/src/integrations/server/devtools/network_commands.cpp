@@ -149,9 +149,9 @@ namespace Framework::Integrations::Server {
                     {"tickRateHz", 1.0 / tickInterval()}, {"developmentMode", options->developmentMode}};
             }});
         registry.Add({"net.status", "The server's session: address, connections (downloading ones included), players joined, limits, and what was dropped since the start: messages over a client's rate, script events over theirs, payloads cut short.",
-            Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [network, options, dropped = sources.clientEventsDropped](const nlohmann::json &) -> nlohmann::json {
-                return {{"host", options->bindHost}, {"port", options->bindPort}, {"passworded", !options->bindPassword.empty()}, {"connections", network->GetPlayerCount()}, {"joined", network->GetJoinedPlayerCount()}, {"maxPlayers", options->maxPlayers},
-                    {"maxDownloading", options->maxDownloading}, {"rpcsRateLimited", network->RPCsRateLimited()}, {"clientEventsDropped", dropped()}, {"shortPayloadsDropped", network->ShortPayloadsDropped()}};
+            Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [network, options, limits = &sources.limits, dropped = sources.clientEventsDropped](const nlohmann::json &) -> nlohmann::json {
+                return {{"host", options->bindHost}, {"port", options->bindPort}, {"passworded", !options->bindPassword.empty()}, {"connections", network->GetPlayerCount()}, {"joined", network->GetJoinedPlayerCount()}, {"maxPlayers", limits->GetMaxPlayers()},
+                    {"maxPendingConnections", limits->GetMaxPendingConnections()}, {"maxDownloading", options->maxDownloading}, {"rpcsRateLimited", network->RPCsRateLimited()}, {"clientEventsDropped", dropped()}, {"shortPayloadsDropped", network->ShortPayloadsDropped()}};
             }});
         registry.Add({"net.clients", "The connections: guid (a string: other commands take it as `player`), name, address, ping, traffic and packet loss over the last second, whether the player joined, whether entities replicate to it, and its `avatar`'s networkId.",
             Framework::Devtools::ObjectSchema(), Affinity::Tick, Effect::Reads, [network, source](const nlohmann::json &) {

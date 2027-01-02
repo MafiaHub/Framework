@@ -28,10 +28,10 @@
 # tree, so bumping the pin here and reconfiguring incrementally would silently
 # keep the old release. This file is the single source of truth, and there is no
 # reason to let -D override the wire format of the protocol.
-set(MAFIANET_PIN_VERSION "1.3.2") # Input-parsing security fixes, a 64 MiB receive backlog limit per connection, faster replication. Same wire format as 1.2.x (protocol 13, ECS wire 6)
+set(MAFIANET_PIN_VERSION "1.4.0") # Connection slots can be added to a running peer. Same wire format as 1.2.x (protocol 13, ECS wire 6)
 
-set(MAFIANET_PIN_SHA256_linux-x86_64 "34d39fb90d1b549363790d5c6abf6e37b9d4ee7970e2ffb19688bd3d216d1ad0")
-set(MAFIANET_PIN_SHA256_macos-arm64 "90f17fcf09c4b577a4da2f587779a2b479844c0e8bb17670c94e148fddb78427")
-set(MAFIANET_PIN_SHA256_macos-x86_64 "7bf612c5ec369268f49be7939f582acb127752e3d8dbb96f2d626938aab02e4a")
-set(MAFIANET_PIN_SHA256_windows-x64 "5da9f12ff501edbe7a6a4f651835b6cabee72d838e70b4180489e2fcd6ea7d3b")
-set(MAFIANET_PIN_SHA256_windows-x86 "052decd52a629aa545f06be776236009a4ae4afb55e8e7f48273c1448ffec1f3")
+set(MAFIANET_PIN_SHA256_linux-x86_64 "fda379148596e15df069d5e7c839ba0d920e7c10f0e6c5f17fcec62db596797a")
+set(MAFIANET_PIN_SHA256_macos-arm64 "96b62907815eabecac3eea5fb87f6654843c96bab5d90221c26971cc92927c75")
+set(MAFIANET_PIN_SHA256_macos-x86_64 "db009c040ad089f4d7d407e5c1c66478bb4416c8470583808aab5c1057b32ce9")
+set(MAFIANET_PIN_SHA256_windows-x64 "1912ed5f879950667c7b7f08fa929265d8d2f14609502a8b0277b41c73d52f88")
+set(MAFIANET_PIN_SHA256_windows-x86 "aab049a91f4513aa8f42006085090e7e78df926e660785ca11f3665760185d49")

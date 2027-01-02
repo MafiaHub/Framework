@@ -80,10 +80,44 @@ in a **pending pool** beside the player slots:
   it, beside the handshakes still in flight, and players behind one address
   share that address's bound. Each place reserves memory when the server
   starts, as a player slot does.
+- Both can be raised while the server runs (see
+  [Raising the limits](#raising-the-limits)).
 - A request may start while the server is full, which is what lets a script
   queue people. Letting one in still needs a free slot: a full server refuses it
   with "The server is full." -- and MafiaNet refuses an accept past
   `SetMaximumIncomingConnections` on its own as a backstop.
+
+### Raising the limits
+
+A script can make room for more people without a restart, and nobody is
+disconnected:
+
+```js
+ExecutionEnvironment.raiseMaxPlayers(200);           // 200 in all, not 200 more
+ExecutionEnvironment.raiseMaxPendingConnections(64); // how many may wait for playerConnecting
+```
+
+- It lasts until the server stops. `server.json` is never written, and the next
+  start goes back to `maxplayers` and `pending-connections`.
+- Both take the new **total**, so a resource that restarts and asks again adds
+  nothing. They return the limit now in force.
+- A limit cannot be lowered: a total that is not above the current one changes
+  nothing. Restart the server to lower it.
+- They throw, with nothing changed, over the build's own limit
+  (`InstanceOptions::maxPlayersHardCap`), when `maxplayers`, `max-downloading`
+  and `pending-connections` together pass 65535, or when memory runs out.
+- `pending-connections-per-address` stays as configured.
+
+`ExecutionEnvironment.maxPlayers`, the server list, the info endpoint, the
+console's `status` and the telemetry follow. How many downloads run at once does
+not: that is set when the server starts, and more players joining at the same
+moment wait longer for theirs
+([asset_download.md](asset_download.md#why-a-join-is-never-refused-for-load)).
+A mod does the same through `Instance::GetPlayerLimits()`, from any thread, and
+reads the limits there: `GetOptions()` keeps what the server started with.
+
+The memory for the added places is taken by the call and given back when the
+server stops.
 
 ---
 
