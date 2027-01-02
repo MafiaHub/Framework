@@ -154,7 +154,9 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
             "The string the client was launched with, as the `ticket` of its launch link, or an empty string. The framework passes it through untouched; checking it -- against a one-time join ticket your own launcher or website issued, typically -- is "
             "the script's job.",
             true);
-        type.add_property("language", "string", "The language the player's game runs in, as a BCP 47 tag such as `en`, `fr` or `pt-BR`, or an empty string when the client did not say. Use it to word `update()` and `reject()` for them.", true);
+        type.add_property("language", "string",
+            "The language the player's game runs in, as a BCP 47 tag such as `en`, `fr` or `pt-BR`, or an empty string when the client sent none or sent something else. Use it to word `update()` and `reject()` for them. Reported by the client, and only its shape is checked: compare it with the languages you have, and check it before you hand it to `Intl`, which throws on a tag it does not accept.",
+            true);
         type.add_property("ip", "string", "The remote address the connection comes from, without its port.", true);
         type.record(
             v8pp::metadata::function_of<v8::FunctionCallback>("reject", v8pp::metadata::docs("void", {v8pp::metadata::param("reason", "string", true, "Shown to the player as written, up to 512 bytes. Omitted, they read that the server refused the connection.")},

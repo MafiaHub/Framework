@@ -178,7 +178,7 @@ that does it in its own `OnPlayerConnect`, and says so itself.
 | `accountId` | the account the player **proved** (section 5); the same value `player.accountId` reads once they are in |
 | `steamId`, `epicId`, `discordId`, `discordName`, `hardwareId` | as reported by the client; empty when absent |
 | `ticket` | the `ticket` of the client's launch link, untouched |
-| `language` | the language the player's game runs in, a BCP 47 tag (`en`, `pt-BR`); empty when the client does not say (the project overrides the client's `Instance::GetLanguage`) |
+| `language` | the language the player's game runs in, a BCP 47 tag (`en`, `pt-BR`) from the client's `Instance::GetLanguage`, which the project overrides. Reported by the client and checked for its shape only, so a modified client can send a tag `Intl` throws on; empty when it sent none, or text that does not look like a tag |
 | `ip` | remote address, no port |
 | `reject(reason?)` | refuse; reason up to 512 bytes |
 | `update(message)` | status line up to 256 bytes; restarts the timeout |

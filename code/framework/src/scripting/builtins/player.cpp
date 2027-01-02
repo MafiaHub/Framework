@@ -293,7 +293,8 @@ namespace Framework::Scripting::Builtins {
                     v8pp::metadata::property_docs("string",
                         "Framework hardware identifier, or an empty string when unavailable. Reported by the player's client and not verified: a modified client can send anyone's. Show it or log it; never key ownership, bans or permissions on it, which is what `accountId` is for."));
                 cls->property("language", &Player::GetLanguage,
-                    v8pp::metadata::property_docs("string", "The language this player's game runs in, as a BCP 47 tag such as `en`, `fr` or `pt-BR`, or an empty string when unavailable. Reported by the player's client as they connected, so it does not change while they play."));
+                    v8pp::metadata::property_docs("string",
+                        "The language this player's game runs in, as a BCP 47 tag such as `en`, `fr` or `pt-BR`, or an empty string when unavailable. Reported by the player's client as they connected, so it does not change while they play. Only its shape is checked: compare it with the languages you have, and check it before you hand it to `Intl`, which throws on a tag it does not accept."));
                 cls->property("ping", &Player::GetPing, v8pp::metadata::property_docs("number", "Current round-trip latency in milliseconds, or -1 when unavailable."));
                 cls->property("ip", &Player::GetAddress, v8pp::metadata::property_docs("string", "Current remote network address, or an empty string when unavailable."));
             }
