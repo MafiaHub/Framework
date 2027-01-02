@@ -69,6 +69,7 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         DefineValue(isolate, context, connection, "discordName", v8pp::to_v8(isolate, identity.discordName));
         DefineValue(isolate, context, connection, "hardwareId", v8pp::to_v8(isolate, identity.hardwareId));
         DefineValue(isolate, context, connection, "ticket", v8pp::to_v8(isolate, identity.ticket));
+        DefineValue(isolate, context, connection, "language", v8pp::to_v8(isolate, identity.language));
         DefineValue(isolate, context, connection, "ip", v8pp::to_v8(isolate, address));
 
         const v8::Local<v8::BigInt> data = PackTarget(context, {guid, request});
@@ -152,6 +153,9 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         type.add_property("ticket", "string",
             "The string the client was launched with, as the `ticket` of its launch link, or an empty string. The framework passes it through untouched; checking it -- against a one-time join ticket your own launcher or website issued, typically -- is "
             "the script's job.",
+            true);
+        type.add_property("language", "string",
+            "The language the player's game runs in, as a BCP 47 tag such as `en`, `fr` or `pt-BR`, or an empty string when the client sent none or sent something else. Use it to word `update()` and `reject()` for them. Reported by the client, and only its shape is checked: compare it with the languages you have, and check it before you hand it to `Intl`, which throws on a tag it does not accept.",
             true);
         type.add_property("ip", "string", "The remote address the connection comes from, without its port.", true);
         type.record(

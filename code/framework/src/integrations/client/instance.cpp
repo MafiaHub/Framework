@@ -1026,6 +1026,7 @@ namespace Framework::Integrations::Client {
         identity.discordName = _presence ? _presence->GetUsername() : "";
         identity.hardwareId  = Framework::Utils::GetHardwareId();
         identity.ticket      = _currentState.ticket;
+        identity.language    = GetLanguage();
         identity.buildToken  = _networkingEngine->GetNetworkClient()->GetBuildToken();
 
         // Signed last, over every field above: what the server lets in is the account that signed.

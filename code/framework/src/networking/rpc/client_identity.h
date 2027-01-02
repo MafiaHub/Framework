@@ -50,6 +50,11 @@ namespace Framework::Networking::RPC {
         // The framework neither reads nor verifies it; it is handed to playerConnecting as is.
         std::string ticket;
 
+        // The language the player's game runs in, as a BCP 47 tag ("en", "pt-BR"); empty when the
+        // project does not say (Client::Instance::GetLanguage).
+        static constexpr std::size_t kMaxLanguageLength = 35;
+        std::string language;
+
         // Proof of the account (networking/account_key.h). Everything above is a claim the client
         // makes about itself; these let the server check one thing for certain: the request was
         // signed by the holder of publicKey, recently, and only once.
@@ -62,6 +67,29 @@ namespace Framework::Networking::RPC {
         std::string nonce;     // raw bytes, fresh for every request
         std::string signature; // raw bytes, over SigningPayload()
 
+        // Whether the text has the shape of a language tag: letters and digits in parts of one to eight,
+        // joined by hyphens. Not whether such a language exists.
+        static bool IsLanguageTag(std::string_view text) {
+            if (text.empty() || text.size() > kMaxLanguageLength) {
+                return false;
+            }
+            std::size_t part = 0;
+            for (const char c : text) {
+                if (c == '-') {
+                    if (part == 0) {
+                        return false;
+                    }
+                    part = 0;
+                    continue;
+                }
+                const bool alphanumeric = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+                if (!alphanumeric || ++part > 8) {
+                    return false;
+                }
+            }
+            return part != 0;
+        }
+
         void Serialize(MafiaNet::BitStream *bs, bool write) {
             bs->Serialize(write, buildToken);
             bs->Serialize(write, name);
@@ -71,6 +99,7 @@ namespace Framework::Networking::RPC {
             bs->Serialize(write, hardwareId);
             bs->Serialize(write, epicId);
             bs->Serialize(write, ticket);
+            bs->Serialize(write, language);
             bs->Serialize(write, publicKey);
             bs->Serialize(write, issuedAt);
             bs->Serialize(write, nonce);
@@ -81,11 +110,11 @@ namespace Framework::Networking::RPC {
         // signature, in wire order. Recomputed from the decoded values on the server, so any field
         // changed on the way invalidates it.
         std::string SigningPayload() const {
-            static constexpr char kTag[] = "MafiaHub-ClientIdentity-v2";
+            static constexpr char kTag[] = "MafiaHub-ClientIdentity-v3";
             MafiaNet::BitStream bs;
             std::string tag(kTag);
             bs.Write(tag);
-            for (const std::string *field : {&buildToken, &name, &steamId, &discordId, &discordName, &hardwareId, &epicId, &ticket, &publicKey}) {
+            for (const std::string *field : {&buildToken, &name, &steamId, &discordId, &discordName, &hardwareId, &epicId, &ticket, &language, &publicKey}) {
                 bs.Write(*field);
             }
             bs.Write(issuedAt);
@@ -121,8 +150,8 @@ namespace Framework::Networking::RPC {
             }
             MafiaNet::BitStream bs(reinterpret_cast<unsigned char *>(const_cast<char *>(payload.data())), static_cast<unsigned int>(payload.size()), false);
             ClientIdentity identity;
-            if (!bs.Read(identity.buildToken) || !bs.Read(identity.name) || !bs.Read(identity.steamId) || !bs.Read(identity.discordId) || !bs.Read(identity.discordName) || !bs.Read(identity.hardwareId) || !bs.Read(identity.epicId) || !bs.Read(identity.ticket) || !bs.Read(identity.publicKey)
-                || !bs.Read(identity.issuedAt) || !bs.Read(identity.nonce) || !bs.Read(identity.signature)) {
+            if (!bs.Read(identity.buildToken) || !bs.Read(identity.name) || !bs.Read(identity.steamId) || !bs.Read(identity.discordId) || !bs.Read(identity.discordName) || !bs.Read(identity.hardwareId) || !bs.Read(identity.epicId) || !bs.Read(identity.ticket)
+                || !bs.Read(identity.language) || !bs.Read(identity.publicKey) || !bs.Read(identity.issuedAt) || !bs.Read(identity.nonce) || !bs.Read(identity.signature)) {
                 return std::nullopt;
             }
             return identity;

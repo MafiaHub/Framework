@@ -291,6 +291,7 @@ namespace Framework::Integrations::Server {
         std::string epicId;
         std::string discordId;
         std::string discordName;
+        std::string language; // BCP 47 tag of the player's game
     };
 
     class Instance: public Framework::Lifecycle {
