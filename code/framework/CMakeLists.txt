@@ -127,7 +127,7 @@ set(FRAMEWORK_SERVER_SRC
     src/integrations/server/scripting/module.cpp
     src/integrations/server/scripting/builtins/voice.cpp
     src/integrations/server/scripting/builtins/pending_connection.cpp
-    src/integrations/server/scripting/builtins/server.cpp
+    src/integrations/server/scripting/builtins/player_limit_bindings.cpp
 
     src/voice/server/crowd_mixer.cpp
     src/voice/server/crowd_planner.cpp

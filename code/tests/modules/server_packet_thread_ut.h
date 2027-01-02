@@ -1242,7 +1242,7 @@ MODULE(server_packet_thread, {
             const timer = setInterval(() => {
                 if (fs.existsSync('$ROOT/go')) {
                     clearInterval(timer);
-                    const now = Server.raiseMaxPlayers(3);
+                    const now = ExecutionEnvironment.raiseMaxPlayers(3);
                     fs.writeFileSync('$ROOT/raised', now + ' ' + ExecutionEnvironment.maxPlayers);
                 }
             }, 5);
@@ -1303,7 +1303,7 @@ MODULE(server_packet_thread, {
             const results = [];
             const attempt = (name, ...args) => {
                 try {
-                    results.push(String(Server[name](...args)));
+                    results.push(String(ExecutionEnvironment[name](...args)));
                 }
                 catch (error) {
                     results.push(error.name);
@@ -1392,7 +1392,7 @@ MODULE(server_packet_thread, {
             const timer = setInterval(() => {
                 if (fs.existsSync('$ROOT/go')) {
                     clearInterval(timer);
-                    fs.writeFileSync('$ROOT/raised', String(Server.raiseMaxPendingConnections(2)));
+                    fs.writeFileSync('$ROOT/raised', String(ExecutionEnvironment.raiseMaxPendingConnections(2)));
                 }
             }, 5);
         )");

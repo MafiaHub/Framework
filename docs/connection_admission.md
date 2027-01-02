@@ -93,8 +93,8 @@ A script can make room for more people without a restart, and nobody is
 disconnected:
 
 ```js
-Server.raiseMaxPlayers(200);           // 200 in all, not 200 more
-Server.raiseMaxPendingConnections(64); // how many may wait for playerConnecting
+ExecutionEnvironment.raiseMaxPlayers(200);           // 200 in all, not 200 more
+ExecutionEnvironment.raiseMaxPendingConnections(64); // how many may wait for playerConnecting
 ```
 
 - It lasts until the server stops. `server.json` is never written, and the next

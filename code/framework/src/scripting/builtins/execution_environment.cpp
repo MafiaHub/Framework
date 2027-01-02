@@ -37,7 +37,7 @@ namespace Framework::Scripting::Builtins {
         metadata.add_property("frameworkVersion", "string", "Local Framework release version.", true);
         metadata.add_property("modVersion", "string", "Local mod version from InstanceOptions.modVersion; empty when unset.", true);
         if (hasMaxPlayers) {
-            metadata.add_property("maxPlayers", "number", "Player slots the server runs with now: `maxplayers`, or the build's hard cap when that is lower, or what Server.raiseMaxPlayers() made it. Server only.", true);
+            metadata.add_property("maxPlayers", "number", "Player slots the server runs with now: `maxplayers`, or the build's hard cap when that is lower, or what raiseMaxPlayers() made it. Server only.", true);
         }
     }
 

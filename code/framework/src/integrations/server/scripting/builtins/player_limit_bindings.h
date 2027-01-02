@@ -12,10 +12,11 @@
 
 namespace Framework::Integrations::Server::Scripting::Builtins {
 
-    // The running server's own settings, exposed as the global Server. What it changes lasts until the
-    // server stops; the config file is never written.
-    class Server final {
+    // The server's part of the global ExecutionEnvironment: the calls that raise its limits until it
+    // stops. The config file is never written.
+    class PlayerLimitBindings final {
       public:
+        // After ExecutionEnvironment::Register, which makes the object these are added to.
         static void Register(v8::Isolate *isolate, v8::Local<v8::Object> global);
 
       private:

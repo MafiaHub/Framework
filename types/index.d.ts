@@ -11,4 +11,3 @@
 /// <reference path="framework/discord.d.ts" />
 /// <reference path="framework/execution_environment.d.ts" />
 /// <reference path="framework/frames.d.ts" />
-/// <reference path="framework/server.d.ts" />

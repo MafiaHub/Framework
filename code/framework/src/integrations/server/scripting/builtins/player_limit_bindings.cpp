@@ -6,7 +6,7 @@
  * See LICENSE file in the source repository for information regarding licensing.
  */
 
-#include "server.h"
+#include "player_limit_bindings.h"
 
 #include "../../player_limits.h"
 
@@ -46,38 +46,37 @@ namespace Framework::Integrations::Server::Scripting::Builtins {
         }
     } // namespace
 
-    void Server::JS_RaiseMaxPlayers(const v8::FunctionCallbackInfo<v8::Value> &info) {
-        RaiseLimit(info, "Server.raiseMaxPlayers", &PlayerLimits::RaiseMaxPlayers);
+    void PlayerLimitBindings::JS_RaiseMaxPlayers(const v8::FunctionCallbackInfo<v8::Value> &info) {
+        RaiseLimit(info, "ExecutionEnvironment.raiseMaxPlayers", &PlayerLimits::RaiseMaxPlayers);
     }
 
-    void Server::JS_RaiseMaxPendingConnections(const v8::FunctionCallbackInfo<v8::Value> &info) {
-        RaiseLimit(info, "Server.raiseMaxPendingConnections", &PlayerLimits::RaiseMaxPendingConnections);
+    void PlayerLimitBindings::JS_RaiseMaxPendingConnections(const v8::FunctionCallbackInfo<v8::Value> &info) {
+        RaiseLimit(info, "ExecutionEnvironment.raiseMaxPendingConnections", &PlayerLimits::RaiseMaxPendingConnections);
     }
 
-    void Server::Register(v8::Isolate *isolate, v8::Local<v8::Object> global) {
+    void PlayerLimitBindings::Register(v8::Isolate *isolate, v8::Local<v8::Object> global) {
         if (!isolate || global.IsEmpty()) {
             return;
         }
         auto ctx = isolate->GetCurrentContext();
 
-        v8::Local<v8::Object> server = v8::Object::New(isolate);
-        const auto attach            = [&](const char *name, v8::FunctionCallback cb) {
-            server->Set(ctx, v8pp::to_v8(isolate, name), v8::Function::New(ctx, cb).ToLocalChecked()).Check();
+        v8::Local<v8::Object> environment = global->Get(ctx, v8pp::to_v8(isolate, "ExecutionEnvironment")).ToLocalChecked().As<v8::Object>();
+        const auto attach                 = [&](const char *name, v8::FunctionCallback cb) {
+            environment->Set(ctx, v8pp::to_v8(isolate, name), v8::Function::New(ctx, cb).ToLocalChecked()).Check();
         };
-        attach("raiseMaxPlayers", &Server::JS_RaiseMaxPlayers);
-        attach("raiseMaxPendingConnections", &Server::JS_RaiseMaxPendingConnections);
-        global->Set(ctx, v8pp::to_v8(isolate, "Server"), server).Check();
+        attach("raiseMaxPlayers", &PlayerLimitBindings::JS_RaiseMaxPlayers);
+        attach("raiseMaxPendingConnections", &PlayerLimitBindings::JS_RaiseMaxPendingConnections);
 
-        auto &metadata = Framework::Scripting::GetScriptingCatalog(isolate).global_object("Server", "The running server's own limits. What it changes lasts until the server stops; server.json is never written.");
+        auto &metadata = Framework::Scripting::GetScriptingCatalog(isolate).global_object("ExecutionEnvironment");
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("raiseMaxPlayers",
             v8pp::metadata::docs("number", {v8pp::metadata::param("total", "number", false, "The new number of player slots, not the number to add.")},
-                "Raises how many players the server takes, without disconnecting anybody. It cannot be lowered: a total that is not above the current one changes nothing. Restarting the server goes back to `maxplayers`. Throws when the "
-                "total is over what this build or the network allows, or there is not enough memory; nothing is changed then.",
-                "The player slots now in force, as `ExecutionEnvironment.maxPlayers` reads.")));
+                "Raises how many players the server takes until it stops, without disconnecting anybody; server.json is never written. It cannot be lowered: a total that is not above the current one changes nothing. Restarting the server goes back to `maxplayers`. Throws when the "
+                "total is over what this build or the network allows, or there is not enough memory; nothing is changed then. Server only.",
+                "The player slots now in force, as `maxPlayers` reads.")));
         metadata.record(v8pp::metadata::function_of<v8::FunctionCallback>("raiseMaxPendingConnections",
             v8pp::metadata::docs("number", {v8pp::metadata::param("total", "number", false, "The new number of places, not the number to add.")},
-                "Raises how many connections may wait for `playerConnecting` at once, a queue's players included. How many of them one IP address may hold stays `pending-connections-per-address`. It cannot be lowered: a total that is not "
-                "above the current one changes nothing. Restarting the server goes back to `pending-connections`. Throws when the total is over what the network allows, or there is not enough memory; nothing is changed then.",
+                "Raises how many connections may wait for `playerConnecting` at once, a queue's players included, until the server stops; server.json is never written. How many of them one IP address may hold stays `pending-connections-per-address`. It cannot be lowered: a total that is not "
+                "above the current one changes nothing. Restarting the server goes back to `pending-connections`. Throws when the total is over what the network allows, or there is not enough memory; nothing is changed then. Server only.",
                 "The places now in force.")));
     }
 
