@@ -9,10 +9,11 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <scripting/module.h>
@@ -133,10 +134,10 @@ namespace Framework::Integrations::Server::Scripting {
         }
 
         /**
-         * Set the player slots exposed as ExecutionEnvironment.maxPlayers. Must be set before Init().
+         * Set what answers ExecutionEnvironment.maxPlayers, on any thread. Must be set before Init().
          */
-        void SetMaxPlayers(int32_t maxPlayers) {
-            _maxPlayers = maxPlayers;
+        void SetMaxPlayers(std::function<int32_t()> maxPlayers) {
+            _maxPlayers = std::move(maxPlayers);
         }
 
         /**
@@ -166,7 +167,7 @@ namespace Framework::Integrations::Server::Scripting {
         Framework::Scripting::NodeEngine *_interruptEngine = nullptr;
         std::unique_ptr<Framework::Scripting::ResourceManager> _resourceManager;
         std::string _modVersion;
-        std::optional<int32_t> _maxPlayers;
+        std::function<int32_t()> _maxPlayers;
 
         std::string _resourcesPath = "resources";
         bool _devMode              = false;

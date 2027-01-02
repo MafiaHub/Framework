@@ -394,6 +394,8 @@ MODULE(server_inspection, {
         EQUALS(clients.size(), size_t {1});
         EQUALS(!clients.empty() && clients[0]["guid"] == guid && clients[0]["name"] == "tester" && clients[0]["joined"] == true && clients[0]["replicating"] == true && clients[0]["avatar"] == avatar, true);
         EQUALS(call("net.status")["result"].value("joined", 0), 1);
+        EQUALS(server.GetPlayerLimits().RaiseMaxPlayers(9).IsOk(), true);
+        EQUALS(call("net.status")["result"].value("maxPlayers", 0), 9);
         const auto interest = call("net.interest.player", {{"player", guid}})["result"];
         EQUALS(interest.value("visibleCount", 0), 1);
         EQUALS(!interest["visible"].empty() && interest["visible"][0] == avatar, true);

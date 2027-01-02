@@ -194,6 +194,7 @@ namespace Framework::Networking {
         // Every connection request waits for the admission gate (MafiaNet 1.0 always holds a session
         // request for AcceptSession/RejectSession). Waiting ones are MafiaNet pending sessions: a pool
         // beside the players' slots, so the peer is started with room for both.
+        _pendingConnectionsPerAddress = admission.pendingConnectionsPerAddress;
         _peer->SetMaximumPendingSessions(admission.pendingConnections, admission.pendingConnectionsPerAddress);
         _peer->SetSessionTimeout(admission.sessionTimeoutMs);
 
@@ -216,6 +217,22 @@ namespace Framework::Networking {
         _replicationManager->Init(_peer, true);
 
         _initialized = true;
+        return {};
+    }
+
+    Utils::Result<void, Error> NetworkServer::RaiseLimits(int32_t maxPlayers, int32_t pendingConnections) {
+        // MafiaNet numbers its peers in 16 bits.
+        constexpr int64_t kMaxPeers = 65535;
+        const int64_t total         = static_cast<int64_t>(maxPlayers) + pendingConnections;
+        if (maxPlayers <= 0 || pendingConnections <= 0 || total > kMaxPeers) {
+            return Error("connections and those waiting to be let in must add up to at most " + std::to_string(kMaxPeers) + " (got " + std::to_string(maxPlayers) + " and " + std::to_string(pendingConnections) + ")");
+        }
+        // The slots first: the two limits below never promise one that does not exist.
+        if (!_peer->RaiseMaximumNumberOfPeers(static_cast<unsigned int>(total))) {
+            return Error("no room could be made for " + std::to_string(total) + " connections: not enough memory, or the server is stopping");
+        }
+        _peer->SetMaximumPendingSessions(static_cast<uint16_t>(pendingConnections), _pendingConnectionsPerAddress);
+        _peer->SetMaximumIncomingConnections(static_cast<uint16_t>(maxPlayers));
         return {};
     }
 

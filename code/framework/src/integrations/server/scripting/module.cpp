@@ -15,6 +15,7 @@
 #include <scripting/builtins/chat.h>
 
 #include "builtins/pending_connection.h"
+#include "builtins/server.h"
 #include "builtins/voice.h"
 #include <scripting/builtins/console.h>
 #include <scripting/builtins/entity.h>
@@ -147,6 +148,7 @@ namespace Framework::Integrations::Server::Scripting {
         Framework::Scripting::Builtins::Chat::Register(isolate, global);
         Builtins::Voice::Register(isolate, global);
         Builtins::PendingConnection::Register(isolate);
+        Builtins::Server::Register(isolate, global);
 
         // The classes the Framework wraps entities with (WrapScriptPlayer, WrapScriptEntity, a bag
         // reached through one) are otherwise built on first use. In the tick and packet threads'

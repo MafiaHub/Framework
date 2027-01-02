@@ -44,6 +44,7 @@ namespace Framework::HTTP {
 
 namespace Framework::Integrations::Server {
     class ConnectionGate;
+    class PlayerLimits;
 } // namespace Framework::Integrations::Server
 
 namespace Framework::Utils {
@@ -125,6 +126,11 @@ namespace Framework {
             _connectionGate = gate;
         }
 
+        static void SetPlayerLimits(Integrations::Server::PlayerLimits *limits) {
+            FW_ASSERT_MODULE_REGISTRATION(_playerLimits, limits, "PlayerLimits");
+            _playerLimits = limits;
+        }
+
         static void SetWebserver(HTTP::Webserver *webserver) {
             FW_ASSERT_MODULE_REGISTRATION(_webserver, webserver, "Webserver");
             _webserver = webserver;
@@ -181,6 +187,10 @@ namespace Framework {
             return _connectionGate;
         }
 
+        static Integrations::Server::PlayerLimits *GetPlayerLimits() noexcept {
+            return _playerLimits;
+        }
+
         static HTTP::Webserver *GetWebserver() noexcept {
             return _webserver;
         }
@@ -212,6 +222,7 @@ namespace Framework {
         static inline Input::IInput *_input {};
         static inline Integrations::Client::Instance *_clientInstance {};
         static inline Integrations::Server::ConnectionGate *_connectionGate {};
+        static inline Integrations::Server::PlayerLimits *_playerLimits {};
         static inline HTTP::Webserver *_webserver {};
         static inline Utils::TaskScheduler *_taskScheduler {};
         static inline Utils::ForkJoinPool *_tickWorkers {};

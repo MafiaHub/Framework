@@ -13,8 +13,114 @@
 #include <utils/task_scheduler.h>
 
 #include <condition_variable>
+#include <deque>
+#include <system_error>
 
 namespace Framework::HTTP {
+    // httplib's own pool is as large as it was made. This one takes more workers while it runs.
+    class Webserver::WorkerPool final {
+      public:
+        // What httplib owns while it listens, and deletes when it is done.
+        class Queue final: public httplib::TaskQueue {
+          public:
+            explicit Queue(std::shared_ptr<WorkerPool> pool): _pool(std::move(pool)) {
+                _pool->Start();
+            }
+            bool enqueue(std::function<void()> job) override {
+                return _pool->Enqueue(std::move(job));
+            }
+            void shutdown() override {
+                _pool->Stop();
+            }
+
+          private:
+            std::shared_ptr<WorkerPool> _pool;
+        };
+
+        explicit WorkerPool(size_t count): _count(count) {}
+
+        bool Raise(size_t count) {
+            const std::lock_guard lock(_mutex);
+            _count = std::max(_count, count);
+            // Not listening: Start() makes them.
+            return !_running || StartMissing();
+        }
+
+      private:
+        void Start() {
+            const std::lock_guard lock(_mutex);
+            _running = true;
+            if (!StartMissing()) {
+                Logging::GetLogger(FRAMEWORK_INNER_HTTP)->error("[Webserver] Only {} of {} workers could be started", _threads.size(), _count);
+            }
+        }
+
+        // Under the mutex.
+        bool StartMissing() {
+            try {
+                while (_threads.size() < _count) {
+                    _threads.emplace_back([this] {
+                        Work();
+                    });
+                }
+            }
+            catch (const std::system_error &) {
+                return false;
+            }
+            return true;
+        }
+
+        bool Enqueue(std::function<void()> job) {
+            {
+                const std::lock_guard lock(_mutex);
+                if (!_running) {
+                    return false;
+                }
+                _jobs.push_back(std::move(job));
+            }
+            _wake.notify_one();
+            return true;
+        }
+
+        // What was queued is still answered.
+        void Stop() {
+            std::vector<std::thread> threads;
+            {
+                const std::lock_guard lock(_mutex);
+                _running = false;
+                threads.swap(_threads);
+            }
+            _wake.notify_all();
+            for (std::thread &thread : threads) {
+                thread.join();
+            }
+        }
+
+        void Work() {
+            std::unique_lock lock(_mutex);
+            for (;;) {
+                _wake.wait(lock, [this] {
+                    return !_jobs.empty() || !_running;
+                });
+                if (_jobs.empty()) {
+                    return;
+                }
+                const std::function<void()> job = std::move(_jobs.front());
+                _jobs.pop_front();
+                lock.unlock();
+                job();
+                lock.lock();
+            }
+        }
+
+        std::mutex _mutex;
+        std::condition_variable _wake;
+        std::deque<std::function<void()>> _jobs;
+        std::vector<std::thread> _threads;
+        size_t _count;
+        bool _running = false;
+    };
+
     Webserver::Webserver() {
         _server = std::make_shared<httplib::Server>();
     }
@@ -96,9 +202,14 @@ namespace Framework::HTTP {
     }
 
     void Webserver::SetWorkerCount(size_t count) {
-        _server->new_task_queue = [count] {
-            return new httplib::ThreadPool(count);
+        _workers                = std::make_shared<WorkerPool>(count);
+        _server->new_task_queue = [workers = _workers] {
+            return new WorkerPool::Queue(workers);
         };
+    }
+
+    bool Webserver::RaiseWorkerCount(size_t count) {
+        return _workers != nullptr && _workers->Raise(count);
     }
 
     void Webserver::SetWriteTimeout(std::chrono::seconds timeout) {

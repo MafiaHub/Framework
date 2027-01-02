@@ -18,6 +18,7 @@
 #include "utils/streamed_assets/pak_archive.h"
 #include "utils/streamed_assets/policy.h"
 #include "utils/streamed_assets/transfer.h"
+#include "webserver_main_thread_ut.h"
 
 #include <httplib.h>
 #include <mafianet/bit_stream.h>
@@ -1330,6 +1331,71 @@ MODULE(asset_http, {
         EQUALS(scripted.Finish(success), true);
         EQUALS(success, true);
         EQUALS(scripted.downloader.GetLastActivityMs() >= before, true);
+    });
+
+    IT("takes more workers while it serves, for the requests already waiting too", {
+        Framework::HTTP::Webserver server;
+        server.SetWorkerCount(2);
+        const int32_t port = WebserverMainThreadTest::Listen(server);
+        NEQUALS(port, 0);
+        std::atomic<int> inside {};
+        std::atomic<bool> leave {false};
+        server.RegisterRequest("/held", [&](const httplib::Request &, httplib::Response &res) {
+            ++inside;
+            while (!leave) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            res.set_content("ok", "text/plain");
+        });
+        const auto reaches = [&inside](int count) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (inside != count && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return inside == count;
+        };
+
+        std::atomic<int> answered {};
+        std::vector<std::jthread> clients;
+        const WebserverMainThreadTest::LetGo letGo {leave};
+        for (int i = 0; i < 6; ++i) {
+            clients.emplace_back([port, &answered] {
+                httplib::Client client("127.0.0.1", port);
+                client.set_read_timeout(std::chrono::seconds(20));
+                if (const auto res = client.Get("/held"); res && res->status == 200) {
+                    ++answered;
+                }
+            });
+        }
+        EQUALS(reaches(2), true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        EQUALS(inside.load(), 2);
+        EQUALS(server.RaiseWorkerCount(6), true);
+        EQUALS(reaches(6), true);
+        EQUALS(server.RaiseWorkerCount(1), true);
+        leave = true;
+        for (auto &client : clients) {
+            client.join();
+        }
+        EQUALS(answered.load(), 6);
+        server.Shutdown();
+        EQUALS(server.RaiseWorkerCount(8), true);
+    });
+
+    IT("gives added slots to the peers waiting longest, and never takes slots away", {
+        AssetHttpTest::Fixture fixture("", false, 4);
+        auto &files              = fixture.files;
+        const std::string second = files.Grant(2);
+        const std::string third  = files.Grant(3);
+        EQUALS(files.Acquire(fixture.token).granted, true);
+        EQUALS(files.Acquire(second).granted, false);
+        EQUALS(files.Acquire(third).granted, false);
+        files.RaiseMaxTransfers(8);
+        EQUALS(files.Acquire(third).granted, false);
+        EQUALS(files.Acquire(second).granted, true);
+        files.RaiseMaxTransfers(4);
+        files.RaiseMaxTransfers(12);
+        EQUALS(files.Acquire(third).granted, true);
     });
 
     IT("hands slots out in the order peers asked", {

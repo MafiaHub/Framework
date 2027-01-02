@@ -63,6 +63,7 @@ namespace Framework::Networking {
       private:
         PacketCallback _onPlayerConnectCallback;
         std::string _sessionConfig;
+        uint16_t _pendingConnectionsPerAddress = 0; // AdmissionSettings, as Init was given it
         DisconnectPacketCallback _onPlayerDisconnectCallback;
 
         SessionRequestCallback _onSessionRequestCallback;
@@ -125,6 +126,10 @@ namespace Framework::Networking {
         NetworkServer(): NetworkPeer() {}
 
         [[nodiscard]] Utils::Result<void, Error> Init(const std::string &host, int32_t port, int32_t maxPlayers, const std::string &password = "", const AdmissionSettings &admission = {});
+        // Any thread, once started. Room for this many connections and, beside them, this many requests
+        // waiting to be let in; nobody is disconnected. Neither may be below what it is now. An error
+        // changes nothing.
+        [[nodiscard]] Utils::Result<void, Error> RaiseLimits(int32_t maxPlayers, int32_t pendingConnections);
         void Shutdown() override;
 
         // The tick's share of networking: one pass of the replicated world (ReplicationManager::Update). It receives nothing: packets are handled by whoever calls DrainPackets,

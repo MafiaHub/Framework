@@ -9,6 +9,7 @@
 #pragma once
 
 #include "../free_port.h"
+#include "webserver_main_thread_ut.h"
 
 #include "integrations/server/devtools/server_commands.h"
 #include "integrations/server/instance.h"
@@ -164,6 +165,8 @@ namespace ServerPacketThreadTest {
         double attemptBurst = 1000.0;
         // Set before Start: InstanceOptions::maxPlayersHardCap.
         int32_t maxPlayersHardCap = 0;
+        // Set before Start: InstanceOptions::pendingConnections, when not 0.
+        int32_t pendingConnections = 0;
         // Client script events that got past the limit to where scripts handle them.
         std::atomic<int> clientEvents {0};
         // The payload size of the last of them.
@@ -465,6 +468,9 @@ namespace ServerPacketThreadTest {
             // Several clients of the storm come from this one address at once.
             opts.pendingConnectionsPerAddress = 16;
             opts.connectionAttemptBurst       = attemptBurst;
+            if (pendingConnections != 0) {
+                opts.pendingConnections = pendingConnections;
+            }
             if (eventLimits[0] >= 0.0) {
                 opts.clientEventRate  = eventLimits[0];
                 opts.clientEventBurst = eventLimits[1];
@@ -1226,6 +1232,204 @@ MODULE(server_packet_thread, {
             STREQUALS(slots.c_str(), cap == 0 ? "8" : "6");
             server.Stop();
         }
+    });
+
+    IT("raises the player limit from a script while players stay, and leaves server.json alone", {
+        ServerPacketThreadTest::Server server;
+        server.oneSlot = true;
+        const bool up  = server.Start("fw_packet_thread_raise_players", R"(
+            const fs = require('fs');
+            const timer = setInterval(() => {
+                if (fs.existsSync('$ROOT/go')) {
+                    clearInterval(timer);
+                    const now = Server.raiseMaxPlayers(3);
+                    fs.writeFileSync('$ROOT/raised', now + ' ' + ExecutionEnvironment.maxPlayers);
+                }
+            }, 5);
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto read = [&server](const char *name) {
+            std::ifstream file(server.root / name);
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        const std::string config = read("server.json");
+        EQUALS(config.empty(), false);
+
+        ServerPacketThreadTest::Client first;
+        EQUALS(Join(server, first), true);
+        ServerPacketThreadTest::Client refused;
+        EQUALS(refused.Connect(server.port, "Refused"), true);
+        EQUALS(Pump(server, {&first, &refused}, [&] {
+            return refused.disconnected;
+        }),
+            true);
+        STREQUALS(refused.disconnectReason.c_str(), "The server is full.");
+
+        ServerPacketThreadTest::Server::Write(server.root / "go", "");
+        EQUALS(Pump(server, {&first}, [&] {
+            return !read("raised").empty();
+        }),
+            true);
+        STREQUALS(read("raised").c_str(), "3 3");
+
+        ServerPacketThreadTest::Client second;
+        ServerPacketThreadTest::Client third;
+        EQUALS(Join(server, second, {&first}), true);
+        EQUALS(Join(server, third, {&first, &second}), true);
+        EQUALS(first.disconnected, false);
+        EQUALS(server.Net()->GetJoinedPlayerCount(), 3u);
+        ServerPacketThreadTest::Client fourth;
+        EQUALS(fourth.Connect(server.port, "Fourth"), true);
+        EQUALS(Pump(server, {&first, &second, &third, &fourth}, [&] {
+            return fourth.disconnected;
+        }),
+            true);
+        STREQUALS(fourth.disconnectReason.c_str(), "The server is full.");
+
+        httplib::Client http("127.0.0.1", server.port);
+        const auto info = http.Get("/");
+        EQUALS(info && nlohmann::json::parse(info->body).value("max_players", 0) == 3, true);
+        STREQUALS(read("server.json").c_str(), config.c_str());
+        server.Stop();
+    });
+
+    IT("tells a script why a limit was not raised, and never lowers one", {
+        ServerPacketThreadTest::Server server;
+        server.maxPlayersHardCap = 12;
+        const bool up            = server.Start("fw_packet_thread_raise_refused", R"(
+            const results = [];
+            const attempt = (name, ...args) => {
+                try {
+                    results.push(String(Server[name](...args)));
+                }
+                catch (error) {
+                    results.push(error.name);
+                }
+            };
+            attempt('raiseMaxPlayers', 8);
+            attempt('raiseMaxPlayers', 4);
+            attempt('raiseMaxPlayers', 13);
+            attempt('raiseMaxPlayers', 1e12);
+            for (const bad of [undefined, '20', 9.5, 0, -1, NaN, Infinity]) {
+                attempt('raiseMaxPlayers', bad);
+            }
+            results.push(String(ExecutionEnvironment.maxPlayers));
+            results.push(String(Reflect.set(ExecutionEnvironment, 'maxPlayers', 99) || Reflect.deleteProperty(ExecutionEnvironment, 'maxPlayers')));
+            attempt('raiseMaxPlayers', 12);
+            attempt('raiseMaxPlayers', 10);
+            attempt('raiseMaxPendingConnections', 40);
+            attempt('raiseMaxPendingConnections', 1);
+            attempt('raiseMaxPendingConnections', 65530);
+            attempt('raiseMaxPendingConnections', '50');
+            require('fs').writeFileSync('$ROOT/results', results.join(' '));
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        std::ifstream file(server.root / "results");
+        const std::string results(std::istreambuf_iterator<char>(file), {});
+        STREQUALS(results.c_str(), "8 8 Error Error TypeError TypeError TypeError TypeError TypeError TypeError TypeError 8 false 12 12 40 40 Error TypeError");
+        EQUALS(server.Net()->GetPeer()->GetMaximumIncomingConnections(), 12u);
+        EQUALS(server.Net()->GetPeer()->GetMaximumNumberOfPeers(), 52u);
+        server.Stop();
+    });
+
+    IT("has a web worker for every added player slot", {
+        ServerPacketThreadTest::Server server;
+        const bool up = server.Start("fw_packet_thread_raise_workers");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        std::atomic<int> inside {0};
+        std::atomic<bool> leave {false};
+        server.GetWebserver()->RegisterRequest("/held", [&](const httplib::Request &, httplib::Response &res) {
+            ++inside;
+            while (!leave) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            res.set_content("ok", "text/plain");
+        });
+        std::vector<std::jthread> requests;
+        const WebserverMainThreadTest::LetGo letGo {leave};
+        for (int i = 0; i < 20; ++i) {
+            requests.emplace_back([port = server.port] {
+                httplib::Client http("127.0.0.1", port);
+                http.set_read_timeout(std::chrono::seconds(20));
+                (void)http.Get("/held");
+            });
+        }
+        // The 8 a server of 8 slots starts with.
+        EQUALS(Pump(server, {}, [&] {
+            return inside == 8;
+        }),
+            true);
+        EQUALS(server.GetPlayerLimits().RaiseMaxPlayers(20).GetValue(), 20);
+        EQUALS(Pump(server, {}, [&] {
+            return inside == 20;
+        }),
+            true);
+        leave = true;
+        for (auto &request : requests) {
+            request.join();
+        }
+        server.Stop();
+    });
+
+    IT("lets more connections wait once a script raised how many may", {
+        ServerPacketThreadTest::Server server;
+        server.pendingConnections = 1;
+        const bool up             = server.Start("fw_packet_thread_raise_pending", R"(
+            const fs = require('fs');
+            Events.on('playerConnecting', connection => {
+                fs.appendFileSync('$ROOT/asked', connection.nickname + ' ');
+                return new Promise(() => {});
+            });
+            const timer = setInterval(() => {
+                if (fs.existsSync('$ROOT/go')) {
+                    clearInterval(timer);
+                    fs.writeFileSync('$ROOT/raised', String(Server.raiseMaxPendingConnections(2)));
+                }
+            }, 5);
+        )");
+        EQUALS(up, true);
+        if (!up) {
+            break;
+        }
+        const auto read = [&server](const char *name) {
+            std::ifstream file(server.root / name);
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        ServerPacketThreadTest::Client first;
+        EQUALS(first.Connect(server.port, "First"), true);
+        EQUALS(Pump(server, {&first}, [&] {
+            return read("asked") == "First ";
+        }),
+            true);
+        ServerPacketThreadTest::Client refused;
+        EQUALS(refused.Connect(server.port, "Refused"), true);
+        EQUALS(Pump(server, {&first, &refused}, [&] {
+            return refused.disconnected;
+        }),
+            true);
+
+        ServerPacketThreadTest::Server::Write(server.root / "go", "");
+        EQUALS(Pump(server, {&first}, [&] {
+            return read("raised") == "2";
+        }),
+            true);
+        ServerPacketThreadTest::Client second;
+        EQUALS(second.Connect(server.port, "Second"), true);
+        EQUALS(Pump(server, {&first, &second}, [&] {
+            return read("asked") == "First Second ";
+        }),
+            true);
+        EQUALS(first.disconnected, false);
+        server.Stop();
     });
 
     // A connection that never joined was never a player: no script heard of it.

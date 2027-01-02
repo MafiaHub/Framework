@@ -43,6 +43,7 @@ namespace Framework::Integrations::Server {
     struct InstanceOptions;
     class AssetFileServer;
     class ConnectionGate;
+    class PlayerLimits;
     class TickControl;
 
     // What the commands only a server has read. All of it outlives them.
@@ -52,6 +53,7 @@ namespace Framework::Integrations::Server {
         Framework::Networking::NetworkServer &network;
         Framework::Voice::VoiceServer &voice;
         ConnectionGate &gate;
+        const PlayerLimits &limits;
         const AdmissionStats &admissions;
         const ChatStats &chat;
         AssetFileServer &files;

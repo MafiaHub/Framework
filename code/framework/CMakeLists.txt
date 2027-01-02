@@ -109,6 +109,7 @@ set(FRAMEWORK_SERVER_SRC
 
     src/integrations/server/instance.cpp
     src/integrations/server/connection_gate.cpp
+    src/integrations/server/player_limits.cpp
     src/integrations/server/tick_breakdown.cpp
     src/integrations/server/asset_paks/asset_pak_builder.cpp
     src/integrations/server/asset_file_server.cpp
@@ -126,6 +127,7 @@ set(FRAMEWORK_SERVER_SRC
     src/integrations/server/scripting/module.cpp
     src/integrations/server/scripting/builtins/voice.cpp
     src/integrations/server/scripting/builtins/pending_connection.cpp
+    src/integrations/server/scripting/builtins/server.cpp
 
     src/voice/server/crowd_mixer.cpp
     src/voice/server/crowd_planner.cpp
