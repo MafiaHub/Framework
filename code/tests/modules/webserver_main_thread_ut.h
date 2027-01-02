@@ -33,14 +33,6 @@ namespace WebserverMainThreadTest {
         return 0;
     }
 
-    // Lets held requests go when a test ends, also by a failed check, so the threads that wait for them end.
-    struct LetGo {
-        std::atomic<bool> &leave;
-        ~LetGo() {
-            leave = true;
-        }
-    };
-
     struct Answer {
         int status = 0;
         std::string body;

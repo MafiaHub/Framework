@@ -9,7 +9,6 @@
 #pragma once
 
 #include "../free_port.h"
-#include "webserver_main_thread_ut.h"
 
 #include "integrations/server/devtools/server_commands.h"
 #include "integrations/server/instance.h"
@@ -1335,48 +1334,6 @@ MODULE(server_packet_thread, {
         STREQUALS(results.c_str(), "8 8 Error Error TypeError TypeError TypeError TypeError TypeError TypeError TypeError 8 false 12 12 40 40 Error TypeError");
         EQUALS(server.Net()->GetPeer()->GetMaximumIncomingConnections(), 12u);
         EQUALS(server.Net()->GetPeer()->GetMaximumNumberOfPeers(), 52u);
-        server.Stop();
-    });
-
-    IT("has a web worker for every added player slot", {
-        ServerPacketThreadTest::Server server;
-        const bool up = server.Start("fw_packet_thread_raise_workers");
-        EQUALS(up, true);
-        if (!up) {
-            break;
-        }
-        std::atomic<int> inside {0};
-        std::atomic<bool> leave {false};
-        server.GetWebserver()->RegisterRequest("/held", [&](const httplib::Request &, httplib::Response &res) {
-            ++inside;
-            while (!leave) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            res.set_content("ok", "text/plain");
-        });
-        std::vector<std::jthread> requests;
-        const WebserverMainThreadTest::LetGo letGo {leave};
-        for (int i = 0; i < 20; ++i) {
-            requests.emplace_back([port = server.port] {
-                httplib::Client http("127.0.0.1", port);
-                http.set_read_timeout(std::chrono::seconds(20));
-                (void)http.Get("/held");
-            });
-        }
-        // The 8 a server of 8 slots starts with.
-        EQUALS(Pump(server, {}, [&] {
-            return inside == 8;
-        }),
-            true);
-        EQUALS(server.GetPlayerLimits().RaiseMaxPlayers(20).GetValue(), 20);
-        EQUALS(Pump(server, {}, [&] {
-            return inside == 20;
-        }),
-            true);
-        leave = true;
-        for (auto &request : requests) {
-            request.join();
-        }
         server.Stop();
     });
 

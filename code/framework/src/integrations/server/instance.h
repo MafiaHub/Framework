@@ -328,7 +328,7 @@ namespace Framework::Integrations::Server {
         // What the server started with. The limits a script can raise while it runs are in _limits.
         InstanceOptions _opts;
         PlayerLimits _limits;
-        // Makes room for what _limits is raised to: connections, then the web workers downloads use.
+        // Makes room in the network for what _limits is raised to.
         Utils::Result<void, Error> MakeRoom(int32_t maxPlayers, int32_t maxPendingConnections);
 
         std::unique_ptr<Scripting::ServerScriptingModule> _scriptingModule;

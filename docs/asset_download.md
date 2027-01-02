@@ -82,10 +82,7 @@ front of that line, so a join burst after a restart drains in the order
 players arrived instead of racing, and a peer that stops asking leaves the
 line after a few `Retry-After` periods. A peer that holds a slot keeps it for
 the same grace between two files of its set, as spare capacity the line may
-take. Chunk lists are answered outside the slots. Raising the player limit
-while the server runs (`ExecutionEnvironment.raiseMaxPlayers`) raises the budget
-and the webserver's workers with it, up to the same 256 workers a start is held
-to.
+take. Chunk lists are answered outside the slots.
 
 On the client a `503` is a wait, not a failed attempt: the downloader asks
 again after the pause the server names, for as long as

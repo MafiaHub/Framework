@@ -109,7 +109,9 @@ ExecutionEnvironment.raiseMaxPendingConnections(64); // how many may wait for pl
 - `pending-connections-per-address` stays as configured.
 
 `ExecutionEnvironment.maxPlayers`, the server list, the info endpoint, the
-console's `status` and the telemetry follow. So do the places for downloads
+console's `status` and the telemetry follow. How many downloads run at once does
+not: that is set when the server starts, and more players joining at the same
+moment wait longer for theirs
 ([asset_download.md](asset_download.md#why-a-join-is-never-refused-for-load)).
 A mod does the same through `Instance::GetPlayerLimits()`, from any thread, and
 reads the limits there: `GetOptions()` keeps what the server started with.

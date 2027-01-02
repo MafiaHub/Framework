@@ -118,11 +118,6 @@ namespace Framework::Integrations::Server {
         return true;
     }
 
-    void AssetFileServer::RaiseMaxTransfers(size_t maxTransfers) {
-        std::lock_guard lock(_slotsMutex);
-        _maxClients = std::max(_maxClients, maxTransfers / _transfersPerSlot);
-    }
-
     std::string AssetFileServer::Grant(uint64_t peer) {
         std::array<uint8_t, 32> bytes {};
         if (!Utils::Crypto::RandomBytes(bytes.data(), bytes.size())) {

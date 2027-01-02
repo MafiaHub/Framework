@@ -52,9 +52,6 @@ namespace Framework::HTTP {
 
         // Each in-flight request holds a worker until its response is written; call before Init.
         void SetWorkerCount(size_t count);
-        // Any thread, once SetWorkerCount gave the first number: more workers, also while it serves. False
-        // when the host would not start them all; those it did start stay. Fewer than now changes nothing.
-        bool RaiseWorkerCount(size_t count);
         // How long one write to a client may block before the response is abandoned. httplib's 5 s
         // default cuts a large transfer whenever the receiver stalls that long; a route streaming files
         // wants more. Applies to every route.
@@ -82,10 +79,7 @@ namespace Framework::HTTP {
         void ServeDirectory(const std::string &dir);
 
       private:
-        class WorkerPool;
-
         std::shared_ptr<httplib::Server> _server;
-        std::shared_ptr<WorkerPool> _workers;
         std::atomic_bool _running;
         std::atomic<Utils::TaskScheduler *> _tickScheduler {nullptr};
         std::atomic<int64_t> _tickTimeoutMs {5000};

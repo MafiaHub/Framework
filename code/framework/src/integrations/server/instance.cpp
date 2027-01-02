@@ -89,20 +89,6 @@ namespace Framework::Integrations::Server {
         constexpr uint16_t kMaxPendingConnections = 65535;
         constexpr int64_t kMaxConnections         = 65535;
 
-        // Downloads never take the last web workers: the info endpoint and the mod's routes share the pool.
-        constexpr size_t kWorkersKeptFromDownloads = 4;
-
-        // A joining player holds a web worker for the whole download, so one per connection slot keeps a join
-        // burst out of the queue.
-        size_t WebWorkersFor(int32_t connectionSlots) {
-            return static_cast<size_t>(std::clamp(connectionSlots, 8, 256));
-        }
-
-        // A cache's transfers are beside the players' and take none of their workers.
-        size_t OriginWorkers(const InstanceOptions &options) {
-            return options.downloadOriginSecret.empty() ? 0 : AssetFileServer::kMaxOriginTransfers;
-        }
-
         // Node's own start-up and the bindings take some 10 MB of it before a resource runs anything.
         constexpr int32_t kMinScriptHeapMb = 64;
 
@@ -166,18 +152,7 @@ namespace Framework::Integrations::Server {
         if (connectionSlots > kMaxConnections) {
             return Error("maxplayers and max-downloading must add up to at most " + std::to_string(kMaxConnections) + " (got " + std::to_string(maxPlayers) + " and " + std::to_string(_opts.maxDownloading) + ")");
         }
-        if (auto raised = _networkingEngine->GetNetworkServer()->RaiseLimits(static_cast<int32_t>(connectionSlots), maxPendingConnections); !raised) {
-            return raised;
-        }
-        const size_t webWorkers = WebWorkersFor(static_cast<int32_t>(connectionSlots));
-        if (_webServer->RaiseWorkerCount(webWorkers + OriginWorkers(_opts))) {
-            _assetFileServer.RaiseMaxTransfers(webWorkers - kWorkersKeptFromDownloads);
-        }
-        else {
-            // The players are let in all the same; more of them wait for their download.
-            Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("The host would not start more web workers: as many downloads run at once as before");
-        }
-        return {};
+        return _networkingEngine->GetNetworkServer()->RaiseLimits(static_cast<int32_t>(connectionSlots), maxPendingConnections);
     }
 
     Utils::Result<void, Error> Instance::Init(InstanceOptions &opts) {
@@ -335,8 +310,10 @@ namespace Framework::Integrations::Server {
         }
 
         // Same port number as the game, over TCP: MafiaNet only binds it for UDP.
-        const size_t webWorkers = WebWorkersFor(connectionSlots);
-        _webServer->SetWorkerCount(webWorkers + OriginWorkers(_opts));
+        // A joining player holds a worker for the whole download, so one per slot keeps a join burst out of the queue.
+        const size_t webWorkers = static_cast<size_t>(std::clamp(connectionSlots, 8, 256));
+        // A cache's transfers are beside the players' and take none of their workers.
+        _webServer->SetWorkerCount(webWorkers + (_opts.downloadOriginSecret.empty() ? 0 : AssetFileServer::kMaxOriginTransfers));
         // A pak takes minutes on a slow link and a receiver may stall for a while in between; the
         // transfer is given up only once a write has made no headway for this long.
         _webServer->SetWriteTimeout(kAssetWriteTimeout);
@@ -345,6 +322,8 @@ namespace Framework::Integrations::Server {
         }
         CoreModules::SetWebserver(_webServer.get());
         _webServer->SetTickThreadScheduler(_scheduler.get());
+        // Downloads never take the last workers: the info endpoint and the mod's routes share the pool.
+        constexpr size_t kWorkersKeptFromDownloads = 4;
         _assetFileServer.Register(webWorkers - kWorkersKeptFromDownloads, _opts.downloadOriginSecret);
 
         CoreModules::SetNetworkPeer(_networkingEngine->GetNetworkServer());

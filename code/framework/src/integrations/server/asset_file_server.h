@@ -52,8 +52,6 @@ namespace Framework::Integrations::Server {
         // originSecret, when not empty, is a token of its own for a cache in front of this server: it
         // opens kMaxOriginTransfers more and never waits behind peers.
         bool Register(size_t maxTransfers, std::string originSecret = {});
-        // Any thread: a larger budget. The peers in front of the line get the added slots when they next ask.
-        void RaiseMaxTransfers(size_t maxTransfers);
 
         // Serves these names, and beside each the chunk list the client assembles it from
         // (<name>.chunks, written next to the file when missing or older than it). A mirror copies
