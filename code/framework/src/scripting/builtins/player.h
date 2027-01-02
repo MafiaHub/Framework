@@ -50,6 +50,7 @@ namespace Framework::Scripting::Builtins {
         std::string GetDiscordId() const;
         std::string GetDiscordName() const;
         std::string GetHardwareId() const;
+        std::string GetLanguage() const;
 
         // Connection's average round-trip time in ms. Server-only; -1 when unavailable.
         int GetPing() const;

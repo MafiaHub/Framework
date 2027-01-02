@@ -381,6 +381,14 @@ namespace Framework::Integrations::Client {
         virtual void OnConnectionPhaseChanged(ConnectionPhase phase) {
             (void)phase;
         }
+
+        // The language the player's game runs in, as a BCP 47 tag ("en", "pt-BR"). Read at every
+        // connection and sent with the request, so the server's scripts have it from playerConnecting on
+        // (connection.language, player.language). Empty: they are told it is unknown.
+        virtual std::string GetLanguage() const {
+            return {};
+        }
+
         // The server's admission gate sent a line for the player ("checking the whitelist", a queue
         // position) while this connection waits to be let in. Remote text: bounded, but not trusted.
         virtual void OnAdmissionStatus(const std::string &message) {

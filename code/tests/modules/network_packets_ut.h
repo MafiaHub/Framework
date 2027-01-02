@@ -809,6 +809,7 @@ MODULE(network_packets, {
         out.hardwareId = "hw-3";
         out.epicId     = "epic-4";
         out.ticket     = "one-time-ticket";
+        out.language   = "pt-BR";
         out.publicKey  = std::string(32, '\0');
         out.issuedAt   = 1763500000;
         out.nonce      = std::string("\x00\x01\x02", 3);
@@ -825,6 +826,7 @@ MODULE(network_packets, {
         STREQUALS(in.hardwareId.c_str(), "hw-3");
         STREQUALS(in.epicId.c_str(), "epic-4");
         STREQUALS(in.ticket.c_str(), "one-time-ticket");
+        STREQUALS(in.language.c_str(), "pt-BR");
         // Raw bytes, NULs included: the key and nonce are binary.
         EQUALS(in.publicKey == std::string(32, '\0'), true);
         EQUALS(in.issuedAt, uint64_t {1763500000});
@@ -836,7 +838,7 @@ MODULE(network_packets, {
         Framework::Networking::RPC::ClientIdentity out {};
         out.name = "Jan";
         MafiaNet::BitStream bs;
-        for (const std::string *field : {&out.buildToken, &out.name, &out.steamId, &out.discordId, &out.discordName, &out.hardwareId, &out.epicId, &out.ticket}) {
+        for (const std::string *field : {&out.buildToken, &out.name, &out.steamId, &out.discordId, &out.discordName, &out.hardwareId, &out.epicId, &out.ticket, &out.language}) {
             bs.Write(*field);
         }
         const std::string payload(reinterpret_cast<const char *>(bs.GetData()), bs.GetNumberOfBytesUsed());
@@ -855,6 +857,7 @@ MODULE(network_packets, {
         out.hardwareId = "456";
         out.epicId     = "abc123def456";
         out.ticket     = "tkt-abc+123";
+        out.language   = "fr";
 
         const auto in = Framework::Networking::RPC::ClientIdentity::Decode(out.Encode());
         EQUALS(in.has_value(), true);
@@ -866,6 +869,7 @@ MODULE(network_packets, {
         STREQUALS(in->hardwareId.c_str(), "456");
         STREQUALS(in->epicId.c_str(), "abc123def456");
         STREQUALS(in->ticket.c_str(), "tkt-abc+123");
+        STREQUALS(in->language.c_str(), "fr");
     });
 
     IT("decodes an identity with every field empty", {
@@ -873,6 +877,17 @@ MODULE(network_packets, {
         const auto in = Framework::Networking::RPC::ClientIdentity::Decode(out.Encode());
         EQUALS(in.has_value(), true);
         EQUALS(in->name.empty() && in->ticket.empty(), true);
+    });
+
+    IT("tells a language tag from other text", {
+        for (const char *tag : {"en", "fr", "pt-BR", "es-419", "zh-Hant-TW"}) {
+            EQUALS(Framework::Networking::RPC::ClientIdentity::IsLanguageTag(tag), true);
+        }
+        for (const char *text : {"", "-", "en-", "-en", "en--US", "en_US", "en US", "fran\xc3\xa7" "ais", "abcdefghi", "en\n"}) {
+            EQUALS(Framework::Networking::RPC::ClientIdentity::IsLanguageTag(text), false);
+        }
+        EQUALS(Framework::Networking::RPC::ClientIdentity::IsLanguageTag("aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa"), true);
+        EQUALS(Framework::Networking::RPC::ClientIdentity::IsLanguageTag("aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-a"), false);
     });
 
     IT("refuses an empty session payload", {

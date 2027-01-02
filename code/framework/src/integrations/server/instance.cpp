@@ -1141,6 +1141,7 @@ namespace Framework::Integrations::Server {
             data.epicId      = identity.epicId;
             data.discordId   = identity.discordId;
             data.discordName = identity.discordName;
+            data.language    = identity.language;
             // Whatever the override leaves undone, the connection goes on to replicate: it is not
             // left half joined.
             GuardOverride("OnPlayerConnect", guid.g, [&] {
@@ -1293,6 +1294,9 @@ namespace Framework::Integrations::Server {
         if (identity.ticket.size() > Framework::Networking::RPC::ClientIdentity::kMaxTicketLength) {
             Logging::GetLogger(FRAMEWORK_INNER_SERVER)->warn("Dropping a {} byte ticket from {}", identity.ticket.size(), guid.g);
             identity.ticket.clear();
+        }
+        if (!Framework::Networking::RPC::ClientIdentity::IsLanguageTag(identity.language)) {
+            identity.language.clear();
         }
         net->SetPeerIdentity(guid, identity);
 

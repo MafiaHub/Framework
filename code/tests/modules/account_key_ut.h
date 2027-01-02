@@ -182,6 +182,10 @@ MODULE(account_key, {
         renamed.name = "Admin";
         EQUALS(verifier.Verify(renamed, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);
 
+        auto translated     = identity;
+        translated.language = "fr";
+        EQUALS(verifier.Verify(translated, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);
+
         auto backdated = identity;
         backdated.issuedAt -= 1;
         EQUALS(verifier.Verify(backdated, kNow) == Framework::Networking::AccountProofResult::BadSignature, true);

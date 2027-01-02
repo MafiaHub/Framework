@@ -47,7 +47,7 @@ class ConnectionGateTestRig {
             Events.on("playerJoinAborted", (connection, reason) => { globalThis.__aborted.push(`${connection.nickname}:${reason}`); globalThis.__abortedId = connection.id; });
             Events.on("playerConnecting", async (connection) => {
                 globalThis.__seenId = connection.id;
-                globalThis.__seen = `${connection.nickname}|${connection.ticket}|${connection.ip}|${connection.steamId}|${connection.accountId}`;
+                globalThis.__seen = `${connection.nickname}|${connection.ticket}|${connection.ip}|${connection.steamId}|${connection.accountId}|${connection.language}`;
                 switch (connection.nickname) {
                 case "admit": return;
                 case "refuse": connection.reject("Not on the whitelist"); return;
@@ -135,6 +135,7 @@ class ConnectionGateTestRig {
         identity.steamId   = "76561198000000000";
         identity.publicKey = std::string(Framework::Networking::RPC::ClientIdentity::kPublicKeyLength, '\x01');
         identity.ticket  = "one-time-ticket";
+        identity.language = "pt-BR";
         return identity;
     }
 };
@@ -183,7 +184,7 @@ MODULE(connection_gate, {
 
         IT("hands the handler the identity, the ticket and the address", {
             // accountId is the first 128 bits of SHA-256 over the identity's 32 0x01 key bytes.
-            STREQUALS(Rig::EvalString(module.GetEngine(), "globalThis.__seen").c_str(), "admit|one-time-ticket|10.0.0.2|76561198000000000|72cd6e8422c407fb6d098690f1130b7d");
+            STREQUALS(Rig::EvalString(module.GetEngine(), "globalThis.__seen").c_str(), "admit|one-time-ticket|10.0.0.2|76561198000000000|72cd6e8422c407fb6d098690f1130b7d|pt-BR");
         });
 
         IT("refuses with the script's reason", {
